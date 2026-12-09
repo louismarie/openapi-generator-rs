@@ -1,0 +1,193 @@
+swagger: "2.0"
+info:
+  title: Swagger 2.0 Forms and Auth
+  description: Swagger 2.0 multipart file uploads, urlencoded formData, Basic/APIKey/OAuth2 securityDefinitions, and reusable top-level parameters/responses.
+  version: "1.2.0"
+host: uploads.example.com
+basePath: /api/v1
+schemes:
+  - https
+consumes:
+  - application/json
+produces:
+  - application/json
+securityDefinitions:
+  basicAuth:
+    type: basic
+  queryApiKey:
+    type: apiKey
+    name: api_key
+    in: query
+  serviceOAuth:
+    type: oauth2
+    flow: application
+    tokenUrl: https://auth.example.com/oauth/token
+    scopes:
+      files:write: Upload files
+      files:read: Download files
+  userOAuth:
+    type: oauth2
+    flow: accessCode
+    authorizationUrl: https://auth.example.com/oauth/authorize
+    tokenUrl: https://auth.example.com/oauth/token
+    scopes:
+      profile: Read user profile
+parameters:
+  TenantHeader:
+    name: X-Tenant-Id
+    in: header
+    required: true
+    type: string
+  PageLimit:
+    name: limit
+    in: query
+    type: integer
+    format: int32
+responses:
+  UnauthorizedError:
+    description: Authentication failed
+    schema:
+      $ref: "#/definitions/ErrorEnvelope"
+definitions:
+  UploadReceipt:
+    type: object
+    required:
+      - assetId
+      - filename
+      - sizeBytes
+    properties:
+      assetId:
+        type: string
+        format: uuid
+      filename:
+        type: string
+      sizeBytes:
+        type: integer
+        format: int64
+      checksum:
+        type: string
+        x-nullable: true
+  TokenResponse:
+    type: object
+    required:
+      - accessToken
+      - tokenType
+      - expiresIn
+    properties:
+      accessToken:
+        type: string
+      tokenType:
+        type: string
+      expiresIn:
+        type: integer
+        format: int32
+  ErrorEnvelope:
+    type: object
+    required:
+      - error
+      - detail
+    properties:
+      error:
+        type: string
+      detail:
+        type: string
+paths:
+  /assets/upload:
+    post:
+      operationId: uploadAsset
+      summary: Upload a binary asset via multipart formData
+      tags:
+        - assets
+      consumes:
+        - multipart/form-data
+      security:
+        - serviceOAuth:
+            - files:write
+      parameters:
+        - $ref: "#/parameters/TenantHeader"
+        - name: file
+          in: formData
+          type: file
+          required: true
+          description: Binary file contents
+        - name: label
+          in: formData
+          type: string
+          required: false
+        - name: public
+          in: formData
+          type: boolean
+          required: false
+      responses:
+        "201":
+          description: Uploaded
+          schema:
+            $ref: "#/definitions/UploadReceipt"
+        "401":
+          $ref: "#/responses/UnauthorizedError"
+  /assets/{assetId}/download:
+    get:
+      operationId: downloadAsset
+      summary: Download raw asset bytes
+      tags:
+        - assets
+      produces:
+        - application/octet-stream
+      security:
+        - queryApiKey: []
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          type: string
+          format: uuid
+      responses:
+        "200":
+          description: Raw file bytes
+          schema:
+            type: file
+        "401":
+          $ref: "#/responses/UnauthorizedError"
+  /oauth/token:
+    post:
+      operationId: exchangeToken
+      summary: Exchange credentials for a bearer token
+      tags:
+        - auth
+      consumes:
+        - application/x-www-form-urlencoded
+      security:
+        - basicAuth: []
+      parameters:
+        - name: grant_type
+          in: formData
+          type: string
+          required: true
+        - name: scope
+          in: formData
+          type: string
+          required: false
+      responses:
+        "200":
+          description: Issued token
+          schema:
+            $ref: "#/definitions/TokenResponse"
+  /assets:
+    get:
+      operationId: listAssets
+      summary: List uploaded assets
+      tags:
+        - assets
+      security:
+        - userOAuth:
+            - profile
+      parameters:
+        - $ref: "#/parameters/TenantHeader"
+        - $ref: "#/parameters/PageLimit"
+      responses:
+        "200":
+          description: Asset list
+          schema:
+            type: array
+            items:
+              $ref: "#/definitions/UploadReceipt"

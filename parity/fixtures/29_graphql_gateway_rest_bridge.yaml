@@ -1,0 +1,261 @@
+openapi: 3.0.3
+info:
+  title: GraphQL Gateway REST Bridge
+  description: Complex query arrays (exploded and CSV), custom gateway headers, streaming NDJSON and SSE responses, and Relay cursor pagination.
+  version: 2.1.0
+servers:
+  - url: https://gateway.example.com/rest
+components:
+  securitySchemes:
+    gatewayBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    PageInfo:
+      type: object
+      required:
+        - hasNextPage
+        - hasPreviousPage
+      properties:
+        hasNextPage:
+          type: boolean
+        hasPreviousPage:
+          type: boolean
+        startCursor:
+          type: string
+          nullable: true
+        endCursor:
+          type: string
+          nullable: true
+    GraphNode:
+      type: object
+      required:
+        - id
+        - typename
+        - updatedAt
+      properties:
+        id:
+          type: string
+        typename:
+          type: string
+        title:
+          type: string
+          nullable: true
+        attributes:
+          type: object
+          additionalProperties: {}
+        updatedAt:
+          type: string
+          format: date-time
+    GraphNodeEdge:
+      type: object
+      required:
+        - cursor
+        - node
+      properties:
+        cursor:
+          type: string
+        node:
+          $ref: "#/components/schemas/GraphNode"
+    GraphNodeConnection:
+      type: object
+      required:
+        - edges
+        - pageInfo
+        - totalCount
+      properties:
+        edges:
+          type: array
+          items:
+            $ref: "#/components/schemas/GraphNodeEdge"
+        pageInfo:
+          $ref: "#/components/schemas/PageInfo"
+        totalCount:
+          type: integer
+          format: int64
+    GraphQLErrorLocation:
+      type: object
+      required:
+        - line
+        - column
+      properties:
+        line:
+          type: integer
+          format: int32
+        column:
+          type: integer
+          format: int32
+    GraphQLError:
+      type: object
+      required:
+        - message
+      properties:
+        message:
+          type: string
+        path:
+          type: array
+          items:
+            type: string
+        locations:
+          type: array
+          items:
+            $ref: "#/components/schemas/GraphQLErrorLocation"
+        extensions:
+          type: object
+          additionalProperties: {}
+    PersistedQueryRequest:
+      type: object
+      required:
+        - operationName
+        - sha256Hash
+      properties:
+        operationName:
+          type: string
+        sha256Hash:
+          type: string
+        variables:
+          type: object
+          additionalProperties: {}
+    QueryResponseEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          additionalProperties: {}
+          nullable: true
+        errors:
+          type: array
+          items:
+            $ref: "#/components/schemas/GraphQLError"
+paths:
+  /nodes:
+    get:
+      operationId: queryNodes
+      summary: Relay-paginated query over federated graph nodes
+      tags:
+        - gateway
+      security:
+        - gatewayBearer: []
+      parameters:
+        - name: types
+          in: query
+          description: Filter by GraphQL __typename (exploded repeated keys)
+          style: form
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+        - name: fields
+          in: query
+          description: Projected field names (comma-separated)
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: first
+          in: query
+          schema:
+            type: integer
+            format: int32
+        - name: after
+          in: query
+          schema:
+            type: string
+        - name: X-GraphQL-Operation
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Trace-Id
+          in: header
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Relay node connection
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GraphNodeConnection"
+  /persisted-query:
+    post:
+      operationId: executePersistedQuery
+      summary: Execute a persisted GraphQL query over REST
+      tags:
+        - gateway
+      security:
+        - gatewayBearer: []
+      parameters:
+        - name: X-Persisted-Query-Hash
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PersistedQueryRequest"
+      responses:
+        "200":
+          description: GraphQL response envelope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueryResponseEnvelope"
+  /nodes/export:
+    get:
+      operationId: streamNodesNdjson
+      summary: Stream matching nodes as newline-delimited JSON (NDJSON)
+      tags:
+        - streaming
+      parameters:
+        - name: types
+          in: query
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        "200":
+          description: NDJSON stream of GraphNode records
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+  /subscriptions/{topic}:
+    get:
+      operationId: subscribeTopicSse
+      summary: Subscribe to GraphQL subscription updates over Server-Sent Events (SSE)
+      tags:
+        - streaming
+      parameters:
+        - name: topic
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Last-Event-ID
+          in: header
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Server-Sent Events stream
+          content:
+            text/event-stream:
+              schema:
+                type: string

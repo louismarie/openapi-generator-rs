@@ -2,7 +2,7 @@
 
 use clap::{Parser, Subcommand};
 use openapi_generator_core::{
-    generate, load_generator_config, load_openapitools_config, load_spec_from_path,
+    diff_paths, generate, load_generator_config, load_openapitools_config, load_spec_from_path,
     parse_key_value_list, parse_spec, validate, BatchGeneratorEntry, GeneratorOptions, LoadOptions,
     Target, TemplateOverrides,
 };
@@ -15,7 +15,7 @@ use std::process::ExitCode;
 #[command(
     name = "openapi-generator-rs",
     version,
-    about = "Single-binary multi-language OpenAPI 3.0/3.1 client and model generator written in Rust."
+    about = "Single-binary multi-language Swagger 2.0 & OpenAPI 3.0/3.1 client/server generator written in Rust."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -30,7 +30,7 @@ enum Command {
         #[arg(short = 'i', long = "input-spec")]
         input: Option<PathBuf>,
 
-        /// Generator to use (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`).
+        /// Generator to use (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`).
         #[arg(short = 'g', long = "generator-name")]
         generator: Option<String>,
 
@@ -134,6 +134,23 @@ enum Command {
         /// Compatibility flag (prints recommendations/warnings).
         #[arg(long)]
         recommend: bool,
+    },
+
+    /// Detect breaking API changes between two Swagger 2.0 / OpenAPI 3.0 / 3.1 specifications (exits 1 on breaking changes).
+    Diff {
+        /// Path to the baseline (old) OpenAPI specification.
+        old_spec: PathBuf,
+
+        /// Path to the candidate (new) OpenAPI specification.
+        new_spec: PathBuf,
+
+        /// Output format (`text` or `json`).
+        #[arg(long, default_value = "text")]
+        format: String,
+
+        /// Allow relative `$ref` files outside each specification's directory.
+        #[arg(long = "allow-outside-root")]
+        allow_outside_root: bool,
     },
 
     /// Print version and upstream compatibility information.
@@ -351,7 +368,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     println!("{}", t.name());
                 }
             } else {
-                println!("Available client generators:");
+                println!("Available generators:");
                 for t in Target::ALL {
                     println!("  - {:<18} {}", t.name(), t.description());
                 }
@@ -360,10 +377,42 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Version => {
             println!(
-                "openapi-generator-rs {} (OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, python, go, rust)",
+                "openapi-generator-rs {} (Swagger 2.0 + OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, python, go, rust, rust-axum, python-fastapi)",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Diff {
+            old_spec,
+            new_spec,
+            format,
+            allow_outside_root,
+        } => {
+            let load_opts = LoadOptions {
+                allow_outside_root,
+                ..LoadOptions::default()
+            };
+            let report = diff_paths(&old_spec, &new_spec, &load_opts).map_err(|e| e.to_string())?;
+            match format.trim().to_ascii_lowercase().as_str() {
+                "json" => {
+                    let json = serde_json::to_string_pretty(&report)
+                        .map_err(|e| format!("failed to serialize diff report: {e}"))?;
+                    println!("{json}");
+                }
+                "text" => {
+                    print!("{}", report.format_text());
+                }
+                other => {
+                    return Err(format!(
+                        "unsupported --format `{other}` (expected `text` or `json`)"
+                    ));
+                }
+            }
+            if report.has_breaking() {
+                Ok(ExitCode::from(1))
+            } else {
+                Ok(ExitCode::SUCCESS)
+            }
         }
         Command::Validate {
             input,

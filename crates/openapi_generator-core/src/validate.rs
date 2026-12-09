@@ -42,9 +42,17 @@ fn path_template_params(path: &str) -> BTreeSet<String> {
     out
 }
 
-/// Validate a parsed document. Never panics; every problem becomes an error or warning line.
+/// Validate a parsed document (Swagger 2.0 or OpenAPI 3.0/3.1). Never panics; every problem becomes an error or warning line.
 pub fn validate(doc: &Value) -> ValidationReport {
     let mut r = ValidationReport::default();
+    let doc_cow = match crate::swagger2::maybe_upgrade_swagger2(doc) {
+        Ok(c) => c,
+        Err(e) => {
+            r.errors.push(e.to_string());
+            return r;
+        }
+    };
+    let doc = doc_cow.as_ref();
     let Some(root) = doc.as_object() else {
         r.errors
             .push("document root must be a JSON/YAML object".into());
@@ -56,9 +64,11 @@ pub fn validate(doc: &Value) -> ValidationReport {
             "attribute openapi `{v}` is not a supported 3.0.x / 3.1.x version"
         )),
         None => {
-            if root.contains_key("swagger") {
-                r.errors
-                    .push("Swagger/OpenAPI 2.0 documents are not supported".into());
+            if let Some(sw) = root.get("swagger") {
+                r.errors.push(format!(
+                    "unsupported Swagger version `{}` (only Swagger 2.0 and OpenAPI 3.0/3.1 are supported)",
+                    sw.as_str().unwrap_or("unknown")
+                ));
             } else {
                 r.errors.push("attribute openapi is missing".into());
             }

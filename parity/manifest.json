@@ -2,7 +2,7 @@
   "repo": "openapi-generator-rs",
   "upstream": "OpenAPITools/openapi-generator (Java/JVM)",
   "oracle_cmd": "docker run --rm --network none openapitools/openapi-generator-cli generate -i /spec -g <target> -o /out",
-  "targets": ["typescript-fetch", "typescript-axios", "python", "go", "rust"],
+  "targets": ["typescript-fetch", "typescript-axios", "python", "go", "rust", "rust-axum", "python-fastapi"],
   "cases": [
     {
       "id": "01_petstore_crud",
@@ -147,6 +147,42 @@
       "category": "openapitools.json Batch",
       "description": "Multi-generator openapitools.json batch config with custom template overrides across all 5 languages",
       "fixture": "fixtures/24_openapitools_batch_config/openapi.yaml"
+    },
+    {
+      "id": "25_swagger2_petstore",
+      "category": "Swagger 2.0",
+      "description": "Swagger 2.0 Petstore with host/basePath/schemes, definitions, body params, collectionFormat, x-nullable and securityDefinitions",
+      "fixture": "fixtures/25_swagger2_petstore.yaml"
+    },
+    {
+      "id": "26_swagger2_form_and_auth",
+      "category": "Swagger 2.0 Forms & Auth",
+      "description": "Swagger 2.0 multipart file upload, urlencoded formData, Basic/APIKey/OAuth2 flows, and reusable #/parameters & #/responses",
+      "fixture": "fixtures/26_swagger2_form_and_auth.yaml"
+    },
+    {
+      "id": "27_swagger2_nested_definitions",
+      "category": "Swagger 2.0 Nested Refs",
+      "description": "Swagger 2.0 JSON spec with deeply nested #/definitions, allOf inheritance, string discriminator, recursive tree nodes and x-nullable",
+      "fixture": "fixtures/27_swagger2_nested_definitions.json"
+    },
+    {
+      "id": "28_kubernetes_crd_style",
+      "category": "Kubernetes CRD",
+      "description": "Kubernetes CRD-style deeply nested metadata/spec/status, x-kubernetes-preserve-unknown-fields, merge/json patch, and IntOrString oneOf",
+      "fixture": "fixtures/28_kubernetes_crd_style.yaml"
+    },
+    {
+      "id": "29_graphql_gateway_rest_bridge",
+      "category": "GraphQL REST Bridge",
+      "description": "Complex exploded/CSV query arrays, custom gateway headers, streaming NDJSON/SSE responses, and Relay cursor pagination",
+      "fixture": "fixtures/29_graphql_gateway_rest_bridge.yaml"
+    },
+    {
+      "id": "30_stress_200_endpoints",
+      "category": "Enterprise Scale (200 Ops)",
+      "description": "200-endpoint / 250-schema enterprise API stress benchmark vs Docker JVM openapitools/openapi-generator-cli",
+      "fixture": "fixtures/30_stress_200_endpoints.json"
     }
   ]
 }

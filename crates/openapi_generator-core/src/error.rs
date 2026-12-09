@@ -8,7 +8,7 @@ pub enum GeneratorError {
     Parse(String),
     #[error("invalid openapi specification: {0}")]
     InvalidSpec(String),
-    #[error("unsupported openapi version `{0}` (expected 3.0.x or 3.1.x)")]
+    #[error("unsupported openapi version `{0}` (expected Swagger 2.0 or OpenAPI 3.0.x / 3.1.x)")]
     UnsupportedVersion(String),
     #[error("unresolvable $ref `{0}`")]
     UnresolvedRef(String),

@@ -2,6 +2,8 @@
 
 pub mod go;
 pub mod python;
+pub mod python_fastapi;
+pub mod rust_axum;
 pub mod rust_client;
 pub mod typescript_axios;
 pub mod typescript_fetch;

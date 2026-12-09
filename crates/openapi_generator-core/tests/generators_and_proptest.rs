@@ -18,7 +18,7 @@ fn load_fixture(name: &str) -> Value {
 }
 
 #[test]
-fn all_24_fixtures_generate_deterministically_for_all_five_targets() {
+fn all_30_fixtures_generate_deterministically_for_all_seven_targets() {
     let fixtures = [
         "01_petstore_crud.yaml",
         "02_billing_invoicing.json",
@@ -44,6 +44,12 @@ fn all_24_fixtures_generate_deterministically_for_all_five_targets() {
         "22_github_style_rest.yaml",
         "23_oauth2_and_cookie_auth.yaml",
         "24_openapitools_batch_config/openapi.yaml",
+        "25_swagger2_petstore.yaml",
+        "26_swagger2_form_and_auth.yaml",
+        "27_swagger2_nested_definitions.json",
+        "28_kubernetes_crd_style.yaml",
+        "29_graphql_gateway_rest_bridge.yaml",
+        "30_stress_200_endpoints.json",
     ];
     let opts = GeneratorOptions::default();
     for name in fixtures {

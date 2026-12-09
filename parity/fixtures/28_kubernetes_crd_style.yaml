@@ -1,0 +1,365 @@
+openapi: 3.0.3
+info:
+  title: Kubernetes CRD Style Control Plane
+  description: Deeply nested Kubernetes CRD metadata/spec/status, x-kubernetes-preserve-unknown-fields, merge/json patch media types, and IntOrString oneOf.
+  version: 1.30.0
+servers:
+  - url: https://k8s.cluster.local
+components:
+  schemas:
+    IntOrString:
+      oneOf:
+        - type: integer
+          format: int32
+        - type: string
+    ObjectMeta:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+        namespace:
+          type: string
+        uid:
+          type: string
+          format: uuid
+          readOnly: true
+        resourceVersion:
+          type: string
+        generation:
+          type: integer
+          format: int64
+        creationTimestamp:
+          type: string
+          format: date-time
+          readOnly: true
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        annotations:
+          type: object
+          additionalProperties:
+            type: string
+        finalizers:
+          type: array
+          items:
+            type: string
+    ConditionStatus:
+      type: string
+      enum:
+        - "True"
+        - "False"
+        - Unknown
+    Condition:
+      type: object
+      required:
+        - type
+        - status
+        - lastTransitionTime
+      properties:
+        type:
+          type: string
+        status:
+          $ref: "#/components/schemas/ConditionStatus"
+        reason:
+          type: string
+        message:
+          type: string
+        lastTransitionTime:
+          type: string
+          format: date-time
+    ResourceRequirements:
+      type: object
+      properties:
+        limits:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/IntOrString"
+        requests:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/IntOrString"
+    RawExtension:
+      type: object
+      x-kubernetes-preserve-unknown-fields: true
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+    DatabaseClusterSpec:
+      type: object
+      required:
+        - replicas
+        - engineVersion
+      properties:
+        replicas:
+          type: integer
+          format: int32
+        maxSurge:
+          $ref: "#/components/schemas/IntOrString"
+        engineVersion:
+          type: string
+        resources:
+          $ref: "#/components/schemas/ResourceRequirements"
+        extraConfig:
+          $ref: "#/components/schemas/RawExtension"
+        paused:
+          type: boolean
+    DatabaseClusterStatus:
+      type: object
+      properties:
+        phase:
+          type: string
+          enum:
+            - Provisioning
+            - Ready
+            - Degraded
+            - Deleting
+        readyReplicas:
+          type: integer
+          format: int32
+        observedGeneration:
+          type: integer
+          format: int64
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/Condition"
+    DatabaseCluster:
+      type: object
+      required:
+        - apiVersion
+        - kind
+        - metadata
+        - spec
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+        metadata:
+          $ref: "#/components/schemas/ObjectMeta"
+        spec:
+          $ref: "#/components/schemas/DatabaseClusterSpec"
+        status:
+          $ref: "#/components/schemas/DatabaseClusterStatus"
+    DatabaseClusterList:
+      type: object
+      required:
+        - apiVersion
+        - kind
+        - items
+      properties:
+        apiVersion:
+          type: string
+        kind:
+          type: string
+        continueToken:
+          type: string
+          nullable: true
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DatabaseCluster"
+    JsonPatchOperation:
+      type: object
+      required:
+        - op
+        - path
+      properties:
+        op:
+          type: string
+          enum:
+            - add
+            - remove
+            - replace
+            - move
+            - copy
+            - test
+        path:
+          type: string
+        from:
+          type: string
+        value:
+          nullable: true
+    StatusError:
+      type: object
+      required:
+        - code
+        - reason
+        - message
+      properties:
+        code:
+          type: integer
+          format: int32
+        reason:
+          type: string
+        message:
+          type: string
+paths:
+  /apis/db.example.io/v1alpha1/namespaces/{namespace}/databaseclusters:
+    get:
+      operationId: listNamespacedDatabaseClusters
+      tags:
+        - databaseClusters
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: labelSelector
+          in: query
+          schema:
+            type: string
+        - name: fieldSelector
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+        - name: watch
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: List of DatabaseCluster CRs
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseClusterList"
+    post:
+      operationId: createNamespacedDatabaseCluster
+      tags:
+        - databaseClusters
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DatabaseCluster"
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseCluster"
+        "409":
+          description: Already exists
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusError"
+  /apis/db.example.io/v1alpha1/namespaces/{namespace}/databaseclusters/{name}:
+    get:
+      operationId: readNamespacedDatabaseCluster
+      tags:
+        - databaseClusters
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Found CR
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseCluster"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusError"
+    patch:
+      operationId: patchNamespacedDatabaseCluster
+      tags:
+        - databaseClusters
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: fieldManager
+          in: query
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: "#/components/schemas/DatabaseCluster"
+          application/json-patch+json:
+            schema:
+              type: array
+              items:
+                $ref: "#/components/schemas/JsonPatchOperation"
+      responses:
+        "200":
+          description: Patched CR
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseCluster"
+  /apis/db.example.io/v1alpha1/namespaces/{namespace}/databaseclusters/{name}/status:
+    patch:
+      operationId: patchNamespacedDatabaseClusterStatus
+      tags:
+        - databaseClusters
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: "#/components/schemas/DatabaseClusterStatus"
+      responses:
+        "200":
+          description: Status updated
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DatabaseCluster"

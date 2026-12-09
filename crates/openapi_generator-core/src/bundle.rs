@@ -65,6 +65,7 @@ pub fn load_spec_from_path(path: &Path, opts: &LoadOptions) -> Result<Value> {
         .get("components")
         .and_then(|c| c.get("schemas"))
         .and_then(Value::as_object)
+        .or_else(|| root_doc.get("definitions").and_then(Value::as_object))
     {
         for k in schemas.keys() {
             bundler.used_schema_names.insert(k.clone());
@@ -90,6 +91,10 @@ pub fn load_spec_from_path(path: &Path, opts: &LoadOptions) -> Result<Value> {
                 }
             }
         }
+    }
+
+    if crate::swagger2::is_swagger2(&bundled) {
+        bundled = crate::swagger2::upgrade_swagger2(&bundled)?;
     }
 
     Ok(bundled)

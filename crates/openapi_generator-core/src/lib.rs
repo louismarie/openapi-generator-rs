@@ -14,12 +14,14 @@
 pub mod bundle;
 pub mod codegen;
 pub mod config;
+pub mod diff;
 pub mod error;
 pub mod ir;
 pub mod loader;
 pub mod lower;
 pub mod naming;
 pub mod pointer;
+pub mod swagger2;
 pub mod validate;
 
 pub use bundle::{load_spec_from_path, LoadOptions};
@@ -28,10 +30,12 @@ pub use config::{
     parse_key_value_list, parse_openapitools_config, BatchGeneratorEntry, GeneratorFileConfig,
     OpenApiToolsConfig, TemplateOverrides,
 };
+pub use diff::{diff_docs, diff_ir, diff_paths, ApiChange, ChangeSeverity, DiffReport};
 pub use error::{GeneratorError, Result};
 pub use ir::Ir;
 pub use loader::parse_spec;
 pub use lower::build_ir;
+pub use swagger2::{is_swagger2, maybe_upgrade_swagger2, upgrade_swagger2};
 pub use validate::{validate, ValidationReport};
 
 use serde::{Deserialize, Serialize};
@@ -47,15 +51,19 @@ pub enum Target {
     Python,
     Go,
     Rust,
+    RustAxum,
+    PythonFastapi,
 }
 
 impl Target {
-    pub const ALL: [Target; 5] = [
+    pub const ALL: [Target; 7] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
         Target::Python,
         Target::Go,
         Target::Rust,
+        Target::RustAxum,
+        Target::PythonFastapi,
     ];
 
     pub fn name(self) -> &'static str {
@@ -65,6 +73,8 @@ impl Target {
             Target::Python => "python",
             Target::Go => "go",
             Target::Rust => "rust",
+            Target::RustAxum => "rust-axum",
+            Target::PythonFastapi => "python-fastapi",
         }
     }
 
@@ -83,6 +93,12 @@ impl Target {
             Target::Rust => {
                 "Rust client with serde models, typed API structs and reqwest-compatible transport"
             }
+            Target::RustAxum => {
+                "Rust Axum-compatible server stubs with typed traits, extractors, router and zero-unsafe HTTP runtime"
+            }
+            Target::PythonFastapi => {
+                "Python FastAPI server stubs with Pydantic v2 models, APIRouter endpoints and abstract service interfaces"
+            }
         }
     }
 
@@ -93,6 +109,8 @@ impl Target {
             "python" | "py" => Ok(Target::Python),
             "go" | "golang" => Ok(Target::Go),
             "rust" | "rs" => Ok(Target::Rust),
+            "rust-axum" | "axum" => Ok(Target::RustAxum),
+            "python-fastapi" | "fastapi" => Ok(Target::PythonFastapi),
             other => Err(GeneratorError::UnknownGenerator(other.to_string())),
         }
     }
@@ -143,6 +161,8 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::Python => codegen::python::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
         Target::Rust => codegen::rust_client::generate(ir, opts),
+        Target::RustAxum => codegen::rust_axum::generate(ir, opts),
+        Target::PythonFastapi => codegen::python_fastapi::generate(ir, opts),
     }?;
     config::apply_template_overrides(&mut sdk, ir, target, opts);
     config::apply_global_properties(&mut sdk, target, opts);

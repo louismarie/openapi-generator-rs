@@ -40,6 +40,8 @@ impl Hint {
 }
 
 pub fn build_ir(doc: &Value) -> Result<Ir> {
+    let upgraded = crate::swagger2::maybe_upgrade_swagger2(doc)?;
+    let doc = upgraded.as_ref();
     let root = doc
         .as_object()
         .ok_or_else(|| GeneratorError::InvalidSpec("document root must be an object".into()))?;
@@ -53,7 +55,7 @@ pub fn build_ir(doc: &Value) -> Result<Ir> {
         None => {
             if let Some(sw) = root.get("swagger") {
                 return Err(GeneratorError::UnsupportedVersion(
-                    sw.as_str().unwrap_or("2.0").to_string(),
+                    sw.as_str().unwrap_or("unknown").to_string(),
                 ));
             }
             return Err(GeneratorError::InvalidSpec(
@@ -529,6 +531,10 @@ impl<'a> Lower<'a> {
             } else if ap.as_bool() == Some(true) || ap.as_object().is_some_and(Map::is_empty) {
                 acc.additional = Some(TypeRef::any());
             }
+        } else if acc.additional.is_none()
+            && bool_field(schema, "x-kubernetes-preserve-unknown-fields")
+        {
+            acc.additional = Some(TypeRef::any());
         }
         Ok(())
     }
@@ -1147,6 +1153,16 @@ fn classify_body(ct: &str, schema: Option<&Value>) -> BodyKind {
     {
         return BodyKind::Binary;
     }
+    if base == "application/x-ndjson" || base == "application/ndjson" {
+        if schema
+            .and_then(|s| str_field(s, "type"))
+            .is_some_and(|t| t == "string")
+            || schema.is_none()
+        {
+            return BodyKind::Text;
+        }
+        return BodyKind::Json;
+    }
     if base.ends_with("/xml") || base.ends_with("+xml") {
         return BodyKind::Text;
     }
@@ -1295,11 +1311,18 @@ mod tests {
     }
 
     #[test]
-    fn swagger_2_is_rejected() {
-        let doc = json!({"swagger": "2.0"});
+    fn swagger_1_2_is_rejected_and_swagger_2_0_upgrades() {
+        let legacy = json!({"swagger": "1.2"});
         assert!(matches!(
-            build_ir(&doc),
+            build_ir(&legacy),
             Err(GeneratorError::UnsupportedVersion(_))
         ));
+        let sw2 = json!({
+            "swagger": "2.0",
+            "info": {"title": "SW2", "version": "1.0"},
+            "paths": {}
+        });
+        let ir = build_ir(&sw2).unwrap();
+        assert_eq!(ir.title, "SW2");
     }
 }

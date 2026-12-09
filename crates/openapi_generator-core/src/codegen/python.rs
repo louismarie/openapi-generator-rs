@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const API_CLIENT_PY: &str = include_str!("assets/api_client.py");
 const EXCEPTIONS_PY: &str = include_str!("assets/exceptions.py");
-const SERDE_PY: &str = include_str!("assets/serde.py");
+pub(crate) const SERDE_PY: &str = include_str!("assets/serde.py");
 
 const PY_MODEL_RESERVED: &[&str] = &[
     "ApiClient",
@@ -27,7 +27,7 @@ const PY_MODEL_RESERVED: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PyLibrary {
+pub(crate) enum PyLibrary {
     Stdlib,
     PydanticV2,
 }
@@ -205,7 +205,7 @@ pub fn api_class_name(tag: &str) -> String {
     }
 }
 
-fn api_module_name(tag: &str) -> String {
+pub(crate) fn api_module_name(tag: &str) -> String {
     let s = snake_case(tag);
     if s.is_empty() {
         "default_api".to_string()
@@ -260,20 +260,20 @@ struct PyParam<'a> {
     slot: PySlot<'a>,
 }
 
-struct Py<'a> {
-    ir: &'a Ir,
-    pkg: String,
-    lib: PyLibrary,
+pub(crate) struct Py<'a> {
+    pub(crate) ir: &'a Ir,
+    pub(crate) pkg: String,
+    pub(crate) lib: PyLibrary,
     /// IR model name -> Python class name
-    names: BTreeMap<String, String>,
+    pub(crate) names: BTreeMap<String, String>,
     /// IR model name -> Python module name (without `.py`)
-    modules: BTreeMap<String, String>,
+    pub(crate) modules: BTreeMap<String, String>,
     /// Inline enum name -> (owner IR model name, def)
-    enum_owner: BTreeMap<String, (String, InlineEnum)>,
+    pub(crate) enum_owner: BTreeMap<String, (String, InlineEnum)>,
 }
 
 impl<'a> Py<'a> {
-    fn new(ir: &'a Ir, pkg: &str, lib: PyLibrary) -> Self {
+    pub(crate) fn new(ir: &'a Ir, pkg: &str, lib: PyLibrary) -> Self {
         let mut used_cls = BTreeSet::new();
         let mut used_mod = BTreeSet::new();
         let mut names = BTreeMap::new();
@@ -295,11 +295,11 @@ impl<'a> Py<'a> {
         }
     }
 
-    fn banner(&self) -> String {
+    pub(crate) fn banner(&self) -> String {
         banner_lines(self.ir).join("\n")
     }
 
-    fn header(&self, c: &mut Code) {
+    pub(crate) fn header(&self, c: &mut Code) {
         c.line("# coding: utf-8");
         c.line("\"\"\"");
         for l in banner_lines(self.ir) {
@@ -309,21 +309,21 @@ impl<'a> Py<'a> {
         c.blank();
     }
 
-    fn model_name(&self, ir_name: &str) -> String {
+    pub(crate) fn model_name(&self, ir_name: &str) -> String {
         self.names
             .get(ir_name)
             .cloned()
             .unwrap_or_else(|| model_symbol(ir_name))
     }
 
-    fn model_module(&self, ir_name: &str) -> String {
+    pub(crate) fn model_module(&self, ir_name: &str) -> String {
         self.modules
             .get(ir_name)
             .cloned()
             .unwrap_or_else(|| model_module_name(ir_name))
     }
 
-    fn py_type(&self, t: &TypeRef) -> String {
+    pub(crate) fn py_type(&self, t: &TypeRef) -> String {
         let base = match &t.kind {
             TypeKind::String | TypeKind::Uuid => "str".to_string(),
             TypeKind::Decimal => "_decimal.Decimal".to_string(),
@@ -443,7 +443,13 @@ impl<'a> Py<'a> {
         c.finish()
     }
 
-    fn enum_decl(&self, c: &mut Code, name: &str, e: &EnumModel, description: Option<&str>) {
+    pub(crate) fn enum_decl(
+        &self,
+        c: &mut Code,
+        name: &str,
+        e: &EnumModel,
+        description: Option<&str>,
+    ) {
         let base = match e.base {
             EnumBase::String => "str, _enum.Enum",
             EnumBase::Integer => "int, _enum.Enum",
@@ -484,7 +490,7 @@ impl<'a> Py<'a> {
         c.blank();
     }
 
-    fn model_file(&self, cls: &str, model: &Model) -> String {
+    pub(crate) fn model_file(&self, cls: &str, model: &Model) -> String {
         match &model.kind {
             ModelKind::Enum(e) => self.enum_file(cls, model, e),
             ModelKind::Object(o) => self.object_file(cls, model, o),
@@ -545,7 +551,7 @@ impl<'a> Py<'a> {
         }
     }
 
-    fn collect_model_imports_for_types(
+    pub(crate) fn collect_model_imports_for_types(
         &self,
         types: &[&TypeRef],
         self_ir_name: Option<&str>,
@@ -1174,7 +1180,7 @@ impl<'a> Py<'a> {
         c.finish()
     }
 
-    fn api_enum_owners(
+    pub(crate) fn api_enum_owners(
         &self,
         groups: &BTreeMap<String, Vec<&Operation>>,
         api_meta: &BTreeMap<String, (String, String)>,

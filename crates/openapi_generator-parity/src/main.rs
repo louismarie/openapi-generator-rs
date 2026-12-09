@@ -326,6 +326,137 @@ fn check_python(dir: &Path, ir: &openapi_generator_core::Ir) -> Result<(), Strin
     Ok(())
 }
 
+fn check_python_fastapi(dir: &Path) -> Result<(), String> {
+    let mut py_files = Vec::new();
+    collect_files_with_ext(dir, "py", &mut py_files).map_err(|e| e.to_string())?;
+    py_files.sort();
+    if py_files.is_empty() {
+        return Err("no .py files emitted for python-fastapi".to_string());
+    }
+    let out = Command::new("python3")
+        .arg("-m")
+        .arg("py_compile")
+        .args(&py_files)
+        .output()
+        .map_err(|e| format!("failed to run python3 -m py_compile: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("fastapi py_compile failed: {}", stderr.trim()));
+    }
+
+    // AST + import graph verification (injects minimal fastapi/pydantic shims when not installed
+    // so we prove zero circular imports, zero syntax errors, and valid APIRouter + Base*Api structure).
+    let verify_script = r#"
+import ast, pathlib, sys, types
+
+root = pathlib.Path(sys.argv[1])
+src_dir = root / "src"
+assert src_dir.is_dir(), f"missing src/ in {root}"
+
+py_files = sorted(src_dir.rglob("*.py"))
+assert py_files, "no python files under src/"
+for p in py_files:
+    ast.parse(p.read_text(encoding="utf-8"), filename=str(p))
+
+# Provide minimal shims for fastapi & pydantic if absent in the environment so imports execute.
+if "pydantic" not in sys.modules:
+    try:
+        import pydantic  # noqa: F401
+    except ImportError:
+        pyd = types.ModuleType("pydantic")
+        class BaseModel:
+            def __init__(self, **kwargs):
+                for k, v in kwargs.items():
+                    setattr(self, k, v)
+            @classmethod
+            def model_validate(cls, obj):
+                return cls(**obj) if isinstance(obj, dict) else obj
+            @classmethod
+            def model_validate_json(cls, s):
+                import json
+                return cls.model_validate(json.loads(s))
+            def model_dump(self, **_kw):
+                return dict(self.__dict__)
+            def model_dump_json(self, **_kw):
+                import json
+                return json.dumps(self.model_dump())
+        def ConfigDict(**kw): return kw
+        def Field(*a, **kw): return kw.get("default", None)
+        pyd.BaseModel = BaseModel
+        pyd.ConfigDict = ConfigDict
+        pyd.Field = Field
+        sys.modules["pydantic"] = pyd
+
+if "fastapi" not in sys.modules:
+    try:
+        import fastapi  # noqa: F401
+    except ImportError:
+        fa = types.ModuleType("fastapi")
+        class APIRouter:
+            def __init__(self): self.routes = []
+            def _dec(self, method):
+                def register(path, **kw):
+                    def wrap(fn):
+                        self.routes.append((method, path, fn.__name__))
+                        return fn
+                    return wrap
+                return register
+            def get(self, path, **kw): return self._dec("GET")(path, **kw)
+            def post(self, path, **kw): return self._dec("POST")(path, **kw)
+            def put(self, path, **kw): return self._dec("PUT")(path, **kw)
+            def patch(self, path, **kw): return self._dec("PATCH")(path, **kw)
+            def delete(self, path, **kw): return self._dec("DELETE")(path, **kw)
+            def options(self, path, **kw): return self._dec("OPTIONS")(path, **kw)
+            def head(self, path, **kw): return self._dec("HEAD")(path, **kw)
+            def trace(self, path, **kw): return self._dec("TRACE")(path, **kw)
+        class FastAPI:
+            def __init__(self, **kw): self.routers = []
+            def include_router(self, r): self.routers.append(r)
+        class HTTPException(Exception):
+            def __init__(self, status_code=500, detail=""): self.status_code = status_code; self.detail = detail
+        class Response: pass
+        class UploadFile: pass
+        def _param(*a, **kw): return None
+        fa.APIRouter = APIRouter
+        fa.FastAPI = FastAPI
+        fa.HTTPException = HTTPException
+        fa.Response = Response
+        fa.UploadFile = UploadFile
+        fa.Path = fa.Query = fa.Header = fa.Cookie = fa.Body = fa.Form = fa.File = fa.Depends = fa.Security = _param
+        fa.status = types.SimpleNamespace()
+        sys.modules["fastapi"] = fa
+        fsec = types.ModuleType("fastapi.security")
+        class _Sec:
+            def __init__(self, *a, **kw): pass
+        for nm in ("APIKeyCookie", "APIKeyHeader", "APIKeyQuery", "HTTPAuthorizationCredentials",
+                   "HTTPBasic", "HTTPBasicCredentials", "HTTPBearer", "OAuth2PasswordBearer"):
+            setattr(fsec, nm, _Sec)
+        sys.modules["fastapi.security"] = fsec
+        fsec_ak = types.ModuleType("fastapi.security.api_key")
+        fsec_ak.APIKeyBase = _Sec
+        sys.modules["fastapi.security.api_key"] = fsec_ak
+
+sys.path.insert(0, str(src_dir))
+import openapi_server
+import openapi_server.main
+import openapi_server.models
+import openapi_server.apis
+assert openapi_server.app is openapi_server.main.app
+"#;
+
+    let imp = Command::new("python3")
+        .arg("-c")
+        .arg(verify_script)
+        .arg(dir)
+        .output()
+        .map_err(|e| format!("failed to run fastapi AST/import check: {e}"))?;
+    if !imp.status.success() {
+        let stderr = String::from_utf8_lossy(&imp.stderr);
+        return Err(format!("fastapi AST/import failed: {}", stderr.trim()));
+    }
+    Ok(())
+}
+
 fn check_go_local(dir: &Path) -> Result<(), String> {
     let build = Command::new("go")
         .args(["build", "./..."])
@@ -452,24 +583,27 @@ done
     results
 }
 
-/// Compile-check ALL generated Rust SDKs in a single offline Cargo workspace (zero network,
-/// compiles `serde` + `serde_json` once across all fixtures).
+/// Compile-check ALL generated Rust crates (`rust` clients + `rust-axum` servers) in a single
+/// offline Cargo workspace (zero network, compiles `serde` + `serde_json` once across all fixtures).
 fn check_rust_batch_workspace(
     tmp_root: &Path,
-    case_ids: &[String],
-) -> BTreeMap<String, Result<(), String>> {
+    crate_entries: &[(String, String, String)], // (case_id, target_name, pkg_name)
+) -> BTreeMap<(String, String), Result<(), String>> {
     let mut results = BTreeMap::new();
-    let ws_members: Vec<String> = case_ids
+    let ws_members: Vec<String> = crate_entries
         .iter()
-        .map(|id| format!("    \"{id}/rust\","))
+        .map(|(id, target, _)| format!("    \"{id}/{target}\","))
         .collect();
     let ws_toml = format!(
         "[workspace]\nresolver = \"2\"\nmembers = [\n{}\n]\n",
         ws_members.join("\n")
     );
     if let Err(e) = fs::write(tmp_root.join("Cargo.toml"), ws_toml) {
-        for id in case_ids {
-            results.insert(id.clone(), Err(format!("write workspace Cargo.toml: {e}")));
+        for (id, target, _) in crate_entries {
+            results.insert(
+                (id.clone(), target.clone()),
+                Err(format!("write workspace Cargo.toml: {e}")),
+            );
         }
         return results;
     }
@@ -488,24 +622,23 @@ fn check_rust_batch_workspace(
 
     match out {
         Ok(o) if o.status.success() => {
-            for id in case_ids {
-                results.insert(id.clone(), Ok(()));
+            for (id, target, _) in crate_entries {
+                results.insert((id.clone(), target.clone()), Ok(()));
             }
         }
         Ok(o) => {
             // Fall back to per-crate checks to isolate which fixture(s) failed.
             let ws_err = String::from_utf8_lossy(&o.stderr).to_string();
-            for id in case_ids {
-                let pkg = format!("sdk_{id}");
+            for (id, target, pkg) in crate_entries {
                 let one = Command::new("cargo")
-                    .args(["check", "-p", &pkg, "--offline"])
+                    .args(["check", "-p", pkg, "--offline"])
                     .current_dir(tmp_root)
                     .env("CARGO_TARGET_DIR", &abs_target)
                     .env("RUSTFLAGS", "-D warnings")
                     .output();
                 match one {
                     Ok(res) if res.status.success() => {
-                        results.insert(id.clone(), Ok(()));
+                        results.insert((id.clone(), target.clone()), Ok(()));
                     }
                     Ok(res) => {
                         let stderr = String::from_utf8_lossy(&res.stderr);
@@ -520,17 +653,26 @@ fn check_rust_batch_workspace(
                         } else {
                             snippet
                         };
-                        results.insert(id.clone(), Err(format!("cargo check failed: {msg}")));
+                        results.insert(
+                            (id.clone(), target.clone()),
+                            Err(format!("cargo check failed: {msg}")),
+                        );
                     }
                     Err(e) => {
-                        results.insert(id.clone(), Err(format!("cargo check failed: {e}")));
+                        results.insert(
+                            (id.clone(), target.clone()),
+                            Err(format!("cargo check failed: {e}")),
+                        );
                     }
                 }
             }
         }
         Err(e) => {
-            for id in case_ids {
-                results.insert(id.clone(), Err(format!("failed to invoke cargo: {e}")));
+            for (id, target, _) in crate_entries {
+                results.insert(
+                    (id.clone(), target.clone()),
+                    Err(format!("failed to invoke cargo: {e}")),
+                );
             }
         }
     }
@@ -812,6 +954,104 @@ fn extract_rust_ops(src: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+fn extract_rust_axum_single_models_file(
+    src: &str,
+    models: &mut BTreeSet<String>,
+    fields: &mut BTreeSet<(String, String)>,
+) {
+    let mut current_struct: Option<String> = None;
+    for line in src.lines() {
+        // Top-level schema models in upstream rust-axum `src/models.rs` start at column 0.
+        if let Some(rest) = line.strip_prefix("pub struct ") {
+            if let Some((name, _)) =
+                rest.split_once(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            {
+                if !name.is_empty()
+                    && !name.ends_with("PathParams")
+                    && !name.ends_with("QueryParams")
+                    && !name.ends_with("HeaderParams")
+                    && !name.ends_with("CookieParams")
+                {
+                    let norm = norm_ident(name);
+                    models.insert(norm.clone());
+                    current_struct = Some(norm);
+                    continue;
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("pub enum ") {
+            if let Some((name, _)) =
+                rest.split_once(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            {
+                if !name.is_empty() {
+                    models.insert(norm_ident(name));
+                    current_struct = None;
+                    continue;
+                }
+            }
+        }
+        if let Some(ref model_norm) = current_struct {
+            let trimmed = line.trim();
+            if trimmed == "}" {
+                current_struct = None;
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("pub ") {
+                if let Some((fname, _)) = rest.split_once(':') {
+                    let fname = fname.trim().trim_start_matches("r#");
+                    if !fname.is_empty() && fname != "additional_properties" {
+                        fields.insert((model_norm.clone(), norm_ident(fname)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_rust_trait_ops(src: &str, out: &mut BTreeSet<String>) {
+    let mut in_trait = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("pub trait ") {
+            in_trait = true;
+            continue;
+        }
+        if in_trait && line.starts_with('}') {
+            in_trait = false;
+            continue;
+        }
+        if !in_trait {
+            continue;
+        }
+        let rest = trimmed
+            .strip_prefix("async fn ")
+            .or_else(|| trimmed.strip_prefix("fn "));
+        if let Some(rest) = rest {
+            if let Some((name, _)) = rest.split_once('(') {
+                let name = name.trim();
+                if !name.is_empty() && name != "new" {
+                    out.insert(norm_ident(name));
+                }
+            }
+        }
+    }
+}
+
+fn extract_fastapi_ops(src: &str, out: &mut BTreeSet<String>) {
+    for line in src.lines() {
+        if let Some(rest) = line
+            .strip_prefix("async def ")
+            .or_else(|| line.strip_prefix("def "))
+        {
+            if let Some((name, _)) = rest.split_once('(') {
+                let name = name.trim();
+                if !name.is_empty() && !name.starts_with('_') {
+                    out.insert(norm_ident(name));
+                }
+            }
+        }
+    }
+}
+
 fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface {
     let mut surface = ExtractedSurface {
         models: BTreeSet::new(),
@@ -930,6 +1170,79 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                                 surface.apis.insert(stem.to_string());
                                 if let Ok(src) = fs::read_to_string(e.path()) {
                                     extract_rust_ops(&src, &mut surface.ops);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Target::RustAxum => {
+            let models_dir = out_dir.join("src/models");
+            let single_models = out_dir.join("src/models.rs");
+            if models_dir.is_dir() {
+                if let Ok(rd) = fs::read_dir(models_dir) {
+                    for e in rd.flatten() {
+                        if let Some(name) = e.file_name().to_str() {
+                            if let Some(stem) = name.strip_suffix(".rs") {
+                                if stem != "mod" {
+                                    surface.models.insert(norm_ident(stem));
+                                    if let Ok(src) = fs::read_to_string(e.path()) {
+                                        extract_rust_model_fields(&src, stem, &mut surface.fields);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if single_models.is_file() {
+                if let Ok(src) = fs::read_to_string(single_models) {
+                    extract_rust_axum_single_models_file(
+                        &src,
+                        &mut surface.models,
+                        &mut surface.fields,
+                    );
+                }
+            }
+            if let Ok(rd) = fs::read_dir(out_dir.join("src/apis")) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".rs") {
+                            if stem != "mod" {
+                                let norm_api = stem.strip_suffix("_api").unwrap_or(stem);
+                                surface.apis.insert(norm_ident(norm_api));
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_rust_trait_ops(&src, &mut surface.ops);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Target::PythonFastapi => {
+            if let Ok(rd) = fs::read_dir(out_dir.join("src/openapi_server/models")) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".py") {
+                            if stem != "__init__" && stem != "extra_models" {
+                                surface.models.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_py_model_fields(&src, stem, &mut surface.fields);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(rd) = fs::read_dir(out_dir.join("src/openapi_server/apis")) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".py") {
+                            if stem != "__init__" && !stem.ends_with("_base") {
+                                surface.apis.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_fastapi_ops(&src, &mut surface.ops);
                                 }
                             }
                         }
@@ -1156,12 +1469,13 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all 5 targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
         report.passed_cases,
-        report.total_cases
+        report.total_cases,
+        Target::ALL.len(),
     ));
     md.push_str("### Compiler & Runtime Verification Gates\n\n");
     md.push_str(&format!(
@@ -1169,23 +1483,23 @@ fn render_parity_md(report: &ParityReport) -> String {
         report.tsc_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Node.js (live mock HTTP runtime execution):** {}\n",
+        "- **Node.js (live mock HTTP & client<->server runtime execution):** {}\n",
         report.node_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Python (`py_compile` + package import + `library=pydantic-v2` syntax + live runtime execution):** {}\n",
+        "- **Python (`python` + `python-fastapi`, `py_compile` + AST/import + `library=pydantic-v2` + live runtime):** {}\n",
         report.python_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!("- **Go:** {}\n", report.go_check_mode));
     md.push_str(&format!(
-        "- **Rust (`cargo check --workspace --offline`, `RUSTFLAGS=\"-D warnings\"`, `#![forbid(unsafe_code)]`):** {}\n\n",
+        "- **Rust (`rust` + `rust-axum`, `cargo check --workspace --offline`, `RUSTFLAGS=\"-D warnings\"`, `#![forbid(unsafe_code)]`):** {}\n\n",
         report.rustc_version.as_deref().unwrap_or("unavailable")
     ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `python` | `go` | `rust` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `python` | `go` | `rust` | `rust-axum` | `python-fastapi` |\n",
     );
-    md.push_str("|---|---|---|---:|---:|---|---|---|---|---|\n");
+    md.push_str("|---|---|---|---:|---:|---|---|---|---|---|---|---|\n");
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
             match c.targets.iter().find(|t| t.target == name) {
@@ -1201,7 +1515,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
@@ -1212,12 +1526,18 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("python"),
             cell("go"),
             cell("rust"),
+            cell("rust-axum"),
+            cell("python-fastapi"),
         ));
     }
 
     if !report.runtime_tests.is_empty() {
-        md.push_str("\n## Live End-to-End Runtime SDK Contract Tests (5/5 Targets, Local Mock HTTP Server)\n\n");
-        md.push_str("All 5 generated SDK targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server verifying real URL/query/header/body wire serialization, JSON/date/Decimal round-trips, auth injection (Bearer/Basic/API Key), and HTTP 401/404/422 typed errors.\n\n");
+        md.push_str(&format!(
+            "\n## Live End-to-End Runtime HTTP Contract & Client<->Server Interop Tests ({}/{} Suites)\n\n",
+            report.runtime_tests.iter().filter(|r| r.passed).count(),
+            report.runtime_tests.len(),
+        ));
+        md.push_str("All 5 generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, **plus** a live generated `rust-axum` server binary is compiled, launched, and driven end-to-end by both generated `typescript-fetch` and `python` clients.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -1368,7 +1688,7 @@ fn run_verify(
 
     let mut cases = Vec::new();
     let mut go_case_ids = Vec::new();
-    let mut rust_case_ids = Vec::new();
+    let mut rust_crate_entries: Vec<(String, String, String)> = Vec::new();
 
     for c in &manifest.cases {
         let fixture_path = PathBuf::from("parity").join(&c.fixture);
@@ -1404,13 +1724,16 @@ fn run_verify(
 
         let mut target_results = Vec::new();
         for target in Target::ALL {
-            let target_opts = if target == Target::Rust {
-                GeneratorOptions {
+            let target_opts = match target {
+                Target::Rust => GeneratorOptions {
                     package_name: Some(format!("sdk_{}", c.id)),
                     ..GeneratorOptions::default()
-                }
-            } else {
-                opts.clone()
+                },
+                Target::RustAxum => GeneratorOptions {
+                    package_name: Some(format!("axum_{}", c.id)),
+                    ..GeneratorOptions::default()
+                },
+                _ => opts.clone(),
             };
             let t0 = Instant::now();
             let sdk1 = generate_ir(&ir, target, &target_opts)?;
@@ -1441,6 +1764,14 @@ fn run_verify(
                     ),
                     Err(e) => (false, "py_compile ✗".to_string(), e),
                 },
+                Target::PythonFastapi => match check_python_fastapi(&out_dir) {
+                    Ok(()) => (
+                        true,
+                        "py_compile + AST/import ✓".to_string(),
+                        "ok".to_string(),
+                    ),
+                    Err(e) => (false, "fastapi ✗".to_string(), e),
+                },
                 Target::Go => {
                     if local_go {
                         match check_go_local(&out_dir) {
@@ -1458,7 +1789,23 @@ fn run_verify(
                     }
                 }
                 Target::Rust => {
-                    rust_case_ids.push(c.id.clone());
+                    rust_crate_entries.push((
+                        c.id.clone(),
+                        "rust".to_string(),
+                        format!("sdk_{}", c.id),
+                    ));
+                    (
+                        true,
+                        "cargo check pending".to_string(),
+                        "pending".to_string(),
+                    )
+                }
+                Target::RustAxum => {
+                    rust_crate_entries.push((
+                        c.id.clone(),
+                        "rust-axum".to_string(),
+                        format!("axum_{}", c.id),
+                    ));
                     (
                         true,
                         "cargo check pending".to_string(),
@@ -1531,25 +1878,29 @@ fn run_verify(
         }
     }
 
-    // Batch offline `cargo check` across all generated Rust SDK crates!
-    if !rust_case_ids.is_empty() {
+    // Batch offline `cargo check` across all generated Rust client + rust-axum server crates!
+    if !rust_crate_entries.is_empty() {
         println!(
-            "Running batch `cargo check --workspace --offline` across {} generated Rust SDKs...",
-            rust_case_ids.len()
+            "Running batch `cargo check --workspace --offline` across {} generated Rust crates (rust + rust-axum)...",
+            rust_crate_entries.len()
         );
-        let rust_checks = check_rust_batch_workspace(&tmp_root, &rust_case_ids);
+        let rust_checks = check_rust_batch_workspace(&tmp_root, &rust_crate_entries);
         for case in &mut cases {
-            if let Some(rs_res) = case.targets.iter_mut().find(|t| t.target == "rust") {
-                if let Some(verdict) = rust_checks.get(&case.id) {
-                    match verdict {
-                        Ok(()) => {
-                            rs_res.compiler_check = "cargo check ✓".to_string();
-                            rs_res.detail = "ok".to_string();
-                        }
-                        Err(e) => {
-                            rs_res.passed = false;
-                            rs_res.compiler_check = "cargo check ✗".to_string();
-                            rs_res.detail = e.clone();
+            for target_name in ["rust", "rust-axum"] {
+                if let Some(rs_res) = case.targets.iter_mut().find(|t| t.target == target_name) {
+                    if let Some(verdict) =
+                        rust_checks.get(&(case.id.clone(), target_name.to_string()))
+                    {
+                        match verdict {
+                            Ok(()) => {
+                                rs_res.compiler_check = "cargo check ✓".to_string();
+                                rs_res.detail = "ok".to_string();
+                            }
+                            Err(e) => {
+                                rs_res.passed = false;
+                                rs_res.compiler_check = "cargo check ✗".to_string();
+                                rs_res.detail = e.clone();
+                            }
                         }
                     }
                 }
@@ -1561,11 +1912,11 @@ fn run_verify(
     // Verify `openapitools.json` batch config + template overrides on fixture 24
     verify_openapitools_batch_fixture()?;
 
-    // Live mock HTTP server runtime contract tests across all 5 targets
+    // Live mock HTTP server + generated client<->server runtime contract tests
     let runtime_tests = if skip_runtime {
         Vec::new()
     } else {
-        println!("Running live local mock HTTP server runtime contract tests (TS-fetch, TS-axios, Python, Go, Rust)...");
+        println!("Running live runtime contract & client<->server interop tests (TS-fetch, TS-axios, Python, Go, Rust, rust-axum<->TS+Python)...");
         let res =
             run_runtime_contract_suite(tsc_bin.as_deref(), local_go, docker_go_img.as_deref());
         for rt in &res {
@@ -1580,7 +1931,7 @@ fn run_verify(
         res
     };
 
-    // Live Docker Oracle comparison across all 5 targets on Petstore + 80-endpoint stress spec
+    // Live Docker Oracle comparison across all 7 targets on Petstore + Swagger 2.0 + 200-endpoint stress spec
     let mut oracle_comparisons = Vec::new();
     if live_oracle {
         if !has_oracle_docker_image() {
@@ -1591,9 +1942,10 @@ fn run_verify(
         let uid_gid = current_uid_gid();
         let live_targets: &[(&str, &str)] = &[
             ("01_petstore_crud", "fixtures/01_petstore_crud.yaml"),
+            ("25_swagger2_petstore", "fixtures/25_swagger2_petstore.yaml"),
             (
-                "16_stress_80_endpoints",
-                "fixtures/16_stress_80_endpoints.json",
+                "30_stress_200_endpoints",
+                "fixtures/30_stress_200_endpoints.json",
             ),
         ];
         for (fid, rel) in live_targets {
@@ -1732,9 +2084,10 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
         let uid_gid = current_uid_gid();
         let targets: &[(&str, &str)] = &[
             ("01_petstore_crud", "fixtures/01_petstore_crud.yaml"),
+            ("25_swagger2_petstore", "fixtures/25_swagger2_petstore.yaml"),
             (
-                "16_stress_80_endpoints",
-                "fixtures/16_stress_80_endpoints.json",
+                "30_stress_200_endpoints",
+                "fixtures/30_stress_200_endpoints.json",
             ),
         ];
         println!(

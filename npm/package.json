@@ -1,0 +1,35 @@
+{
+  "name": "openapi-generator-rs",
+  "version": "0.2.0",
+  "description": "Zero-JVM drop-in Rust replacement for openapi-generator-cli (Swagger 2.0 + OpenAPI 3.0/3.1, 7 client & server targets)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/louismarie/openapi-generator-rs"
+  },
+  "bin": {
+    "openapi-generator-rs": "./bin/openapi-generator-rs.js"
+  },
+  "files": [
+    "bin/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "openapi",
+    "swagger",
+    "openapi-generator",
+    "codegen",
+    "typescript",
+    "python",
+    "fastapi",
+    "go",
+    "rust",
+    "axum"
+  ],
+  "scripts": {
+    "postinstall": "node ./bin/openapi-generator-rs.js --check-binary || true"
+  }
+}

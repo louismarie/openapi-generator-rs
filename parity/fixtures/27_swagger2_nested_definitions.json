@@ -1,0 +1,153 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Swagger 2.0 Nested Definitions",
+    "description": "JSON Swagger 2.0 spec with deeply nested #/definitions/ refs, allOf inheritance, string discriminator, recursive tree nodes, additionalProperties, and x-nullable.",
+    "version": "2.4.0"
+  },
+  "host": "graph.example.com",
+  "basePath": "/v2",
+  "schemes": ["https"],
+  "consumes": ["application/json"],
+  "produces": ["application/json"],
+  "definitions": {
+    "BaseEntity": {
+      "type": "object",
+      "discriminator": "entityType",
+      "required": ["id", "entityType", "createdAt"],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "entityType": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      }
+    },
+    "FolderNode": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseEntity" },
+        {
+          "type": "object",
+          "required": ["title"],
+          "properties": {
+            "title": { "type": "string" },
+            "parent": { "$ref": "#/definitions/FolderNode", "x-nullable": true },
+            "children": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/FolderNode" }
+            },
+            "labels": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        }
+      ]
+    },
+    "DocumentNode": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseEntity" },
+        {
+          "type": "object",
+          "required": ["title", "mimeType"],
+          "properties": {
+            "title": { "type": "string" },
+            "mimeType": { "type": "string" },
+            "checksum": { "type": "string", "x-nullable": true },
+            "folder": { "$ref": "#/definitions/FolderNode" }
+          }
+        }
+      ]
+    },
+    "SearchResult": {
+      "type": "object",
+      "required": ["total", "folders", "documents"],
+      "properties": {
+        "total": { "type": "integer", "format": "int32" },
+        "folders": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/FolderNode" }
+        },
+        "documents": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/DocumentNode" }
+        },
+        "facets": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/tree/search": {
+      "get": {
+        "operationId": "searchTree",
+        "tags": ["tree"],
+        "parameters": [
+          {
+            "name": "kinds",
+            "in": "query",
+            "type": "array",
+            "items": { "type": "string" },
+            "collectionFormat": "pipes"
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "type": "string",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Search results",
+            "schema": { "$ref": "#/definitions/SearchResult" }
+          }
+        }
+      }
+    },
+    "/tree/folders": {
+      "post": {
+        "operationId": "createFolder",
+        "tags": ["tree"],
+        "parameters": [
+          {
+            "name": "folder",
+            "in": "body",
+            "required": true,
+            "schema": { "$ref": "#/definitions/FolderNode" }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Created folder",
+            "schema": { "$ref": "#/definitions/FolderNode" }
+          }
+        }
+      }
+    },
+    "/tree/documents/{docId}": {
+      "get": {
+        "operationId": "getDocument",
+        "tags": ["tree"],
+        "parameters": [
+          {
+            "name": "docId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "format": "uuid"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Document node",
+            "schema": { "$ref": "#/definitions/DocumentNode" }
+          }
+        }
+      }
+    }
+  }
+}

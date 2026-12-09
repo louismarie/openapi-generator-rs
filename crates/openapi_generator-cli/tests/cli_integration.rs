@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_five_targets() {
+fn cli_list_outputs_all_seven_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -24,6 +24,8 @@ fn cli_list_outputs_all_five_targets() {
     assert!(text.contains("python"));
     assert!(text.contains("go"));
     assert!(text.contains("rust"));
+    assert!(text.contains("rust-axum"));
+    assert!(text.contains("python-fastapi"));
 }
 
 #[test]
@@ -41,13 +43,13 @@ fn cli_validate_accepts_valid_and_rejects_invalid() {
     let bad_dir = std::env::temp_dir().join("openapi-generator-rs-cli-test-bad");
     let _ = std::fs::create_dir_all(&bad_dir);
     let bad_spec = bad_dir.join("bad.json");
-    std::fs::write(&bad_spec, r#"{"swagger": "2.0"}"#).unwrap();
+    std::fs::write(&bad_spec, r#"{"swagger": "1.2"}"#).unwrap();
 
     let fail = Command::new(bin())
         .args(["validate", "-i", bad_spec.to_str().unwrap()])
         .output()
         .unwrap();
-    assert!(!fail.status.success(), "swagger 2.0 must fail validate");
+    assert!(!fail.status.success(), "swagger 1.2 must fail validate");
     let _ = std::fs::remove_dir_all(&bad_dir);
 }
 
@@ -63,6 +65,8 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
         ("python", "openapi_client/__init__.py"),
         ("go", "go.mod"),
         ("rust", "Cargo.toml"),
+        ("rust-axum", "src/router.rs"),
+        ("python-fastapi", "src/openapi_server/main.py"),
     ] {
         let out_dir = base.join(target);
         let res = Command::new(bin())
@@ -281,6 +285,85 @@ fn cli_openapitools_batch_global_property_dry_run_and_templates() {
     assert!(base.join("out/go-from-cfg/model_pet.go").is_file());
     assert!(base.join("out/go-from-cfg/api_pet.go").is_file());
     assert!(!base.join("out/go-from-cfg/go.mod").exists());
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cli_diff_detects_breaking_vs_non_breaking_exit_codes() {
+    let base = std::env::temp_dir().join("openapi-generator-rs-cli-diff-test");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let v1 = base.join("v1.json");
+    let v2_ok = base.join("v2_ok.json");
+    let v2_break = base.join("v2_break.json");
+
+    let base_doc = serde_json::json!({
+        "openapi": "3.0.3",
+        "info": { "title": "Diff API", "version": "1.0.0" },
+        "components": {
+            "schemas": {
+                "Item": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "state": { "type": "string", "enum": ["open", "closed"] }
+                    }
+                }
+            }
+        },
+        "paths": {
+            "/items": {
+                "get": {
+                    "operationId": "listItems",
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Item" } } } }
+                        }
+                    }
+                }
+            }
+        }
+    });
+    std::fs::write(&v1, serde_json::to_string_pretty(&base_doc).unwrap()).unwrap();
+
+    let mut ok_doc = base_doc.clone();
+    ok_doc["components"]["schemas"]["Item"]["properties"]["note"] =
+        serde_json::json!({"type": "string"});
+    std::fs::write(&v2_ok, serde_json::to_string_pretty(&ok_doc).unwrap()).unwrap();
+
+    let mut break_doc = base_doc;
+    break_doc["components"]["schemas"]["Item"]["properties"]["state"]["enum"] =
+        serde_json::json!(["open"]);
+    std::fs::write(&v2_break, serde_json::to_string_pretty(&break_doc).unwrap()).unwrap();
+
+    let res_ok = Command::new(bin())
+        .args(["diff", v1.to_str().unwrap(), v2_ok.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        res_ok.status.success(),
+        "additive change must exit 0: {}",
+        String::from_utf8_lossy(&res_ok.stdout)
+    );
+
+    let res_break = Command::new(bin())
+        .args([
+            "diff",
+            v1.to_str().unwrap(),
+            v2_break.to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(res_break.status.code(), Some(1));
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&res_break.stdout).expect("valid json diff output");
+    assert_eq!(parsed["breaking"][0]["code"], "enum-value-removed");
 
     let _ = std::fs::remove_dir_all(&base);
 }

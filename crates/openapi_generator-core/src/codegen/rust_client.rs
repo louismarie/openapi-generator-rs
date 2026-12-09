@@ -145,7 +145,7 @@ fn package_name(opts: &GeneratorOptions) -> String {
     name
 }
 
-fn sanitize_semver(raw: &str) -> String {
+pub(crate) fn sanitize_semver(raw: &str) -> String {
     let cleaned = raw.trim().trim_start_matches(['v', 'V']);
     let parts: Vec<&str> = cleaned.split('.').collect();
     let major = parts
@@ -190,7 +190,7 @@ pub fn api_struct_name(tag: &str) -> String {
     }
 }
 
-fn api_mod_name(tag: &str) -> String {
+pub(crate) fn api_mod_name(tag: &str) -> String {
     let s = snake_case(tag);
     if s.is_empty() {
         "default_api".to_string()
@@ -227,7 +227,7 @@ pub fn model_symbol(ir_name: &str) -> String {
     }
 }
 
-fn rs_mod_name(sym: &str) -> String {
+pub(crate) fn rs_mod_name(sym: &str) -> String {
     let mut m = snake_case(sym);
     if m.is_empty() {
         m = "model".to_string();
@@ -238,7 +238,7 @@ fn rs_mod_name(sym: &str) -> String {
     m
 }
 
-fn rs_field_name(raw: &str) -> String {
+pub(crate) fn rs_field_name(raw: &str) -> String {
     let mut f = snake_case(raw);
     if f.is_empty() {
         f = "field".to_string();
@@ -288,19 +288,19 @@ struct RsParam<'a> {
     slot: RsSlot<'a>,
 }
 
-struct Rs<'a> {
-    ir: &'a Ir,
-    pkg: String,
-    enable_reqwest_dep: bool,
-    names: BTreeMap<String, String>,
+pub(crate) struct Rs<'a> {
+    pub(crate) ir: &'a Ir,
+    pub(crate) pkg: String,
+    pub(crate) enable_reqwest_dep: bool,
+    pub(crate) names: BTreeMap<String, String>,
     /// inline enum IR name -> (owner IR model name, Rust enum name, def)
-    enum_owner: BTreeMap<String, (String, String, InlineEnum)>,
+    pub(crate) enum_owner: BTreeMap<String, (String, String, InlineEnum)>,
     /// Models participating in a direct struct/enum size cycle (need `Box<Model>`).
-    cyclic_models: BTreeSet<String>,
+    pub(crate) cyclic_models: BTreeSet<String>,
 }
 
 impl<'a> Rs<'a> {
-    fn new(ir: &'a Ir, pkg: &str, enable_reqwest_dep: bool) -> Self {
+    pub(crate) fn new(ir: &'a Ir, pkg: &str, enable_reqwest_dep: bool) -> Self {
         let mut used_types: BTreeSet<String> =
             RUST_MODEL_RESERVED.iter().map(|s| s.to_string()).collect();
         let mut names = BTreeMap::new();
@@ -324,7 +324,7 @@ impl<'a> Rs<'a> {
         }
     }
 
-    fn doc_header(&self, c: &mut Code) {
+    pub(crate) fn doc_header(&self, c: &mut Code) {
         for l in banner_lines(self.ir) {
             if l.is_empty() {
                 c.line("//");
@@ -335,7 +335,7 @@ impl<'a> Rs<'a> {
         c.blank();
     }
 
-    fn model_name(&self, ir_name: &str) -> String {
+    pub(crate) fn model_name(&self, ir_name: &str) -> String {
         self.names
             .get(ir_name)
             .cloned()
@@ -356,7 +356,7 @@ impl<'a> Rs<'a> {
         }
     }
 
-    fn rs_base_type(
+    pub(crate) fn rs_base_type(
         &self,
         t: &TypeRef,
         api_enums: &BTreeMap<String, (String, String, InlineEnum)>,
@@ -399,7 +399,7 @@ impl<'a> Rs<'a> {
         }
     }
 
-    fn rs_elem_type(
+    pub(crate) fn rs_elem_type(
         &self,
         t: &TypeRef,
         api_enums: &BTreeMap<String, (String, String, InlineEnum)>,
@@ -674,7 +674,13 @@ impl<'a> Rs<'a> {
         c.finish()
     }
 
-    fn emit_enum_decl(&self, c: &mut Code, name: &str, e: &EnumModel, description: Option<&str>) {
+    pub(crate) fn emit_enum_decl(
+        &self,
+        c: &mut Code,
+        name: &str,
+        e: &EnumModel,
+        description: Option<&str>,
+    ) {
         if let Some(d) = description {
             c.line(format!("/// {}", comment_text(d)));
         }
@@ -900,7 +906,7 @@ impl<'a> Rs<'a> {
         c.blank();
     }
 
-    fn model_file(&self, sym: &str, model: &Model) -> String {
+    pub(crate) fn model_file(&self, sym: &str, model: &Model) -> String {
         let mut c = Code::new("    ");
         self.doc_header(&mut c);
         let empty_api_enums = BTreeMap::new();
@@ -1188,7 +1194,7 @@ impl<'a> Rs<'a> {
         }
     }
 
-    fn api_enum_owners(
+    pub(crate) fn api_enum_owners(
         &self,
         groups: &BTreeMap<String, Vec<&Operation>>,
         api_meta: &BTreeMap<String, (String, String)>,

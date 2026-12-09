@@ -1,0 +1,207 @@
+swagger: "2.0"
+info:
+  title: Swagger 2.0 Petstore
+  description: Real-world Swagger 2.0 API exercising host/basePath/schemes, definitions, body params, collectionFormat, x-nullable, and securityDefinitions.
+  version: "2.0.0"
+host: api.petstore.example.com
+basePath: /v2
+schemes:
+  - https
+  - http
+consumes:
+  - application/json
+produces:
+  - application/json
+securityDefinitions:
+  api_key:
+    type: apiKey
+    name: X-API-Key
+    in: header
+  petstore_auth:
+    type: oauth2
+    flow: implicit
+    authorizationUrl: https://auth.petstore.example.com/oauth/authorize
+    scopes:
+      write:pets: modify pets in your account
+      read:pets: read your pets
+definitions:
+  PetStatus:
+    type: string
+    enum:
+      - available
+      - pending
+      - sold
+  Category:
+    type: object
+    required:
+      - id
+      - name
+    properties:
+      id:
+        type: integer
+        format: int64
+      name:
+        type: string
+  Tag:
+    type: object
+    properties:
+      id:
+        type: integer
+        format: int64
+      name:
+        type: string
+  Pet:
+    type: object
+    required:
+      - id
+      - name
+      - photoUrls
+    properties:
+      id:
+        type: integer
+        format: int64
+        readOnly: true
+      name:
+        type: string
+      nickname:
+        type: string
+        x-nullable: true
+      category:
+        $ref: "#/definitions/Category"
+      photoUrls:
+        type: array
+        items:
+          type: string
+      tags:
+        type: array
+        items:
+          $ref: "#/definitions/Tag"
+      status:
+        $ref: "#/definitions/PetStatus"
+  NewPet:
+    type: object
+    required:
+      - name
+      - photoUrls
+    properties:
+      name:
+        type: string
+      nickname:
+        type: string
+        x-nullable: true
+      category:
+        $ref: "#/definitions/Category"
+      photoUrls:
+        type: array
+        items:
+          type: string
+      status:
+        $ref: "#/definitions/PetStatus"
+  ApiError:
+    type: object
+    required:
+      - code
+      - message
+    properties:
+      code:
+        type: integer
+        format: int32
+      message:
+        type: string
+paths:
+  /pets:
+    get:
+      operationId: findPetsByStatus
+      summary: Find pets by status and tags
+      tags:
+        - pet
+      parameters:
+        - name: status
+          in: query
+          type: array
+          items:
+            $ref: "#/definitions/PetStatus"
+          collectionFormat: multi
+        - name: tags
+          in: query
+          type: array
+          items:
+            type: string
+          collectionFormat: csv
+        - name: limit
+          in: query
+          type: integer
+          format: int32
+      responses:
+        "200":
+          description: Matching pets
+          schema:
+            type: array
+            items:
+              $ref: "#/definitions/Pet"
+    post:
+      operationId: addPet
+      summary: Add a new pet to the store
+      tags:
+        - pet
+      security:
+        - petstore_auth:
+            - write:pets
+      parameters:
+        - name: body
+          in: body
+          required: true
+          description: Pet payload to add
+          schema:
+            $ref: "#/definitions/NewPet"
+      responses:
+        "201":
+          description: Created pet
+          schema:
+            $ref: "#/definitions/Pet"
+        "400":
+          description: Invalid payload
+          schema:
+            $ref: "#/definitions/ApiError"
+  /pets/{petId}:
+    get:
+      operationId: getPetById
+      summary: Fetch pet by ID
+      tags:
+        - pet
+      security:
+        - api_key: []
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          type: integer
+          format: int64
+      responses:
+        "200":
+          description: Found pet
+          schema:
+            $ref: "#/definitions/Pet"
+        "404":
+          description: Pet not found
+          schema:
+            $ref: "#/definitions/ApiError"
+    delete:
+      operationId: deletePet
+      summary: Remove a pet
+      tags:
+        - pet
+      security:
+        - api_key: []
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          type: integer
+          format: int64
+        - name: X-Audit-Reason
+          in: header
+          type: string
+      responses:
+        "204":
+          description: Deleted
