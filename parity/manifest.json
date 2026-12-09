@@ -1,0 +1,17 @@
+{
+  "repo": "openapi-generator-rs",
+  "upstream": "OpenAPITools/openapi-generator (Java/JVM)",
+  "oracle_cmd": "docker run --rm openapitools/openapi-generator-cli generate -i spec.yaml -g typescript-fetch -o out",
+  "cases": [
+    {
+      "id": "01_petstore_core",
+      "description": "CRUD paths, components/schemas, $ref, enums, query params",
+      "fixture": "fixtures/01_petstore_core.json"
+    },
+    {
+      "id": "02_composition_and_auth",
+      "description": "allOf inheritance, oneOf union, nullable fields, bearer auth",
+      "fixture": "fixtures/02_composition_and_auth.json"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "repo": "openapi-generator-rs",
+  "upstream": "OpenAPITools/openapi-generator (Java/JVM)",
+  "passed": 2,
+  "total": 2,
+  "pass_rate_pct": 100.0,
+  "live_oracle": false,
+  "cases": [
+    {
+      "id": "01_petstore_core",
+      "description": "CRUD paths, components/schemas, $ref, enums, query params",
+      "passed": true,
+      "elapsed_us": 36,
+      "detail": "2 models, 1 ops"
+    },
+    {
+      "id": "02_composition_and_auth",
+      "description": "allOf inheritance, oneOf union, nullable fields, bearer auth",
+      "passed": true,
+      "elapsed_us": 21,
+      "detail": "2 models, 1 ops"
+    }
+  ]
+}
