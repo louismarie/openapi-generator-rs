@@ -1,0 +1,87 @@
+use std::path::PathBuf;
+use std::process::Command;
+
+fn bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_openapi-generator-rs"))
+}
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../parity/fixtures")
+        .join(name)
+}
+
+#[test]
+fn cli_list_outputs_all_three_targets() {
+    let out = Command::new(bin())
+        .args(["list", "--short"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("typescript-fetch"));
+    assert!(text.contains("python"));
+    assert!(text.contains("go"));
+}
+
+#[test]
+fn cli_validate_accepts_valid_and_rejects_invalid() {
+    let ok = Command::new(bin())
+        .args([
+            "validate",
+            "-i",
+            fixture("01_petstore_crud.yaml").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(ok.status.success(), "valid spec should pass validate");
+
+    let bad_dir = std::env::temp_dir().join("openapi-generator-rs-cli-test-bad");
+    let _ = std::fs::create_dir_all(&bad_dir);
+    let bad_spec = bad_dir.join("bad.json");
+    std::fs::write(&bad_spec, r#"{"swagger": "2.0"}"#).unwrap();
+
+    let fail = Command::new(bin())
+        .args(["validate", "-i", bad_spec.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!fail.status.success(), "swagger 2.0 must fail validate");
+    let _ = std::fs::remove_dir_all(&bad_dir);
+}
+
+#[test]
+fn cli_generate_writes_ts_python_and_go_sdks() {
+    let base = std::env::temp_dir().join("openapi-generator-rs-cli-gen-test");
+    let _ = std::fs::remove_dir_all(&base);
+    let spec = fixture("01_petstore_crud.yaml");
+
+    for (target, expected_file) in [
+        ("typescript-fetch", "runtime.ts"),
+        ("python", "openapi_client/__init__.py"),
+        ("go", "go.mod"),
+    ] {
+        let out_dir = base.join(target);
+        let res = Command::new(bin())
+            .args([
+                "generate",
+                "-i",
+                spec.to_str().unwrap(),
+                "-g",
+                target,
+                "-o",
+                out_dir.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            res.status.success(),
+            "generate failed for {target}: {}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        assert!(
+            out_dir.join(expected_file).is_file(),
+            "expected {expected_file} for {target}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

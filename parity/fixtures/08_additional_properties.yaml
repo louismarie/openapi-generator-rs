@@ -1,0 +1,119 @@
+openapi: 3.1.0
+info:
+  title: Feature Flags
+  description: Typed dictionaries via additionalProperties (Record<string, T>, dict[str, T], map[string]T).
+  version: 0.9.0
+paths:
+  /flags:
+    get:
+      operationId: getFlags
+      tags: [flags]
+      responses:
+        '200':
+          description: All flags keyed by name
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties:
+                  $ref: '#/components/schemas/Flag'
+  /flags/{name}/rollout:
+    put:
+      operationId: setRollout
+      tags: [flags]
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Rollout'
+      responses:
+        '200':
+          description: Updated flag
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Flag'
+  /environments:
+    get:
+      operationId: listEnvironments
+      tags: [environments]
+      responses:
+        '200':
+          description: Environment config
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvironmentConfig'
+components:
+  schemas:
+    Variant:
+      type: object
+      required: [key, weight]
+      properties:
+        key:
+          type: string
+        weight:
+          type: integer
+          format: int32
+        payload:
+          type: object
+          additionalProperties: true
+    Rollout:
+      type: object
+      required: [percentages]
+      properties:
+        percentages:
+          type: object
+          description: Percentage per segment
+          additionalProperties:
+            type: number
+            format: double
+        segments:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              type: string
+    Flag:
+      type: object
+      required: [name, enabled, labels]
+      properties:
+        name:
+          type: string
+        enabled:
+          type: boolean
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        variants:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Variant'
+        rollout:
+          $ref: '#/components/schemas/Rollout'
+        overrides:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: boolean
+    EnvironmentConfig:
+      type: object
+      required: [defaultEnvironment]
+      properties:
+        defaultEnvironment:
+          type: string
+        environments:
+          type: object
+          additionalProperties:
+            type: array
+            items:
+              $ref: '#/components/schemas/Flag'

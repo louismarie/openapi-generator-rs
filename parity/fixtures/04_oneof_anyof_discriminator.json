@@ -1,0 +1,149 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Polymorphic Zoo", "description": "oneOf and anyOf discriminated unions.", "version": "1.0.0" },
+  "paths": {
+    "/animals": {
+      "get": {
+        "operationId": "listAnimals",
+        "tags": ["zoo"],
+        "responses": {
+          "200": {
+            "description": "Animals",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Animal" } } } }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addAnimal",
+        "tags": ["zoo"],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Animal" } } }
+        },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Animal" } } } }
+        }
+      }
+    },
+    "/shapes/area": {
+      "post": {
+        "operationId": "computeArea",
+        "tags": ["geometry"],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Shape" } } }
+        },
+        "responses": {
+          "200": { "description": "Area", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AreaResult" } } } }
+        }
+      }
+    },
+    "/notifications": {
+      "post": {
+        "operationId": "sendNotification",
+        "tags": ["messaging"],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Notification" } } }
+        },
+        "responses": { "202": { "description": "Accepted" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Cat": {
+        "type": "object",
+        "required": ["petType", "name"],
+        "properties": {
+          "petType": { "type": "string" },
+          "name": { "type": "string" },
+          "indoor": { "type": "boolean" },
+          "livesLeft": { "type": "integer", "format": "int32" }
+        }
+      },
+      "Dog": {
+        "type": "object",
+        "required": ["petType", "name"],
+        "properties": {
+          "petType": { "type": "string" },
+          "name": { "type": "string" },
+          "breed": { "type": "string" },
+          "goodBoy": { "type": "boolean" }
+        }
+      },
+      "Lizard": {
+        "type": "object",
+        "required": ["petType", "name"],
+        "properties": {
+          "petType": { "type": "string" },
+          "name": { "type": "string" },
+          "lovesRocks": { "type": "boolean" }
+        }
+      },
+      "Animal": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/Cat" },
+          { "$ref": "#/components/schemas/Dog" },
+          { "$ref": "#/components/schemas/Lizard" }
+        ],
+        "discriminator": {
+          "propertyName": "petType",
+          "mapping": {
+            "cat": "#/components/schemas/Cat",
+            "dog": "#/components/schemas/Dog",
+            "lizard": "#/components/schemas/Lizard"
+          }
+        }
+      },
+      "Circle": {
+        "type": "object",
+        "required": ["kind", "radius"],
+        "properties": { "kind": { "type": "string" }, "radius": { "type": "number", "format": "double" } }
+      },
+      "Square": {
+        "type": "object",
+        "required": ["kind", "side"],
+        "properties": { "kind": { "type": "string" }, "side": { "type": "number", "format": "double" } }
+      },
+      "Shape": {
+        "anyOf": [
+          { "$ref": "#/components/schemas/Circle" },
+          { "$ref": "#/components/schemas/Square" }
+        ],
+        "discriminator": { "propertyName": "kind" }
+      },
+      "AreaResult": {
+        "type": "object",
+        "required": ["area"],
+        "properties": {
+          "area": { "type": "number", "format": "double" },
+          "shape": { "$ref": "#/components/schemas/Shape" }
+        }
+      },
+      "EmailChannel": {
+        "type": "object",
+        "required": ["address"],
+        "properties": { "address": { "type": "string", "format": "email" }, "subject": { "type": "string" } }
+      },
+      "SmsChannel": {
+        "type": "object",
+        "required": ["phoneNumber"],
+        "properties": { "phoneNumber": { "type": "string" } }
+      },
+      "Notification": {
+        "type": "object",
+        "required": ["message", "channel"],
+        "properties": {
+          "message": { "type": "string" },
+          "channel": {
+            "oneOf": [
+              { "$ref": "#/components/schemas/EmailChannel" },
+              { "$ref": "#/components/schemas/SmsChannel" }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

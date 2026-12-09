@@ -18,13 +18,23 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install TypeScript compiler for strict verification
+        run: |
+          mkdir -p oracle
+          npm --prefix oracle install --no-save typescript
+          ./oracle/node_modules/.bin/tsc --version
+          python3 --version
+          go version
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Clippy strict check
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Unit & property tests
+      - name: Unit, CLI & property tests
         run: cargo test --workspace
-      - name: Parity harness gate
+      - name: Parity harness gate (16 fixtures x 3 languages + tsc + py_compile + go vet)
         run: cargo run --locked -p openapi_generator-parity -- verify --strict
       - name: Release build check
         run: cargo build --release --workspace

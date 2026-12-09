@@ -1,13 +1,17 @@
 [package]
 name = "openapi_generator-cli"
+description = "Drop-in Rust CLI for multi-language OpenAPI 3.0/3.1 SDK generation."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+rust-version.workspace = true
 
 [[bin]]
 name = "openapi-generator-rs"
 path = "src/main.rs"
 
 [dependencies]
+openapi_generator-core = { path = "../openapi_generator-core" }
 clap.workspace = true
+serde_json.workspace = true

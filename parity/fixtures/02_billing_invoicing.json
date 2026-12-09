@@ -1,0 +1,201 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "B2B Billing",
+    "description": "Invoicing API with nested references, money amounts, tax rates and cursor pagination.",
+    "version": "2.3.0"
+  },
+  "servers": [{ "url": "https://api.billing.example.com" }],
+  "tags": [{ "name": "invoices" }, { "name": "customers" }],
+  "paths": {
+    "/invoices": {
+      "get": {
+        "tags": ["invoices"],
+        "operationId": "listInvoices",
+        "parameters": [
+          { "name": "cursor", "in": "query", "schema": { "type": "string" } },
+          { "name": "pageSize", "in": "query", "schema": { "type": "integer", "format": "int32", "default": 50 } },
+          { "name": "status", "in": "query", "schema": { "$ref": "#/components/schemas/InvoiceStatus" } },
+          { "name": "customerId", "in": "query", "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of invoices",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InvoicePage" } } }
+          }
+        }
+      },
+      "post": {
+        "tags": ["invoices"],
+        "operationId": "createInvoice",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InvoiceDraft" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Invoice" } } }
+          }
+        }
+      }
+    },
+    "/invoices/{invoiceId}": {
+      "get": {
+        "tags": ["invoices"],
+        "operationId": "getInvoice",
+        "parameters": [
+          { "name": "invoiceId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Invoice",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Invoice" } } }
+          }
+        }
+      }
+    },
+    "/invoices/{invoiceId}/finalize": {
+      "post": {
+        "tags": ["invoices"],
+        "operationId": "finalizeInvoice",
+        "parameters": [
+          { "name": "invoiceId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } },
+          { "name": "Idempotency-Key", "in": "header", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Finalized invoice",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Invoice" } } }
+          }
+        }
+      }
+    },
+    "/customers/{customerId}": {
+      "get": {
+        "tags": ["customers"],
+        "operationId": "getCustomer",
+        "parameters": [
+          { "name": "customerId", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Customer",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Customer" } } }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Currency": {
+        "type": "string",
+        "description": "ISO 4217 currency code",
+        "enum": ["EUR", "USD", "GBP", "CHF"]
+      },
+      "InvoiceStatus": {
+        "type": "string",
+        "enum": ["draft", "open", "paid", "void", "uncollectible"]
+      },
+      "Money": {
+        "type": "object",
+        "required": ["amountMinor", "currency"],
+        "properties": {
+          "amountMinor": { "type": "integer", "format": "int64", "description": "Amount in minor units (cents)" },
+          "currency": { "$ref": "#/components/schemas/Currency" }
+        }
+      },
+      "TaxRate": {
+        "type": "object",
+        "required": ["id", "percentage", "inclusive"],
+        "properties": {
+          "id": { "type": "string" },
+          "displayName": { "type": "string" },
+          "percentage": { "type": "number", "format": "double" },
+          "inclusive": { "type": "boolean" },
+          "jurisdiction": { "type": "string" }
+        }
+      },
+      "LineItem": {
+        "type": "object",
+        "required": ["description", "quantity", "unitPrice"],
+        "properties": {
+          "id": { "type": "string" },
+          "description": { "type": "string" },
+          "quantity": { "type": "integer", "format": "int32", "minimum": 1 },
+          "unitPrice": { "$ref": "#/components/schemas/Money" },
+          "taxRates": { "type": "array", "items": { "$ref": "#/components/schemas/TaxRate" } },
+          "amount": { "$ref": "#/components/schemas/Money" }
+        }
+      },
+      "Address": {
+        "type": "object",
+        "required": ["line1", "city", "country"],
+        "properties": {
+          "line1": { "type": "string" },
+          "line2": { "type": "string" },
+          "city": { "type": "string" },
+          "postalCode": { "type": "string" },
+          "country": { "type": "string", "minLength": 2, "maxLength": 2 }
+        }
+      },
+      "Customer": {
+        "type": "object",
+        "required": ["id", "name", "email"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "email": { "type": "string", "format": "email" },
+          "vatNumber": { "type": "string" },
+          "billingAddress": { "$ref": "#/components/schemas/Address" },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "InvoiceDraft": {
+        "type": "object",
+        "required": ["customerId", "currency", "lineItems"],
+        "properties": {
+          "customerId": { "type": "string", "format": "uuid" },
+          "currency": { "$ref": "#/components/schemas/Currency" },
+          "dueDate": { "type": "string", "format": "date" },
+          "lineItems": { "type": "array", "items": { "$ref": "#/components/schemas/LineItem" } },
+          "memo": { "type": "string" }
+        }
+      },
+      "Invoice": {
+        "type": "object",
+        "required": ["id", "number", "status", "customer", "lineItems", "subtotal", "total"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "number": { "type": "string" },
+          "status": { "$ref": "#/components/schemas/InvoiceStatus" },
+          "customer": { "$ref": "#/components/schemas/Customer" },
+          "lineItems": { "type": "array", "items": { "$ref": "#/components/schemas/LineItem" } },
+          "subtotal": { "$ref": "#/components/schemas/Money" },
+          "taxTotal": { "$ref": "#/components/schemas/Money" },
+          "total": { "$ref": "#/components/schemas/Money" },
+          "issuedAt": { "type": "string", "format": "date-time" },
+          "dueDate": { "type": "string", "format": "date" }
+        }
+      },
+      "PageInfo": {
+        "type": "object",
+        "required": ["hasMore"],
+        "properties": {
+          "nextCursor": { "type": "string" },
+          "hasMore": { "type": "boolean" },
+          "totalCount": { "type": "integer", "format": "int64" }
+        }
+      },
+      "InvoicePage": {
+        "type": "object",
+        "required": ["data", "pageInfo"],
+        "properties": {
+          "data": { "type": "array", "items": { "$ref": "#/components/schemas/Invoice" } },
+          "pageInfo": { "$ref": "#/components/schemas/PageInfo" }
+        }
+      }
+    }
+  }
+}

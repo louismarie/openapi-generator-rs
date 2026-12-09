@@ -1,24 +1,799 @@
 {
   "repo": "openapi-generator-rs",
   "upstream": "OpenAPITools/openapi-generator (Java/JVM)",
-  "passed": 2,
-  "total": 2,
+  "passed_cells": 48,
+  "total_cells": 48,
+  "passed_cases": 16,
+  "total_cases": 16,
   "pass_rate_pct": 100.0,
-  "live_oracle": false,
+  "live_oracle": true,
+  "tsc_version": "Version 7.0.2",
+  "python_version": "Python 3.12.3",
+  "go_check_mode": "`go build ./... && go vet ./...` via Docker (`golang:1.26-bookworm`, `--network none`)",
   "cases": [
     {
-      "id": "01_petstore_core",
-      "description": "CRUD paths, components/schemas, $ref, enums, query params",
+      "id": "01_petstore_crud",
+      "category": "CRUD & Enums",
+      "description": "Classic Petstore CRUD, path/query/header params, enums, dates, readOnly",
       "passed": true,
-      "elapsed_us": 36,
-      "detail": "2 models, 1 ops"
+      "models": 7,
+      "operations": 8,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 750,
+          "files": 14,
+          "models": 7,
+          "operations": 8,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 372,
+          "files": 18,
+          "models": 7,
+          "operations": 8,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 309,
+          "files": 14,
+          "models": 7,
+          "operations": 8,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "7 models, 8 ops"
     },
     {
-      "id": "02_composition_and_auth",
-      "description": "allOf inheritance, oneOf union, nullable fields, bearer auth",
+      "id": "02_billing_invoicing",
+      "category": "Nested Refs & Pagination",
+      "description": "B2B invoicing API with nested $ref, money, tax rates, cursor pagination",
       "passed": true,
-      "elapsed_us": 21,
-      "detail": "2 models, 1 ops"
+      "models": 11,
+      "operations": 5,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 347,
+          "files": 18,
+          "models": 11,
+          "operations": 5,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 323,
+          "files": 22,
+          "models": 11,
+          "operations": 5,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 403,
+          "files": 18,
+          "models": 11,
+          "operations": 5,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "11 models, 5 ops"
+    },
+    {
+      "id": "03_allof_inheritance",
+      "category": "allOf Composition",
+      "description": "Multi-level allOf inheritance and property flattening",
+      "passed": true,
+      "models": 6,
+      "operations": 3,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 212,
+          "files": 12,
+          "models": 6,
+          "operations": 3,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 174,
+          "files": 16,
+          "models": 6,
+          "operations": 3,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 401,
+          "files": 12,
+          "models": 6,
+          "operations": 3,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "6 models, 3 ops"
+    },
+    {
+      "id": "04_oneof_anyof_discriminator",
+      "category": "Polymorphism",
+      "description": "oneOf and anyOf unions with explicit and implicit discriminators",
+      "passed": true,
+      "models": 12,
+      "operations": 4,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 221,
+          "files": 20,
+          "models": 12,
+          "operations": 4,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 320,
+          "files": 24,
+          "models": 12,
+          "operations": 4,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 285,
+          "files": 20,
+          "models": 12,
+          "operations": 4,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "12 models, 4 ops"
+    },
+    {
+      "id": "05_nullable_openapi31",
+      "category": "OpenAPI 3.1 Nullability",
+      "description": "OpenAPI 3.1 type arrays with null and oneOf-null references",
+      "passed": true,
+      "models": 4,
+      "operations": 2,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 136,
+          "files": 10,
+          "models": 4,
+          "operations": 2,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 187,
+          "files": 14,
+          "models": 4,
+          "operations": 2,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 200,
+          "files": 10,
+          "models": 4,
+          "operations": 2,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "4 models, 2 ops"
+    },
+    {
+      "id": "06_nullable_openapi30",
+      "category": "OpenAPI 3.0 Nullability",
+      "description": "OpenAPI 3.0 nullable: true on primitives, allOf refs, and arrays",
+      "passed": true,
+      "models": 4,
+      "operations": 2,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 130,
+          "files": 10,
+          "models": 4,
+          "operations": 2,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 165,
+          "files": 14,
+          "models": 4,
+          "operations": 2,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 297,
+          "files": 10,
+          "models": 4,
+          "operations": 2,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "4 models, 2 ops"
+    },
+    {
+      "id": "07_recursive_refs",
+      "category": "Recursive Graphs",
+      "description": "Self-referencing and mutually recursive $ref trees and graphs",
+      "passed": true,
+      "models": 5,
+      "operations": 4,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 285,
+          "files": 13,
+          "models": 5,
+          "operations": 4,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 238,
+          "files": 17,
+          "models": 5,
+          "operations": 4,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 355,
+          "files": 13,
+          "models": 5,
+          "operations": 4,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "5 models, 4 ops"
+    },
+    {
+      "id": "08_additional_properties",
+      "category": "Typed Dictionaries",
+      "description": "additionalProperties typed maps (Record<string, T>, dict[str, T], map[string]T)",
+      "passed": true,
+      "models": 4,
+      "operations": 3,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 224,
+          "files": 11,
+          "models": 4,
+          "operations": 3,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 207,
+          "files": 15,
+          "models": 4,
+          "operations": 3,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 290,
+          "files": 11,
+          "models": 4,
+          "operations": 3,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "4 models, 3 ops"
+    },
+    {
+      "id": "09_security_schemes",
+      "category": "Security Schemes",
+      "description": "Bearer JWT, API key (header + query), HTTP Basic, and per-op overrides",
+      "passed": true,
+      "models": 3,
+      "operations": 5,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 213,
+          "files": 11,
+          "models": 3,
+          "operations": 5,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 189,
+          "files": 15,
+          "models": 3,
+          "operations": 5,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 414,
+          "files": 11,
+          "models": 3,
+          "operations": 5,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "3 models, 5 ops"
+    },
+    {
+      "id": "10_multipart_binary",
+      "category": "Multipart & Binary",
+      "description": "multipart/form-data uploads, form-urlencoded, binary and text responses",
+      "passed": true,
+      "models": 2,
+      "operations": 7,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 307,
+          "files": 9,
+          "models": 2,
+          "operations": 7,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 126,
+          "files": 13,
+          "models": 2,
+          "operations": 7,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 198,
+          "files": 9,
+          "models": 2,
+          "operations": 7,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "2 models, 7 ops"
+    },
+    {
+      "id": "11_error_responses",
+      "category": "Error Typing",
+      "description": "Non-2xx typed error responses, problem+json, default errors, Error rename",
+      "passed": true,
+      "models": 7,
+      "operations": 3,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 165,
+          "files": 13,
+          "models": 7,
+          "operations": 3,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 158,
+          "files": 17,
+          "models": 7,
+          "operations": 3,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 277,
+          "files": 13,
+          "models": 7,
+          "operations": 3,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "7 models, 3 ops"
+    },
+    {
+      "id": "12_reserved_keywords",
+      "category": "Keyword Escaping",
+      "description": "Model, property, enum and parameter names colliding with TS/Python/Go keywords",
+      "passed": true,
+      "models": 2,
+      "operations": 3,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 202,
+          "files": 9,
+          "models": 2,
+          "operations": 3,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 195,
+          "files": 13,
+          "models": 2,
+          "operations": 3,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 298,
+          "files": 9,
+          "models": 2,
+          "operations": 3,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "2 models, 3 ops"
+    },
+    {
+      "id": "13_issue_tracker",
+      "category": "Reusable Components",
+      "description": "OpenAPI 3.1 code-hosting API with $ref parameters, requestBodies, responses",
+      "passed": true,
+      "models": 8,
+      "operations": 6,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 417,
+          "files": 16,
+          "models": 8,
+          "operations": 6,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 265,
+          "files": 20,
+          "models": 8,
+          "operations": 6,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 799,
+          "files": 16,
+          "models": 8,
+          "operations": 6,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "8 models, 6 ops"
+    },
+    {
+      "id": "14_ecommerce_inline_models",
+      "category": "Inline Hoisting",
+      "description": "Inline object and enum hoisting in request bodies, responses, and properties",
+      "passed": true,
+      "models": 9,
+      "operations": 4,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 460,
+          "files": 16,
+          "models": 9,
+          "operations": 4,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 351,
+          "files": 20,
+          "models": 9,
+          "operations": 4,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 356,
+          "files": 16,
+          "models": 9,
+          "operations": 4,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "9 models, 4 ops"
+    },
+    {
+      "id": "15_events_webhooks_31",
+      "category": "Webhooks & Int Enums",
+      "description": "OpenAPI 3.1 webhooks, integer enums, anyOf without discriminator, $ref siblings",
+      "passed": true,
+      "models": 6,
+      "operations": 4,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 183,
+          "files": 14,
+          "models": 6,
+          "operations": 4,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 159,
+          "files": 18,
+          "models": 6,
+          "operations": 4,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 284,
+          "files": 14,
+          "models": 6,
+          "operations": 4,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "6 models, 4 ops"
+    },
+    {
+      "id": "16_stress_80_endpoints",
+      "category": "Scale & Stress",
+      "description": "80-endpoint / 120-schema stress spec for latency and peak-RSS benchmarking",
+      "passed": true,
+      "models": 120,
+      "operations": 80,
+      "targets": [
+        {
+          "target": "typescript-fetch",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 3446,
+          "files": 145,
+          "models": 120,
+          "operations": 80,
+          "compiler_check": "tsc ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "python",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 4282,
+          "files": 149,
+          "models": 120,
+          "operations": 80,
+          "compiler_check": "py_compile + import ✓",
+          "detail": "ok"
+        },
+        {
+          "target": "go",
+          "passed": true,
+          "deterministic": true,
+          "elapsed_us": 3578,
+          "files": 145,
+          "models": 120,
+          "operations": 80,
+          "compiler_check": "go build+vet ✓",
+          "detail": "ok"
+        }
+      ],
+      "detail": "120 models, 80 ops"
+    }
+  ],
+  "oracle_comparisons": [
+    {
+      "fixture_id": "01_petstore_crud",
+      "target": "typescript-fetch",
+      "passed": true,
+      "rust_ms": 1.9685570000000001,
+      "jvm_ms": 3650.0885470000003,
+      "speedup": 1854.1950001955747,
+      "rust_models": 7,
+      "jvm_models": 7,
+      "rust_apis": 2,
+      "jvm_apis": 2,
+      "detail": "exact model (7) & API (2) parity; 1854x faster (1.97 ms vs 3650 ms)"
+    },
+    {
+      "fixture_id": "01_petstore_crud",
+      "target": "python",
+      "passed": true,
+      "rust_ms": 2.278197,
+      "jvm_ms": 3881.7973239999997,
+      "speedup": 1703.890104323726,
+      "rust_models": 7,
+      "jvm_models": 7,
+      "rust_apis": 2,
+      "jvm_apis": 2,
+      "detail": "exact model (7) & API (2) parity; 1704x faster (2.28 ms vs 3882 ms)"
+    },
+    {
+      "fixture_id": "01_petstore_crud",
+      "target": "go",
+      "passed": true,
+      "rust_ms": 2.078171,
+      "jvm_ms": 3177.326638,
+      "speedup": 1528.9052912392674,
+      "rust_models": 7,
+      "jvm_models": 7,
+      "rust_apis": 2,
+      "jvm_apis": 2,
+      "detail": "exact model (7) & API (2) parity; 1529x faster (2.08 ms vs 3177 ms)"
+    },
+    {
+      "fixture_id": "16_stress_80_endpoints",
+      "target": "typescript-fetch",
+      "passed": true,
+      "rust_ms": 14.350177,
+      "jvm_ms": 4196.29803,
+      "speedup": 292.4213429562576,
+      "rust_models": 120,
+      "jvm_models": 120,
+      "rust_apis": 20,
+      "jvm_apis": 20,
+      "detail": "exact model (120) & API (20) parity; 292x faster (14.35 ms vs 4196 ms)"
+    },
+    {
+      "fixture_id": "16_stress_80_endpoints",
+      "target": "python",
+      "passed": true,
+      "rust_ms": 29.444537999999998,
+      "jvm_ms": 4257.915965,
+      "speedup": 144.60800726436938,
+      "rust_models": 120,
+      "jvm_models": 120,
+      "rust_apis": 20,
+      "jvm_apis": 20,
+      "detail": "exact model (120) & API (20) parity; 145x faster (29.44 ms vs 4258 ms)"
+    },
+    {
+      "fixture_id": "16_stress_80_endpoints",
+      "target": "go",
+      "passed": true,
+      "rust_ms": 66.674807,
+      "jvm_ms": 4506.440772,
+      "speedup": 67.58835870346051,
+      "rust_models": 120,
+      "jvm_models": 120,
+      "rust_apis": 20,
+      "jvm_apis": 20,
+      "detail": "exact model (120) & API (20) parity; 68x faster (66.67 ms vs 4506 ms)"
     }
   ]
 }

@@ -1,0 +1,850 @@
+{
+  "enums": {
+    "AccountStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "AddressStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "AssetStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "BookingStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "CampaignStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "ContractStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "CouponStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "DeviceStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "DisputeStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "DriverStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "FacilityStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "InvoiceStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "LeadStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "PayoutStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "PolicyStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "ProjectStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "RefundStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "ShipmentStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "TicketStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ],
+    "VehicleStatus": [
+      "active",
+      "pending",
+      "archived",
+      "suspended"
+    ]
+  },
+  "fields": {
+    "Account": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "AccountPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Address": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "AddressPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Asset": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "AssetPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Booking": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "BookingPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Campaign": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "CampaignPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Contract": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "ContractPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Coupon": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "CouponPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Device": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "DevicePage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Dispute": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "DisputePage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Driver": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "DriverPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Facility": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "FacilityPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Invoice": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "InvoicePage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Lead": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "LeadPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Payout": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "PayoutPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Policy": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "PolicyPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Project": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "ProjectPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Refund": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "RefundPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Shipment": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "ShipmentPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Ticket": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "TicketPage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    },
+    "Vehicle": {
+      "optional": [
+        "description",
+        "amount",
+        "count",
+        "tags",
+        "metadata",
+        "owner",
+        "children"
+      ],
+      "required": [
+        "id",
+        "name",
+        "status",
+        "createdAt"
+      ]
+    },
+    "VehiclePage": {
+      "optional": [
+        "nextCursor"
+      ],
+      "required": [
+        "items",
+        "hasMore"
+      ]
+    }
+  },
+  "models": [
+    "Account",
+    "AccountCreate",
+    "AccountPage",
+    "AccountStatus",
+    "AccountSummary",
+    "AccountUpdate",
+    "Address",
+    "AddressCreate",
+    "AddressPage",
+    "AddressStatus",
+    "AddressSummary",
+    "AddressUpdate",
+    "Asset",
+    "AssetCreate",
+    "AssetPage",
+    "AssetStatus",
+    "AssetSummary",
+    "AssetUpdate",
+    "Booking",
+    "BookingCreate",
+    "BookingPage",
+    "BookingStatus",
+    "BookingSummary",
+    "BookingUpdate",
+    "Campaign",
+    "CampaignCreate",
+    "CampaignPage",
+    "CampaignStatus",
+    "CampaignSummary",
+    "CampaignUpdate",
+    "Contract",
+    "ContractCreate",
+    "ContractPage",
+    "ContractStatus",
+    "ContractSummary",
+    "ContractUpdate",
+    "Coupon",
+    "CouponCreate",
+    "CouponPage",
+    "CouponStatus",
+    "CouponSummary",
+    "CouponUpdate",
+    "Device",
+    "DeviceCreate",
+    "DevicePage",
+    "DeviceStatus",
+    "DeviceSummary",
+    "DeviceUpdate",
+    "Dispute",
+    "DisputeCreate",
+    "DisputePage",
+    "DisputeStatus",
+    "DisputeSummary",
+    "DisputeUpdate",
+    "Driver",
+    "DriverCreate",
+    "DriverPage",
+    "DriverStatus",
+    "DriverSummary",
+    "DriverUpdate",
+    "Facility",
+    "FacilityCreate",
+    "FacilityPage",
+    "FacilityStatus",
+    "FacilitySummary",
+    "FacilityUpdate",
+    "Invoice",
+    "InvoiceCreate",
+    "InvoicePage",
+    "InvoiceStatus",
+    "InvoiceSummary",
+    "InvoiceUpdate",
+    "Lead",
+    "LeadCreate",
+    "LeadPage",
+    "LeadStatus",
+    "LeadSummary",
+    "LeadUpdate",
+    "Payout",
+    "PayoutCreate",
+    "PayoutPage",
+    "PayoutStatus",
+    "PayoutSummary",
+    "PayoutUpdate",
+    "Policy",
+    "PolicyCreate",
+    "PolicyPage",
+    "PolicyStatus",
+    "PolicySummary",
+    "PolicyUpdate",
+    "Project",
+    "ProjectCreate",
+    "ProjectPage",
+    "ProjectStatus",
+    "ProjectSummary",
+    "ProjectUpdate",
+    "Refund",
+    "RefundCreate",
+    "RefundPage",
+    "RefundStatus",
+    "RefundSummary",
+    "RefundUpdate",
+    "Shipment",
+    "ShipmentCreate",
+    "ShipmentPage",
+    "ShipmentStatus",
+    "ShipmentSummary",
+    "ShipmentUpdate",
+    "Ticket",
+    "TicketCreate",
+    "TicketPage",
+    "TicketStatus",
+    "TicketSummary",
+    "TicketUpdate",
+    "Vehicle",
+    "VehicleCreate",
+    "VehiclePage",
+    "VehicleStatus",
+    "VehicleSummary",
+    "VehicleUpdate"
+  ],
+  "operations": {
+    "createAccount": "POST /accounts",
+    "createAddress": "POST /addresss",
+    "createAsset": "POST /assets",
+    "createBooking": "POST /bookings",
+    "createCampaign": "POST /campaigns",
+    "createContract": "POST /contracts",
+    "createCoupon": "POST /coupons",
+    "createDevice": "POST /devices",
+    "createDispute": "POST /disputes",
+    "createDriver": "POST /drivers",
+    "createFacility": "POST /facilitys",
+    "createInvoice": "POST /invoices",
+    "createLead": "POST /leads",
+    "createPayout": "POST /payouts",
+    "createPolicy": "POST /policys",
+    "createProject": "POST /projects",
+    "createRefund": "POST /refunds",
+    "createShipment": "POST /shipments",
+    "createTicket": "POST /tickets",
+    "createVehicle": "POST /vehicles",
+    "getAccount": "GET /accounts/{id}",
+    "getAddress": "GET /addresss/{id}",
+    "getAsset": "GET /assets/{id}",
+    "getBooking": "GET /bookings/{id}",
+    "getCampaign": "GET /campaigns/{id}",
+    "getContract": "GET /contracts/{id}",
+    "getCoupon": "GET /coupons/{id}",
+    "getDevice": "GET /devices/{id}",
+    "getDispute": "GET /disputes/{id}",
+    "getDriver": "GET /drivers/{id}",
+    "getFacility": "GET /facilitys/{id}",
+    "getInvoice": "GET /invoices/{id}",
+    "getLead": "GET /leads/{id}",
+    "getPayout": "GET /payouts/{id}",
+    "getPolicy": "GET /policys/{id}",
+    "getProject": "GET /projects/{id}",
+    "getRefund": "GET /refunds/{id}",
+    "getShipment": "GET /shipments/{id}",
+    "getTicket": "GET /tickets/{id}",
+    "getVehicle": "GET /vehicles/{id}",
+    "listAccounts": "GET /accounts",
+    "listAddresss": "GET /addresss",
+    "listAssets": "GET /assets",
+    "listBookings": "GET /bookings",
+    "listCampaigns": "GET /campaigns",
+    "listContracts": "GET /contracts",
+    "listCoupons": "GET /coupons",
+    "listDevices": "GET /devices",
+    "listDisputes": "GET /disputes",
+    "listDrivers": "GET /drivers",
+    "listFacilitys": "GET /facilitys",
+    "listInvoices": "GET /invoices",
+    "listLeads": "GET /leads",
+    "listPayouts": "GET /payouts",
+    "listPolicys": "GET /policys",
+    "listProjects": "GET /projects",
+    "listRefunds": "GET /refunds",
+    "listShipments": "GET /shipments",
+    "listTickets": "GET /tickets",
+    "listVehicles": "GET /vehicles",
+    "updateAccount": "PATCH /accounts/{id}",
+    "updateAddress": "PATCH /addresss/{id}",
+    "updateAsset": "PATCH /assets/{id}",
+    "updateBooking": "PATCH /bookings/{id}",
+    "updateCampaign": "PATCH /campaigns/{id}",
+    "updateContract": "PATCH /contracts/{id}",
+    "updateCoupon": "PATCH /coupons/{id}",
+    "updateDevice": "PATCH /devices/{id}",
+    "updateDispute": "PATCH /disputes/{id}",
+    "updateDriver": "PATCH /drivers/{id}",
+    "updateFacility": "PATCH /facilitys/{id}",
+    "updateInvoice": "PATCH /invoices/{id}",
+    "updateLead": "PATCH /leads/{id}",
+    "updatePayout": "PATCH /payouts/{id}",
+    "updatePolicy": "PATCH /policys/{id}",
+    "updateProject": "PATCH /projects/{id}",
+    "updateRefund": "PATCH /refunds/{id}",
+    "updateShipment": "PATCH /shipments/{id}",
+    "updateTicket": "PATCH /tickets/{id}",
+    "updateVehicle": "PATCH /vehicles/{id}"
+  }
+}

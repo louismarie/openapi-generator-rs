@@ -1,17 +1,104 @@
 {
   "repo": "openapi-generator-rs",
   "upstream": "OpenAPITools/openapi-generator (Java/JVM)",
-  "oracle_cmd": "docker run --rm openapitools/openapi-generator-cli generate -i spec.yaml -g typescript-fetch -o out",
+  "oracle_cmd": "docker run --rm --network none openapitools/openapi-generator-cli generate -i /spec -g <target> -o /out",
+  "targets": ["typescript-fetch", "python", "go"],
   "cases": [
     {
-      "id": "01_petstore_core",
-      "description": "CRUD paths, components/schemas, $ref, enums, query params",
-      "fixture": "fixtures/01_petstore_core.json"
+      "id": "01_petstore_crud",
+      "category": "CRUD & Enums",
+      "description": "Classic Petstore CRUD, path/query/header params, enums, dates, readOnly",
+      "fixture": "fixtures/01_petstore_crud.yaml"
     },
     {
-      "id": "02_composition_and_auth",
-      "description": "allOf inheritance, oneOf union, nullable fields, bearer auth",
-      "fixture": "fixtures/02_composition_and_auth.json"
+      "id": "02_billing_invoicing",
+      "category": "Nested Refs & Pagination",
+      "description": "B2B invoicing API with nested $ref, money, tax rates, cursor pagination",
+      "fixture": "fixtures/02_billing_invoicing.json"
+    },
+    {
+      "id": "03_allof_inheritance",
+      "category": "allOf Composition",
+      "description": "Multi-level allOf inheritance and property flattening",
+      "fixture": "fixtures/03_allof_inheritance.yaml"
+    },
+    {
+      "id": "04_oneof_anyof_discriminator",
+      "category": "Polymorphism",
+      "description": "oneOf and anyOf unions with explicit and implicit discriminators",
+      "fixture": "fixtures/04_oneof_anyof_discriminator.json"
+    },
+    {
+      "id": "05_nullable_openapi31",
+      "category": "OpenAPI 3.1 Nullability",
+      "description": "OpenAPI 3.1 type arrays with null and oneOf-null references",
+      "fixture": "fixtures/05_nullable_openapi31.yaml"
+    },
+    {
+      "id": "06_nullable_openapi30",
+      "category": "OpenAPI 3.0 Nullability",
+      "description": "OpenAPI 3.0 nullable: true on primitives, allOf refs, and arrays",
+      "fixture": "fixtures/06_nullable_openapi30.json"
+    },
+    {
+      "id": "07_recursive_refs",
+      "category": "Recursive Graphs",
+      "description": "Self-referencing and mutually recursive $ref trees and graphs",
+      "fixture": "fixtures/07_recursive_refs.yaml"
+    },
+    {
+      "id": "08_additional_properties",
+      "category": "Typed Dictionaries",
+      "description": "additionalProperties typed maps (Record<string, T>, dict[str, T], map[string]T)",
+      "fixture": "fixtures/08_additional_properties.yaml"
+    },
+    {
+      "id": "09_security_schemes",
+      "category": "Security Schemes",
+      "description": "Bearer JWT, API key (header + query), HTTP Basic, and per-op overrides",
+      "fixture": "fixtures/09_security_schemes.json"
+    },
+    {
+      "id": "10_multipart_binary",
+      "category": "Multipart & Binary",
+      "description": "multipart/form-data uploads, form-urlencoded, binary and text responses",
+      "fixture": "fixtures/10_multipart_binary.yaml"
+    },
+    {
+      "id": "11_error_responses",
+      "category": "Error Typing",
+      "description": "Non-2xx typed error responses, problem+json, default errors, Error rename",
+      "fixture": "fixtures/11_error_responses.yaml"
+    },
+    {
+      "id": "12_reserved_keywords",
+      "category": "Keyword Escaping",
+      "description": "Model, property, enum and parameter names colliding with TS/Python/Go keywords",
+      "fixture": "fixtures/12_reserved_keywords.json"
+    },
+    {
+      "id": "13_issue_tracker",
+      "category": "Reusable Components",
+      "description": "OpenAPI 3.1 code-hosting API with $ref parameters, requestBodies, responses",
+      "fixture": "fixtures/13_issue_tracker.yaml"
+    },
+    {
+      "id": "14_ecommerce_inline_models",
+      "category": "Inline Hoisting",
+      "description": "Inline object and enum hoisting in request bodies, responses, and properties",
+      "fixture": "fixtures/14_ecommerce_inline_models.json"
+    },
+    {
+      "id": "15_events_webhooks_31",
+      "category": "Webhooks & Int Enums",
+      "description": "OpenAPI 3.1 webhooks, integer enums, anyOf without discriminator, $ref siblings",
+      "fixture": "fixtures/15_events_webhooks_31.yaml"
+    },
+    {
+      "id": "16_stress_80_endpoints",
+      "category": "Scale & Stress",
+      "description": "80-endpoint / 120-schema stress spec for latency and peak-RSS benchmarking",
+      "fixture": "fixtures/16_stress_80_endpoints.json"
     }
   ]
 }

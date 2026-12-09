@@ -1,0 +1,123 @@
+openapi: 3.0.3
+info:
+  title: HR Directory
+  description: allOf model composition and multi-level inheritance.
+  version: 1.0.0
+paths:
+  /employees:
+    get:
+      operationId: listEmployees
+      tags: [people]
+      responses:
+        '200':
+          description: Employees
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Employee'
+  /managers/{id}:
+    get:
+      operationId: getManager
+      tags: [people]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Manager
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Manager'
+  /contractors:
+    post:
+      operationId: createContractor
+      tags: [people]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Contractor'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Contractor'
+components:
+  schemas:
+    Timestamps:
+      type: object
+      required: [createdAt]
+      properties:
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+    BaseEntity:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+        version:
+          type: integer
+          format: int32
+    Person:
+      allOf:
+        - $ref: '#/components/schemas/BaseEntity'
+        - $ref: '#/components/schemas/Timestamps'
+        - type: object
+          required: [firstName, lastName]
+          properties:
+            firstName:
+              type: string
+            lastName:
+              type: string
+            email:
+              type: string
+              format: email
+    Employee:
+      allOf:
+        - $ref: '#/components/schemas/Person'
+        - type: object
+          required: [employeeNumber]
+          properties:
+            employeeNumber:
+              type: string
+            department:
+              type: string
+            level:
+              type: string
+              enum: [junior, mid, senior, principal]
+    Manager:
+      allOf:
+        - $ref: '#/components/schemas/Employee'
+        - type: object
+          properties:
+            reports:
+              type: array
+              items:
+                $ref: '#/components/schemas/Employee'
+            budgetCents:
+              type: integer
+              format: int64
+    Contractor:
+      allOf:
+        - $ref: '#/components/schemas/Person'
+      properties:
+        agency:
+          type: string
+        hourlyRate:
+          type: number
+          format: float
+      required: [agency]

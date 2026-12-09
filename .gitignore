@@ -1,4 +1,11 @@
 /target
 /parity/tmp
+/oracle/node_modules
+/oracle/package.json
+/oracle/package-lock.json
+/oracle/out
+/tmp
 **/*.rs.bk
 .DS_Store
+__pycache__/
+*.pyc

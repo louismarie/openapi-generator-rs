@@ -1,0 +1,78 @@
+{
+  "openapi": "3.1.0",
+  "info": { "title": "Keyword Collisions", "description": "Field, parameter and model names that collide with TypeScript/Python/Go keywords.", "version": "1.0.0" },
+  "paths": {
+    "/imports": {
+      "get": {
+        "operationId": "listImports",
+        "tags": ["imports"],
+        "parameters": [
+          { "name": "from", "in": "query", "schema": { "type": "string", "format": "date" } },
+          { "name": "in", "in": "query", "schema": { "type": "string" } },
+          { "name": "type", "in": "query", "schema": { "type": "string" } },
+          { "name": "class", "in": "header", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": { "description": "Imports", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/ImportJob" } } } } }
+        }
+      }
+    },
+    "/imports/{import}": {
+      "get": {
+        "operationId": "getImport",
+        "tags": ["imports"],
+        "parameters": [{ "name": "import", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Import", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ImportJob" } } } }
+        }
+      }
+    },
+    "/returns": {
+      "post": {
+        "operationId": "createReturn",
+        "tags": ["returns"],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Return" } } } },
+        "responses": {
+          "200": { "description": "Return", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Return" } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ImportJob": {
+        "type": "object",
+        "required": ["type", "class", "from", "import"],
+        "properties": {
+          "type": { "type": "string" },
+          "class": { "type": "string" },
+          "default": { "type": "boolean" },
+          "from": { "type": "string", "format": "date-time" },
+          "import": { "type": "string" },
+          "match": { "type": "string" },
+          "in": { "type": "integer", "format": "int32" },
+          "self": { "type": "string" },
+          "return": { "type": "string" },
+          "async": { "type": "boolean" },
+          "package": { "type": "string" },
+          "range": { "type": "string" },
+          "func": { "type": "string" },
+          "lambda": { "type": "string" },
+          "None": { "type": "string" },
+          "snake_case_field": { "type": "string" },
+          "kebab-case-field": { "type": "string" }
+        }
+      },
+      "Return": {
+        "type": "object",
+        "required": ["id", "reason"],
+        "properties": {
+          "id": { "type": "string" },
+          "reason": { "type": "string", "enum": ["damaged", "wrong-item", "class", "default"] },
+          "while": { "type": "string" },
+          "struct": { "type": "string" }
+        }
+      }
+    }
+  }
+}

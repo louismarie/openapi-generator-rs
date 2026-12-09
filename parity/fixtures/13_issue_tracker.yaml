@@ -1,0 +1,318 @@
+openapi: 3.1.0
+info:
+  title: Issue Tracker
+  description: A realistic code-hosting style API (repositories, issues, labels, users).
+  version: 2026-11-01
+servers:
+  - url: https://api.tracker.example.com
+paths:
+  /repos/{owner}/{repo}:
+    get:
+      operationId: getRepository
+      tags: [repos]
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - $ref: '#/components/parameters/ApiVersion'
+      responses:
+        '200':
+          description: Repository
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Repository'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /repos/{owner}/{repo}/issues:
+    get:
+      operationId: listIssues
+      tags: [issues]
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: state
+          in: query
+          schema:
+            type: string
+            enum: [open, closed, all]
+            default: open
+        - name: labels
+          in: query
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            default: 30
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+      responses:
+        '200':
+          description: Issues
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Issue'
+    post:
+      operationId: createIssue
+      tags: [issues]
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+      requestBody:
+        $ref: '#/components/requestBodies/IssueCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Issue'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /repos/{owner}/{repo}/issues/{issue_number}:
+    get:
+      operationId: getIssue
+      tags: [issues]
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+        - name: issue_number
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Issue
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Issue'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /repos/{owner}/{repo}/labels:
+    get:
+      tags: [issues]
+      parameters:
+        - $ref: '#/components/parameters/Owner'
+        - $ref: '#/components/parameters/Repo'
+      responses:
+        '200':
+          description: Labels
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Label'
+  /user:
+    get:
+      operationId: getAuthenticatedUser
+      tags: [users]
+      security:
+        - token: []
+      responses:
+        '200':
+          description: User
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+  parameters:
+    Owner:
+      name: owner
+      in: path
+      required: true
+      schema:
+        type: string
+    Repo:
+      name: repo
+      in: path
+      required: true
+      schema:
+        type: string
+    ApiVersion:
+      name: X-Tracker-Api-Version
+      in: header
+      schema:
+        type: string
+        enum: ['2026-11-01']
+  requestBodies:
+    IssueCreate:
+      required: true
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/IssueCreate'
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/BasicError'
+    ValidationFailed:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ValidationFailure'
+  schemas:
+    User:
+      type: object
+      required: [login, id, html_url, type]
+      properties:
+        login:
+          type: string
+        id:
+          type: integer
+          format: int64
+        avatar_url:
+          type: string
+          format: uri
+        html_url:
+          type: string
+          format: uri
+        type:
+          type: string
+          enum: [User, Bot, Organization]
+        site_admin:
+          type: boolean
+    Label:
+      type: object
+      required: [id, name, color]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        color:
+          type: string
+          pattern: '^[0-9a-fA-F]{6}$'
+        description:
+          type: [string, 'null']
+    Repository:
+      type: object
+      required: [id, name, full_name, owner, private, default_branch]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        full_name:
+          type: string
+        owner:
+          $ref: '#/components/schemas/User'
+        private:
+          type: boolean
+        description:
+          type: [string, 'null']
+        default_branch:
+          type: string
+        topics:
+          type: array
+          items:
+            type: string
+        stargazers_count:
+          type: integer
+        pushed_at:
+          type: [string, 'null']
+          format: date-time
+    Issue:
+      type: object
+      required: [id, number, title, state, user, labels, created_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        number:
+          type: integer
+        title:
+          type: string
+        body:
+          type: [string, 'null']
+        state:
+          type: string
+          enum: [open, closed]
+        user:
+          $ref: '#/components/schemas/User'
+        assignees:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        labels:
+          type: array
+          items:
+            $ref: '#/components/schemas/Label'
+        comments:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+        closed_at:
+          type: [string, 'null']
+          format: date-time
+    IssueCreate:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        assignees:
+          type: array
+          items:
+            type: string
+        labels:
+          type: array
+          items:
+            type: string
+    BasicError:
+      type: object
+      properties:
+        message:
+          type: string
+        documentation_url:
+          type: string
+    ValidationFailure:
+      type: object
+      required: [message, errors]
+      properties:
+        message:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            required: [code]
+            properties:
+              resource:
+                type: string
+              field:
+                type: string
+              code:
+                type: string

@@ -1,0 +1,63 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Shipments 3.0", "description": "OpenAPI 3.0 nullable: true on primitives, refs and arrays.", "version": "1.2.0" },
+  "paths": {
+    "/shipments/{id}": {
+      "get": {
+        "operationId": "getShipment",
+        "tags": ["shipments"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Shipment", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Shipment" } } } }
+        }
+      },
+      "patch": {
+        "operationId": "patchShipment",
+        "tags": ["shipments"],
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ShipmentPatch" } } }
+        },
+        "responses": {
+          "200": { "description": "Shipment", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Shipment" } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Carrier": { "type": "string", "enum": ["ups", "fedex", "dhl", "local"] },
+      "GeoPoint": {
+        "type": "object",
+        "required": ["lat", "lng"],
+        "properties": { "lat": { "type": "number", "format": "double" }, "lng": { "type": "number", "format": "double" } }
+      },
+      "Shipment": {
+        "type": "object",
+        "required": ["id", "trackingNumber", "deliveredAt", "carrier"],
+        "properties": {
+          "id": { "type": "string" },
+          "trackingNumber": { "type": "string", "nullable": true },
+          "deliveredAt": { "type": "string", "format": "date-time", "nullable": true },
+          "carrier": { "$ref": "#/components/schemas/Carrier" },
+          "weightGrams": { "type": "integer", "format": "int32", "nullable": true },
+          "insured": { "type": "boolean", "nullable": true },
+          "lastKnownLocation": {
+            "nullable": true,
+            "allOf": [{ "$ref": "#/components/schemas/GeoPoint" }]
+          },
+          "notes": { "type": "array", "nullable": true, "items": { "type": "string" } },
+          "checkpoints": { "type": "array", "items": { "$ref": "#/components/schemas/GeoPoint" } }
+        }
+      },
+      "ShipmentPatch": {
+        "type": "object",
+        "properties": {
+          "trackingNumber": { "type": "string", "nullable": true },
+          "carrier": { "$ref": "#/components/schemas/Carrier" },
+          "notes": { "type": "array", "nullable": true, "items": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

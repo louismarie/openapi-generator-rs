@@ -1,0 +1,100 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Secure Vault", "description": "Bearer JWT, API key (header + query) and HTTP Basic security schemes.", "version": "1.0.0" },
+  "servers": [{ "url": "https://vault.example.com/api" }],
+  "security": [{ "bearerAuth": [] }],
+  "paths": {
+    "/secrets": {
+      "get": {
+        "operationId": "listSecrets",
+        "tags": ["secrets"],
+        "responses": {
+          "200": { "description": "Secrets", "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Secret" } } } } },
+          "401": { "description": "Unauthorized" }
+        }
+      },
+      "post": {
+        "operationId": "createSecret",
+        "tags": ["secrets"],
+        "security": [{ "bearerAuth": [] }, { "apiKeyHeader": [] }],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SecretInput" } } }
+        },
+        "responses": {
+          "201": { "description": "Created", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Secret" } } } }
+        }
+      }
+    },
+    "/secrets/{key}": {
+      "get": {
+        "operationId": "readSecret",
+        "tags": ["secrets"],
+        "security": [{ "apiKeyQuery": [] }],
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Secret", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Secret" } } } }
+        }
+      }
+    },
+    "/auth/token": {
+      "post": {
+        "operationId": "issueToken",
+        "tags": ["auth"],
+        "security": [{ "basicAuth": [] }],
+        "responses": {
+          "200": { "description": "Token", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TokenResponse" } } } }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "healthCheck",
+        "tags": ["system"],
+        "security": [],
+        "responses": {
+          "200": { "description": "OK", "content": { "text/plain": { "schema": { "type": "string" } } } }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT" },
+      "apiKeyHeader": { "type": "apiKey", "in": "header", "name": "X-API-Key" },
+      "apiKeyQuery": { "type": "apiKey", "in": "query", "name": "api_key" },
+      "basicAuth": { "type": "http", "scheme": "basic" }
+    },
+    "schemas": {
+      "Secret": {
+        "type": "object",
+        "required": ["key", "version"],
+        "properties": {
+          "key": { "type": "string" },
+          "value": { "type": "string", "writeOnly": true },
+          "version": { "type": "integer", "format": "int32" },
+          "rotatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "SecretInput": {
+        "type": "object",
+        "required": ["key", "value"],
+        "properties": {
+          "key": { "type": "string" },
+          "value": { "type": "string" },
+          "ttlSeconds": { "type": "integer", "format": "int64" }
+        }
+      },
+      "TokenResponse": {
+        "type": "object",
+        "required": ["access_token", "token_type", "expires_in"],
+        "properties": {
+          "access_token": { "type": "string" },
+          "token_type": { "type": "string", "enum": ["Bearer"] },
+          "expires_in": { "type": "integer", "format": "int32" },
+          "refresh_token": { "type": "string" }
+        }
+      }
+    }
+  }
+}

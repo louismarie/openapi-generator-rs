@@ -1,0 +1,155 @@
+{
+  "openapi": "3.0.3",
+  "info": { "title": "Storefront", "description": "E-commerce API exercising inline object/enum hoisting in bodies, responses and properties.", "version": "4.1.0" },
+  "paths": {
+    "/products": {
+      "get": {
+        "operationId": "listProducts",
+        "tags": ["catalog"],
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string" } },
+          { "name": "sort", "in": "query", "schema": { "type": "string", "enum": ["price_asc", "price_desc", "newest"] } },
+          { "name": "inStock", "in": "query", "schema": { "type": "boolean" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Products page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "total"],
+                  "properties": {
+                    "items": { "type": "array", "items": { "$ref": "#/components/schemas/Product" } },
+                    "total": { "type": "integer", "format": "int32" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/orders": {
+      "post": {
+        "operationId": "createOrder",
+        "tags": ["orders"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["items"],
+                "properties": {
+                  "items": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": ["sku", "quantity"],
+                      "properties": {
+                        "sku": { "type": "string" },
+                        "quantity": { "type": "integer", "format": "int32" }
+                      }
+                    }
+                  },
+                  "couponCode": { "type": "string" },
+                  "shippingAddress": { "$ref": "#/components/schemas/PostalAddress" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "Order", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Order" } } } }
+        }
+      }
+    },
+    "/orders/{orderId}": {
+      "get": {
+        "operationId": "getOrder",
+        "tags": ["orders"],
+        "parameters": [{ "name": "orderId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Order", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Order" } } } }
+        }
+      }
+    },
+    "/orders/{orderId}/cancel": {
+      "post": {
+        "operationId": "cancelOrder",
+        "tags": ["orders"],
+        "parameters": [{ "name": "orderId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": { "type": "string", "enum": ["customer_request", "fraud", "out_of_stock"] },
+                  "comment": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": { "204": { "description": "Cancelled" } }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "PostalAddress": {
+        "type": "object",
+        "required": ["street", "city", "country"],
+        "properties": {
+          "street": { "type": "string" },
+          "city": { "type": "string" },
+          "zip": { "type": "string" },
+          "country": { "type": "string" }
+        }
+      },
+      "Product": {
+        "type": "object",
+        "required": ["sku", "name", "price"],
+        "properties": {
+          "sku": { "type": "string" },
+          "name": { "type": "string" },
+          "price": { "type": "number", "format": "double" },
+          "availability": { "type": "string", "enum": ["in_stock", "backorder", "discontinued"] },
+          "dimensions": {
+            "type": "object",
+            "properties": {
+              "widthCm": { "type": "number" },
+              "heightCm": { "type": "number" },
+              "depthCm": { "type": "number" }
+            }
+          },
+          "images": { "type": "array", "items": { "type": "string", "format": "uri" } }
+        }
+      },
+      "Order": {
+        "type": "object",
+        "required": ["id", "status", "lines"],
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string", "enum": ["pending", "paid", "shipped", "cancelled"] },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["sku", "quantity", "unitPrice"],
+              "properties": {
+                "sku": { "type": "string" },
+                "quantity": { "type": "integer", "format": "int32" },
+                "unitPrice": { "type": "number", "format": "double" }
+              }
+            }
+          },
+          "shippingAddress": { "$ref": "#/components/schemas/PostalAddress" },
+          "placedAt": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

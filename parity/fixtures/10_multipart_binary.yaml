@@ -1,0 +1,195 @@
+openapi: 3.0.3
+info:
+  title: Document Store
+  description: multipart/form-data uploads, form-urlencoded bodies, binary uploads and binary/text downloads.
+  version: 2.0.0
+paths:
+  /documents:
+    post:
+      operationId: uploadDocument
+      tags: [documents]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                title:
+                  type: string
+                folderId:
+                  type: integer
+                  format: int64
+      responses:
+        '201':
+          description: Uploaded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+  /documents/batch:
+    post:
+      operationId: uploadDocumentBatch
+      tags: [documents]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                tag:
+                  type: string
+      responses:
+        '201':
+          description: Uploaded
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Document'
+  /documents/{documentId}/content:
+    get:
+      operationId: downloadDocument
+      tags: [documents]
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Raw bytes
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+    put:
+      operationId: replaceDocumentContent
+      tags: [documents]
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+  /documents/{documentId}/thumbnail:
+    get:
+      operationId: getThumbnail
+      tags: [documents]
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: size
+          in: query
+          schema:
+            type: integer
+            format: int32
+      responses:
+        '200':
+          description: PNG thumbnail
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+  /documents/{documentId}/text:
+    get:
+      operationId: extractText
+      tags: [documents]
+      parameters:
+        - name: documentId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Extracted text
+          content:
+            text/plain:
+              schema:
+                type: string
+  /session:
+    post:
+      operationId: login
+      tags: [session]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                password:
+                  type: string
+                remember:
+                  type: boolean
+      responses:
+        '200':
+          description: Session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+components:
+  schemas:
+    Document:
+      type: object
+      required: [id, filename, sizeBytes, contentType]
+      properties:
+        id:
+          type: string
+        filename:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        contentType:
+          type: string
+        title:
+          type: string
+        uploadedAt:
+          type: string
+          format: date-time
+    Session:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time

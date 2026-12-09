@@ -1,0 +1,366 @@
+use openapi_generator_core::{
+    build_ir, generate, generate_from_str, parse_spec, validate, GeneratorError, GeneratorOptions,
+    Target,
+};
+use proptest::prelude::*;
+use serde_json::{json, Map, Value};
+use std::path::PathBuf;
+
+fn fixture_path(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../parity/fixtures")
+        .join(name)
+}
+
+fn load_fixture(name: &str) -> Value {
+    let text = std::fs::read_to_string(fixture_path(name)).expect("fixture should exist");
+    parse_spec(&text).expect("fixture should parse")
+}
+
+#[test]
+fn all_16_fixtures_generate_deterministically_for_all_targets() {
+    let fixtures = [
+        "01_petstore_crud.yaml",
+        "02_billing_invoicing.json",
+        "03_allof_inheritance.yaml",
+        "04_oneof_anyof_discriminator.json",
+        "05_nullable_openapi31.yaml",
+        "06_nullable_openapi30.json",
+        "07_recursive_refs.yaml",
+        "08_additional_properties.yaml",
+        "09_security_schemes.json",
+        "10_multipart_binary.yaml",
+        "11_error_responses.yaml",
+        "12_reserved_keywords.json",
+        "13_issue_tracker.yaml",
+        "14_ecommerce_inline_models.json",
+        "15_events_webhooks_31.yaml",
+        "16_stress_80_endpoints.json",
+    ];
+    let opts = GeneratorOptions::default();
+    for name in fixtures {
+        let doc = load_fixture(name);
+        let report = validate(&doc);
+        assert!(
+            report.is_valid(),
+            "fixture {name} failed validation: {:?}",
+            report.errors
+        );
+        for target in Target::ALL {
+            let sdk1 = generate(&doc, target, &opts)
+                .unwrap_or_else(|e| panic!("{name} ({target}) failed: {e}"));
+            let sdk2 = generate(&doc, target, &opts)
+                .unwrap_or_else(|e| panic!("{name} ({target}) second run failed: {e}"));
+            assert_eq!(sdk1, sdk2, "non-deterministic output for {name} ({target})");
+            assert!(!sdk1.files.is_empty(), "{name} ({target}) emitted no files");
+            assert!(
+                !sdk1.models.is_empty(),
+                "{name} ({target}) emitted no models"
+            );
+            assert!(
+                !sdk1.operations.is_empty(),
+                "{name} ({target}) emitted no operations"
+            );
+        }
+    }
+}
+
+#[test]
+fn reserved_keywords_escape_safely_in_all_targets() {
+    let doc = load_fixture("12_reserved_keywords.json");
+    let opts = GeneratorOptions::default();
+
+    let ts = generate(&doc, Target::TypescriptFetch, &opts).unwrap();
+    let ts_job = ts.files.get("models/ImportJob.ts").unwrap();
+    assert!(ts_job.contains("_class:"));
+    assert!(ts_job.contains("_import:"));
+    assert!(ts_job.contains("_default?:"));
+
+    let py = generate(&doc, Target::Python, &opts).unwrap();
+    // Module name for `Return` must not be `return.py` (Python keyword in import path)
+    assert!(
+        !py.files.contains_key("openapi_client/models/return.py"),
+        "must not emit keyword module name return.py"
+    );
+    assert!(py
+        .files
+        .contains_key("openapi_client/models/model_return.py"));
+    let py_job = py.files.get("openapi_client/models/import_job.py").unwrap();
+    assert!(py_job.contains("var_from:"));
+    assert!(py_job.contains("var_class:"));
+    assert!(py_job.contains("var_import:"));
+    assert!(py_job.contains("var_self:"));
+
+    let go = generate(&doc, Target::Go, &opts).unwrap();
+    let go_job = go.files.get("model_import_job.go").unwrap();
+    assert!(go_job.contains("type ImportJob struct"));
+    assert!(go_job.contains("Class string `json:\"class\"`"));
+    assert!(go_job.contains("From time.Time `json:\"from\"`"));
+}
+
+#[test]
+fn error_model_renaming_in_typescript_and_error_decoders_in_py_go() {
+    let doc = load_fixture("11_error_responses.yaml");
+    let opts = GeneratorOptions::default();
+
+    let ts = generate(&doc, Target::TypescriptFetch, &opts).unwrap();
+    assert_eq!(
+        ts.models.get("Error").map(String::as_str),
+        Some("ModelError")
+    );
+    assert!(ts.files.contains_key("models/ModelError.ts"));
+
+    let py = generate(&doc, Target::Python, &opts).unwrap();
+    let py_api = py.files.get("openapi_client/apis/accounts_api.py").unwrap();
+    assert!(py_api.contains("error_types="));
+    assert!(py_api.contains("\"409\""));
+    assert!(py_api.contains("\"default\""));
+
+    let go = generate(&doc, Target::Go, &opts).unwrap();
+    let go_api = go.files.get("api_accounts.go").unwrap();
+    assert!(go_api.contains("case 409:"));
+    assert!(go_api.contains("case 422:"));
+}
+
+#[test]
+fn package_name_option_respected_for_python_and_go() {
+    let doc = load_fixture("01_petstore_crud.yaml");
+    let opts = GeneratorOptions {
+        package_name: Some("pet_sdk".to_string()),
+        additional_properties: Default::default(),
+    };
+    let py = generate(&doc, Target::Python, &opts).unwrap();
+    assert!(py.files.contains_key("pet_sdk/__init__.py"));
+    assert!(py.files.contains_key("pet_sdk/api_client.py"));
+
+    let go = generate(&doc, Target::Go, &opts).unwrap();
+    let cfg = go.files.get("configuration.go").unwrap();
+    assert!(cfg.contains("package pet_sdk"));
+}
+
+#[test]
+fn required_direct_cycle_in_go_uses_pointer_indirection() {
+    let doc = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "Cycle", "version": "1.0.0" },
+        "paths": {
+            "/a": {
+                "get": {
+                    "operationId": "getA",
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/NodeA" } } }
+                        }
+                    }
+                }
+            }
+        },
+        "components": {
+            "schemas": {
+                "NodeA": {
+                    "type": "object",
+                    "required": ["b"],
+                    "properties": { "b": { "$ref": "#/components/schemas/NodeB" } }
+                },
+                "NodeB": {
+                    "type": "object",
+                    "required": ["a"],
+                    "properties": { "a": { "$ref": "#/components/schemas/NodeA" } }
+                }
+            }
+        }
+    });
+    let go = generate(&doc, Target::Go, &GeneratorOptions::default()).unwrap();
+    let a = go.files.get("model_node_a.go").unwrap();
+    assert!(
+        a.contains("B *NodeB"),
+        "cyclic required field must be pointer: {a}"
+    );
+}
+
+#[test]
+fn target_parsing_and_errors() {
+    assert_eq!(
+        Target::from_name("typescript-fetch").unwrap(),
+        Target::TypescriptFetch
+    );
+    assert_eq!(Target::from_name("python").unwrap(), Target::Python);
+    assert_eq!(Target::from_name("go").unwrap(), Target::Go);
+    assert!(matches!(
+        Target::from_name("cobol"),
+        Err(GeneratorError::UnknownGenerator(_))
+    ));
+}
+
+#[test]
+fn stress_fixture_counts_match_expected_contract() {
+    let doc = load_fixture("16_stress_80_endpoints.json");
+    let expect: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture_path("16_stress_80_endpoints.expect.json")).unwrap(),
+    )
+    .unwrap();
+    let ir = build_ir(&doc).unwrap();
+    assert_eq!(ir.models.len(), 120);
+    assert_eq!(ir.operations.len(), 80);
+    let expected_models = expect["models"].as_array().unwrap();
+    assert_eq!(expected_models.len(), 120);
+    for m in expected_models {
+        let name = m.as_str().unwrap();
+        assert!(ir.models.contains_key(name), "missing model {name}");
+    }
+}
+
+fn arb_prop_name() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just("id".to_string()),
+        Just("class".to_string()),
+        Just("from".to_string()),
+        Just("return".to_string()),
+        Just("type".to_string()),
+        Just("default".to_string()),
+        Just("self".to_string()),
+        Just("import".to_string()),
+        Just("func".to_string()),
+        Just("package".to_string()),
+        Just("123field".to_string()),
+        Just("kebab-name".to_string()),
+        Just("snake_case".to_string()),
+        "[a-zA-Z_][a-zA-Z0-9_-]{0,12}",
+    ]
+}
+
+fn arb_schema_leaf() -> impl Strategy<Value = Value> {
+    prop_oneof![
+        Just(json!({"type": "string"})),
+        Just(json!({"type": "string", "format": "date"})),
+        Just(json!({"type": "string", "format": "date-time"})),
+        Just(json!({"type": "string", "nullable": true})),
+        Just(json!({"type": ["string", "null"]})),
+        Just(json!({"type": "integer", "format": "int32"})),
+        Just(json!({"type": "integer", "format": "int64"})),
+        Just(json!({"type": "number", "format": "double"})),
+        Just(json!({"type": "boolean"})),
+        Just(json!({"type": "array", "items": {"type": "string"}})),
+        Just(json!({"type": "object", "additionalProperties": {"type": "integer"}})),
+        Just(json!({"type": "string", "enum": ["alpha", "beta", "class", "default"]})),
+    ]
+}
+
+fn arb_valid_spec() -> impl Strategy<Value = Value> {
+    (
+        prop_oneof![Just("3.0.3"), Just("3.1.0")],
+        prop::collection::btree_map("[A-Z][a-zA-Z0-9]{1,8}", arb_prop_name(), 1..4),
+        prop::collection::vec((arb_prop_name(), arb_schema_leaf(), any::<bool>()), 1..6),
+    )
+        .prop_map(|(version, model_keys, props)| {
+            let mut schemas = Map::new();
+            let mut paths = Map::new();
+            for (idx, (mname, tag)) in model_keys.into_iter().enumerate() {
+                let mut prop_map = Map::new();
+                let mut req = Vec::new();
+                for (pname, pschema, is_req) in &props {
+                    prop_map.insert(pname.clone(), pschema.clone());
+                    if *is_req {
+                        req.push(Value::String(pname.clone()));
+                    }
+                }
+                schemas.insert(
+                    mname.clone(),
+                    json!({
+                        "type": "object",
+                        "required": req,
+                        "properties": prop_map,
+                    }),
+                );
+                paths.insert(
+                    format!("/items{idx}/{{id}}"),
+                    json!({
+                        "get": {
+                            "operationId": format!("get{mname}{idx}"),
+                            "tags": [tag],
+                            "parameters": [
+                                {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}},
+                                {"name": "filter", "in": "query", "schema": {"type": "string"}}
+                            ],
+                            "responses": {
+                                "200": {
+                                    "description": "ok",
+                                    "content": {
+                                        "application/json": {
+                                            "schema": {"$ref": format!("#/components/schemas/{mname}")}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }),
+                );
+            }
+            json!({
+                "openapi": version,
+                "info": {"title": "Fuzz API", "version": "1.0.0"},
+                "paths": paths,
+                "components": {"schemas": schemas}
+            })
+        })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    #[test]
+    fn arbitrary_text_never_panics(input in "\\PC{0,512}") {
+        let opts = GeneratorOptions::default();
+        if let Ok(doc) = parse_spec(&input) {
+            let _ = validate(&doc);
+            for target in Target::ALL {
+                let _ = generate(&doc, target, &opts);
+            }
+        }
+        for target in Target::ALL {
+            let _ = generate_from_str(&input, target, &opts);
+        }
+    }
+
+    #[test]
+    fn adversarial_refs_never_panic(ref_target in "#/[a-zA-Z0-9_~/%.\\-]{0,40}") {
+        let doc = json!({
+            "openapi": "3.0.3",
+            "info": {"title": "RefFuzz", "version": "1.0.0"},
+            "paths": {
+                "/x": {
+                    "get": {
+                        "operationId": "opX",
+                        "responses": {
+                            "200": {
+                                "description": "ok",
+                                "content": {"application/json": {"schema": {"$ref": ref_target}}}
+                            }
+                        }
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "SelfRef": {"$ref": "#/components/schemas/SelfRef"}
+                }
+            }
+        });
+        let _ = validate(&doc);
+        let opts = GeneratorOptions::default();
+        for target in Target::ALL {
+            let _ = generate(&doc, target, &opts);
+        }
+    }
+
+    #[test]
+    fn generated_valid_specs_succeed_and_are_deterministic(spec in arb_valid_spec()) {
+        let opts = GeneratorOptions::default();
+        for target in Target::ALL {
+            let a = generate(&spec, target, &opts).expect("valid spec must generate");
+            let b = generate(&spec, target, &opts).expect("valid spec must generate deterministically");
+            prop_assert_eq!(a, b);
+        }
+    }
+}

@@ -1,0 +1,147 @@
+openapi: 3.0.3
+info:
+  title: Recursive Structures
+  description: Self-referencing and mutually recursive $ref schemas (category trees, comment threads, graphs).
+  version: 1.0.0
+paths:
+  /categories/tree:
+    get:
+      operationId: getCategoryTree
+      tags: [catalog]
+      responses:
+        '200':
+          description: Root categories
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Category'
+  /threads/{threadId}/comments:
+    get:
+      operationId: listThreadComments
+      tags: [discussions]
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: depth
+          in: query
+          schema:
+            type: integer
+            format: int32
+      responses:
+        '200':
+          description: Comment forest
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Comment'
+    post:
+      operationId: postComment
+      tags: [discussions]
+      parameters:
+        - name: threadId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Comment'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+  /graphs/{graphId}:
+    get:
+      operationId: getGraph
+      tags: [graphs]
+      parameters:
+        - name: graphId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Graph
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphNode'
+components:
+  schemas:
+    Category:
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        parent:
+          $ref: '#/components/schemas/Category'
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/Category'
+    Author:
+      type: object
+      required: [id, displayName]
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        pinnedComment:
+          $ref: '#/components/schemas/Comment'
+    Comment:
+      type: object
+      required: [id, body, author]
+      properties:
+        id:
+          type: string
+        body:
+          type: string
+        author:
+          $ref: '#/components/schemas/Author'
+        replies:
+          type: array
+          items:
+            $ref: '#/components/schemas/Comment'
+        replyTo:
+          $ref: '#/components/schemas/Comment'
+    GraphNode:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/GraphEdge'
+        attributes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/GraphNode'
+    GraphEdge:
+      type: object
+      required: [target]
+      properties:
+        weight:
+          type: number
+          format: double
+        target:
+          $ref: '#/components/schemas/GraphNode'

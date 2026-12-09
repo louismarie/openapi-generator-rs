@@ -1,0 +1,135 @@
+openapi: 3.1.0
+info:
+  title: Event Bus
+  description: OpenAPI 3.1 events API with webhooks, integer enums, anyOf without discriminator and $ref siblings.
+  version: 1.0.0
+paths:
+  /events:
+    get:
+      operationId: listEvents
+      tags: [events]
+      parameters:
+        - name: severity
+          in: query
+          schema:
+            $ref: '#/components/schemas/Severity'
+        - name: topic
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Event'
+    post:
+      operationId: publishEvent
+      tags: [events]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Event'
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublishReceipt'
+  /subscriptions/{subscriptionId}:
+    delete:
+      operationId: deleteSubscription
+      tags: [subscriptions]
+      parameters:
+        - name: subscriptionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted
+webhooks:
+  eventDelivered:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Event'
+      responses:
+        '200':
+          description: Acknowledged
+components:
+  schemas:
+    Severity:
+      type: integer
+      description: Syslog-style severity level
+      enum: [0, 1, 2, 3, 4, 5, 6, 7]
+    TextPayload:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+        language:
+          type: string
+    MetricPayload:
+      type: object
+      required: [metric, value]
+      properties:
+        metric:
+          type: string
+        value:
+          type: number
+        unit:
+          type: string
+    Payload:
+      anyOf:
+        - $ref: '#/components/schemas/TextPayload'
+        - $ref: '#/components/schemas/MetricPayload'
+    Event:
+      type: object
+      required: [id, topic, severity, payload, occurredAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        topic:
+          type: string
+        severity:
+          $ref: '#/components/schemas/Severity'
+          description: Severity of this event
+        payload:
+          $ref: '#/components/schemas/Payload'
+        occurredAt:
+          type: string
+          format: date-time
+        tags:
+          type: array
+          items:
+            type: string
+        attempt:
+          type: integer
+          format: int32
+          minimum: 0
+    PublishReceipt:
+      type: object
+      required: [eventId, accepted]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        accepted:
+          type: boolean
+        partition:
+          type: integer
+          format: int32

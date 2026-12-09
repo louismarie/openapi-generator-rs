@@ -1,0 +1,108 @@
+openapi: 3.1.0
+info:
+  title: Profiles 3.1
+  description: OpenAPI 3.1 type arrays with "null" and oneOf-null nullable references.
+  version: 3.1.0
+paths:
+  /profiles/{handle}:
+    get:
+      operationId: getProfile
+      tags: [profiles]
+      parameters:
+        - name: handle
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: locale
+          in: query
+          schema:
+            type: [string, 'null']
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+    put:
+      operationId: updateProfile
+      tags: [profiles]
+      parameters:
+        - name: handle
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProfileUpdate'
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Profile'
+components:
+  schemas:
+    Visibility:
+      type: string
+      enum: [public, followers, private]
+    Avatar:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+        width:
+          type: [integer, 'null']
+        height:
+          type: [integer, 'null']
+    Profile:
+      type: object
+      required: [handle, displayName, bio, avatar]
+      properties:
+        handle:
+          type: string
+        displayName:
+          type: string
+        bio:
+          type: [string, 'null']
+        website:
+          type: [string, 'null']
+          format: uri
+        followerCount:
+          type: integer
+          format: int64
+        avatar:
+          oneOf:
+            - $ref: '#/components/schemas/Avatar'
+            - type: 'null'
+        visibility:
+          $ref: '#/components/schemas/Visibility'
+        lastSeenAt:
+          type: [string, 'null']
+          format: date-time
+        aliases:
+          type: array
+          items:
+            type: [string, 'null']
+        score:
+          type: [number, 'null']
+          format: double
+    ProfileUpdate:
+      type: object
+      properties:
+        displayName:
+          type: string
+        bio:
+          type: [string, 'null']
+        website:
+          type: [string, 'null']
+        visibility:
+          $ref: '#/components/schemas/Visibility'
