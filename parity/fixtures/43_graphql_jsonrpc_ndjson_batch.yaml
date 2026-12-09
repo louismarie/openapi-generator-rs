@@ -1,0 +1,312 @@
+openapi: 3.1.0
+info:
+  title: GraphQL-over-HTTP, JSON-RPC 2.0 & NDJSON Batch API
+  description: Hybrid RPC & bulk data plane featuring GraphQL-over-HTTP, JSON-RPC 2.0 single/batch dispatch, and application/x-ndjson streaming bulk ingest & export.
+  version: 1.5.0
+servers:
+  - url: https://rpc.data-plane.example.com/v1
+tags:
+  - name: graphql
+  - name: jsonrpc
+  - name: batch
+paths:
+  /graphql:
+    post:
+      tags: [graphql]
+      operationId: executeGraphQL
+      summary: Execute a GraphQL query or mutation over HTTP
+      parameters:
+        - name: X-GraphQL-Client
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GraphQLRequest'
+      responses:
+        '200':
+          description: GraphQL execution result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphQLResponse'
+  /rpc:
+    post:
+      tags: [jsonrpc]
+      operationId: callJsonRpc
+      summary: Execute a single JSON-RPC 2.0 method call
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JsonRpcRequest'
+      responses:
+        '200':
+          description: JSON-RPC 2.0 response envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JsonRpcResponse'
+  /rpc/batch:
+    post:
+      tags: [jsonrpc]
+      operationId: callJsonRpcBatch
+      summary: Execute a batch of JSON-RPC 2.0 method calls
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/JsonRpcRequest'
+      responses:
+        '200':
+          description: Batch JSON-RPC 2.0 responses
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/JsonRpcResponse'
+  /batch/ingest:
+    post:
+      tags: [batch]
+      operationId: ingestNdjsonBulk
+      summary: Bulk ingest newline-delimited JSON records (application/x-ndjson)
+      parameters:
+        - name: dataset
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: dryRun
+          in: query
+          required: false
+          schema:
+            type: boolean
+      requestBody:
+        required: true
+        content:
+          application/x-ndjson:
+            schema:
+              type: string
+      responses:
+        '202':
+          description: Bulk ingest job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchJobStatus'
+  /batch/export/{dataset}:
+    get:
+      tags: [batch]
+      operationId: exportNdjsonBulk
+      summary: Stream dataset rows as newline-delimited JSON (application/x-ndjson)
+      parameters:
+        - name: dataset
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: since
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: NDJSON payload
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+  /batch/jobs/{jobId}:
+    get:
+      tags: [batch]
+      operationId: getBatchJobStatus
+      summary: Poll asynchronous bulk batch job status
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Batch job status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BatchJobStatus'
+    delete:
+      tags: [batch]
+      operationId: cancelBatchJob
+      summary: Cancel a running batch job
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Cancelled
+components:
+  schemas:
+    GraphQLRequest:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+        operationName:
+          type: [string, 'null']
+        variables:
+          type: object
+          additionalProperties: true
+        extensions:
+          type: object
+          additionalProperties: true
+    GraphQLLocation:
+      type: object
+      required: [line, column]
+      properties:
+        line:
+          type: integer
+          format: int32
+        column:
+          type: integer
+          format: int32
+    GraphQLErrorItem:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+        locations:
+          type: array
+          items:
+            $ref: '#/components/schemas/GraphQLLocation'
+        path:
+          type: array
+          items:
+            type: string
+        extensions:
+          type: object
+          additionalProperties: true
+    GraphQLResponse:
+      type: object
+      properties:
+        data:
+          type: object
+          additionalProperties: true
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/GraphQLErrorItem'
+        extensions:
+          type: object
+          additionalProperties: true
+    JsonRpcId:
+      oneOf:
+        - type: string
+        - type: integer
+          format: int64
+    JsonRpcRequest:
+      type: object
+      required: [jsonrpc, method]
+      properties:
+        jsonrpc:
+          const: '2.0'
+        id:
+          $ref: '#/components/schemas/JsonRpcId'
+        method:
+          type: string
+        params:
+          type: object
+          additionalProperties: true
+    JsonRpcErrorObject:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: integer
+          format: int32
+        message:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+    JsonRpcSuccessResponse:
+      type: object
+      required: [jsonrpc, id, result]
+      properties:
+        jsonrpc:
+          const: '2.0'
+        id:
+          $ref: '#/components/schemas/JsonRpcId'
+        result:
+          type: object
+          additionalProperties: true
+    JsonRpcErrorResponse:
+      type: object
+      required: [jsonrpc, error]
+      properties:
+        jsonrpc:
+          const: '2.0'
+        id:
+          $ref: '#/components/schemas/JsonRpcId'
+        error:
+          $ref: '#/components/schemas/JsonRpcErrorObject'
+    JsonRpcResponse:
+      oneOf:
+        - $ref: '#/components/schemas/JsonRpcSuccessResponse'
+        - $ref: '#/components/schemas/JsonRpcErrorResponse'
+    BatchJobState:
+      type: string
+      enum: [queued, processing, completed, failed, cancelled]
+    BatchErrorLine:
+      type: object
+      required: [lineNumber, reason]
+      properties:
+        lineNumber:
+          type: integer
+          format: int64
+        reason:
+          type: string
+    BatchJobStatus:
+      type: object
+      required: [jobId, dataset, state, acceptedRecords, rejectedRecords, createdAt]
+      properties:
+        jobId:
+          type: string
+          format: uuid
+        dataset:
+          type: string
+        state:
+          $ref: '#/components/schemas/BatchJobState'
+        acceptedRecords:
+          type: integer
+          format: int64
+        rejectedRecords:
+          type: integer
+          format: int64
+        sampleErrors:
+          type: array
+          items:
+            $ref: '#/components/schemas/BatchErrorLine'
+        createdAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: [string, 'null']
+          format: date-time

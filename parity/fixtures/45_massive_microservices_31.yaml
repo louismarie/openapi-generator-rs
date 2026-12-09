@@ -1,0 +1,1553 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Enterprise Multi-Tag Microservices Mesh (OpenAPI 3.1.0)
+  description: Massive multi-tag microservices OpenAPI 3.1.0 specification with 55+ schemas, 42+ operations across 8 service domains, recursive trees, const discriminators, prefixItems tuples, $defs, and webhooks.
+  version: 4.0.0
+servers:
+  - url: https://mesh.enterprise.example.com/api/v4
+security:
+  - bearerAuth: []
+tags:
+  - name: identity
+  - name: tenants
+  - name: billing
+  - name: catalog
+  - name: orders
+  - name: inventory
+  - name: notifications
+  - name: audit
+paths:
+  # ------------------------- 1. identity (6 ops) -------------------------
+  /identity/users:
+    get:
+      tags: [identity]
+      operationId: listUsers
+      parameters:
+        - name: tenantId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+      responses:
+        '200':
+          description: Page of users
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserPage'
+    post:
+      tags: [identity]
+      operationId: createUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserInput'
+      responses:
+        '201':
+          description: Created user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+  /identity/users/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [identity]
+      operationId: getUser
+      responses:
+        '200':
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+    patch:
+      tags: [identity]
+      operationId: updateUser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserInput'
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+    delete:
+      tags: [identity]
+      operationId: deactivateUser
+      responses:
+        '204':
+          description: Deactivated
+  /identity/permissions/tree:
+    get:
+      tags: [identity]
+      operationId: getPermissionTree
+      responses:
+        '200':
+          description: Recursive RBAC permission tree
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PermissionNode'
+
+  # ------------------------- 2. tenants (5 ops) -------------------------
+  /tenants:
+    get:
+      tags: [tenants]
+      operationId: listTenants
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TenantStatus'
+      responses:
+        '200':
+          description: Tenants list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TenantRecord'
+    post:
+      tags: [tenants]
+      operationId: createTenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTenantInput'
+      responses:
+        '201':
+          description: Provisioned tenant
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantRecord'
+  /tenants/{tenantId}:
+    parameters:
+      - name: tenantId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [tenants]
+      operationId: getTenant
+      responses:
+        '200':
+          description: Tenant details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantRecord'
+    put:
+      tags: [tenants]
+      operationId: updateTenantSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TenantSettings'
+      responses:
+        '200':
+          description: Updated settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TenantSettings'
+  /tenants/{tenantId}/org-tree:
+    get:
+      tags: [tenants]
+      operationId: getTenantOrgTree
+      parameters:
+        - name: tenantId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Recursive organizational unit tree
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrgUnitNode'
+
+  # ------------------------- 3. billing (6 ops) -------------------------
+  /billing/plans:
+    get:
+      tags: [billing]
+      operationId: listBillingPlans
+      responses:
+        '200':
+          description: Available subscription plans
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BillingPlan'
+  /billing/subscriptions:
+    get:
+      tags: [billing]
+      operationId: listSubscriptions
+      parameters:
+        - name: tenantId
+          in: query
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Subscriptions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SubscriptionRecord'
+    post:
+      tags: [billing]
+      operationId: createSubscription
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSubscriptionInput'
+      responses:
+        '201':
+          description: Created subscription
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionRecord'
+  /billing/subscriptions/{subscriptionId}/cancel:
+    post:
+      tags: [billing]
+      operationId: cancelSubscription
+      parameters:
+        - name: subscriptionId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Cancelled subscription
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscriptionRecord'
+  /billing/invoices:
+    get:
+      tags: [billing]
+      operationId: listInvoices
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/InvoiceStatus'
+      responses:
+        '200':
+          description: Invoices page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoicePage'
+  /billing/invoices/{invoiceId}:
+    get:
+      tags: [billing]
+      operationId: getInvoice
+      parameters:
+        - name: invoiceId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Invoice detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvoiceRecord'
+
+  # ------------------------- 4. catalog (6 ops) -------------------------
+  /catalog/products:
+    get:
+      tags: [catalog]
+      operationId: listProducts
+      parameters:
+        - name: categoryId
+          in: query
+          schema:
+            type: string
+        - name: search
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Product page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPage'
+    post:
+      tags: [catalog]
+      operationId: createProduct
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProductInput'
+      responses:
+        '201':
+          description: Created product
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductRecord'
+  /catalog/products/{sku}:
+    parameters:
+      - name: sku
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [catalog]
+      operationId: getProduct
+      responses:
+        '200':
+          description: Product record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductRecord'
+    patch:
+      tags: [catalog]
+      operationId: updateProduct
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProductInput'
+      responses:
+        '200':
+          description: Updated product
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductRecord'
+    delete:
+      tags: [catalog]
+      operationId: archiveProduct
+      responses:
+        '204':
+          description: Archived
+  /catalog/categories/tree:
+    get:
+      tags: [catalog]
+      operationId: getCategoryTree
+      responses:
+        '200':
+          description: Recursive product category tree
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CategoryTreeNode'
+
+  # ------------------------- 5. orders (6 ops) -------------------------
+  /orders:
+    get:
+      tags: [orders]
+      operationId: listOrders
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/OrderStatus'
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Order page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+    post:
+      tags: [orders]
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderInput'
+      responses:
+        '201':
+          description: Created order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderRecord'
+  /orders/{orderId}:
+    parameters:
+      - name: orderId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [orders]
+      operationId: getOrder
+      responses:
+        '200':
+          description: Order record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderRecord'
+    delete:
+      tags: [orders]
+      operationId: cancelOrder
+      responses:
+        '200':
+          description: Cancelled order
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderRecord'
+  /orders/{orderId}/shipments:
+    post:
+      tags: [orders]
+      operationId: createOrderShipment
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateShipmentInput'
+      responses:
+        '201':
+          description: Shipment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShipmentRecord'
+  /orders/{orderId}/refunds:
+    post:
+      tags: [orders]
+      operationId: refundOrder
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefundRequest'
+      responses:
+        '201':
+          description: Refund issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RefundRecord'
+
+  # ------------------------- 6. inventory (5 ops) -------------------------
+  /inventory/warehouses:
+    get:
+      tags: [inventory]
+      operationId: listWarehouses
+      responses:
+        '200':
+          description: Warehouses
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WarehouseRecord'
+    post:
+      tags: [inventory]
+      operationId: createWarehouse
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWarehouseInput'
+      responses:
+        '201':
+          description: Warehouse created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WarehouseRecord'
+  /inventory/stock/{sku}:
+    get:
+      tags: [inventory]
+      operationId: getStockLevel
+      parameters:
+        - name: sku
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Stock level across warehouses
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockSnapshot'
+  /inventory/adjustments:
+    post:
+      tags: [inventory]
+      operationId: adjustStock
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockAdjustmentInput'
+      responses:
+        '200':
+          description: Updated stock snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockSnapshot'
+  /inventory/reservations:
+    post:
+      tags: [inventory]
+      operationId: reserveInventory
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockReservationInput'
+      responses:
+        '201':
+          description: Reservation created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockReservation'
+
+  # ------------------------- 7. notifications (4 ops) -------------------------
+  /notifications/templates:
+    get:
+      tags: [notifications]
+      operationId: listNotificationTemplates
+      responses:
+        '200':
+          description: Templates
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NotificationTemplate'
+    post:
+      tags: [notifications]
+      operationId: createNotificationTemplate
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTemplateInput'
+      responses:
+        '201':
+          description: Created template
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationTemplate'
+  /notifications/send:
+    post:
+      tags: [notifications]
+      operationId: sendNotification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendNotificationInput'
+      responses:
+        '202':
+          description: Notification queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationReceipt'
+  /notifications/channels/{channelId}:
+    get:
+      tags: [notifications]
+      operationId: getNotificationChannel
+      parameters:
+        - name: channelId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Channel config
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationChannel'
+
+  # ------------------------- 8. audit (4 ops) -------------------------
+  /audit/events:
+    get:
+      tags: [audit]
+      operationId: queryAuditEvents
+      parameters:
+        - name: actorId
+          in: query
+          schema:
+            type: string
+        - name: from
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Audit log page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventPage'
+  /audit/events/{auditId}:
+    get:
+      tags: [audit]
+      operationId: getAuditEvent
+      parameters:
+        - name: auditId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Single audit event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventRecord'
+  /audit/exports:
+    post:
+      tags: [audit]
+      operationId: requestAuditExport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuditExportRequest'
+      responses:
+        '202':
+          description: Export job queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditExportJob'
+  /audit/health:
+    get:
+      tags: [audit]
+      operationId: getMeshHealth
+      security: []
+      responses:
+        '200':
+          description: Mesh service health summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeshHealthReport'
+
+webhooks:
+  domainEvent:
+    post:
+      tags: [audit]
+      operationId: onMeshDomainEvent
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DomainEvent'
+      responses:
+        '200':
+          description: Acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookReceipt'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    serviceApiKey:
+      type: apiKey
+      in: header
+      name: X-Mesh-Key
+  schemas:
+    # --- Shared primitives & OpenAPI 3.1 tuples / $defs (7) ---
+    Currency:
+      type: string
+      enum: [USD, EUR, GBP, CAD, JPY]
+    Money:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          format: decimal
+        currency:
+          $ref: '#/components/schemas/Currency'
+    GeoCoordinate:
+      type: array
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+    PriceRangeTuple:
+      type: array
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+        - type: string
+    Address:
+      type: object
+      required: [line1, city, countryCode]
+      properties:
+        line1:
+          type: string
+        line2:
+          type: [string, 'null']
+        city:
+          type: string
+        postalCode:
+          type: [string, 'null']
+        countryCode:
+          type: string
+        coordinates:
+          $ref: '#/components/schemas/GeoCoordinate'
+    PageMeta:
+      type: object
+      required: [hasMore]
+      properties:
+        nextCursor:
+          type: [string, 'null']
+        hasMore:
+          type: boolean
+        totalEstimate:
+          type: [integer, 'null']
+          format: int64
+    ServiceError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        traceId:
+          type: [string, 'null']
+
+    # --- Identity domain (7) ---
+    UserRole:
+      type: string
+      enum: [owner, admin, operator, viewer, service]
+    UserStatus:
+      type: string
+      enum: [active, invited, suspended, deactivated]
+    UserProfile:
+      type: object
+      required: [id, tenantId, email, role, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: [string, 'null']
+        role:
+          $ref: '#/components/schemas/UserRole'
+        status:
+          $ref: '#/components/schemas/UserStatus'
+        createdAt:
+          type: string
+          format: date-time
+    CreateUserInput:
+      type: object
+      required: [tenantId, email, role]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        displayName:
+          type: string
+        role:
+          $ref: '#/components/schemas/UserRole'
+    UpdateUserInput:
+      type: object
+      properties:
+        displayName:
+          type: [string, 'null']
+        role:
+          $ref: '#/components/schemas/UserRole'
+        status:
+          $ref: '#/components/schemas/UserStatus'
+    UserPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserProfile'
+        page:
+          $ref: '#/components/schemas/PageMeta'
+    PermissionNode:
+      type: object
+      required: [key, label]
+      properties:
+        key:
+          type: string
+        label:
+          type: string
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/PermissionNode'
+
+    # --- Tenants domain (6) ---
+    TenantStatus:
+      type: string
+      enum: [provisioning, active, suspended, archived]
+    TenantTier:
+      type: string
+      enum: [starter, growth, enterprise]
+    TenantSettings:
+      type: object
+      required: [defaultCurrency, enforceSso, retentionDays]
+      properties:
+        defaultCurrency:
+          $ref: '#/components/schemas/Currency'
+        enforceSso:
+          type: boolean
+        retentionDays:
+          type: integer
+          format: int32
+        allowedDomains:
+          type: array
+          items:
+            type: string
+    TenantRecord:
+      type: object
+      required: [id, slug, name, tier, status, settings, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        tier:
+          $ref: '#/components/schemas/TenantTier'
+        status:
+          $ref: '#/components/schemas/TenantStatus'
+        settings:
+          $ref: '#/components/schemas/TenantSettings'
+        createdAt:
+          type: string
+          format: date-time
+    CreateTenantInput:
+      type: object
+      required: [slug, name, tier]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        tier:
+          $ref: '#/components/schemas/TenantTier'
+    OrgUnitNode:
+      type: object
+      required: [unitId, name]
+      properties:
+        unitId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        managerUserId:
+          type: [string, 'null']
+          format: uuid
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrgUnitNode'
+
+    # --- Billing domain (8) ---
+    BillingInterval:
+      type: string
+      enum: [monthly, annual]
+    InvoiceStatus:
+      type: string
+      enum: [draft, open, paid, void, uncollectible]
+    BillingPlan:
+      type: object
+      required: [planId, name, interval, unitPrice]
+      properties:
+        planId:
+          type: string
+        name:
+          type: string
+        interval:
+          $ref: '#/components/schemas/BillingInterval'
+        unitPrice:
+          $ref: '#/components/schemas/Money'
+        priceRange:
+          $ref: '#/components/schemas/PriceRangeTuple'
+    SubscriptionRecord:
+      type: object
+      required: [id, tenantId, planId, seatCount, active, currentPeriodEnd]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        planId:
+          type: string
+        seatCount:
+          type: integer
+          format: int32
+        active:
+          type: boolean
+        currentPeriodEnd:
+          type: string
+          format: date-time
+    CreateSubscriptionInput:
+      type: object
+      required: [tenantId, planId, seatCount]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        planId:
+          type: string
+        seatCount:
+          type: integer
+          format: int32
+    InvoiceLineItem:
+      type: object
+      required: [description, quantity, total]
+      properties:
+        description:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        total:
+          $ref: '#/components/schemas/Money'
+    InvoiceRecord:
+      type: object
+      required: [id, tenantId, status, total, lineItems, issuedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/InvoiceStatus'
+        total:
+          $ref: '#/components/schemas/Money'
+        lineItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceLineItem'
+        issuedAt:
+          type: string
+          format: date-time
+    InvoicePage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceRecord'
+        page:
+          $ref: '#/components/schemas/PageMeta'
+
+    # --- Catalog domain (6) ---
+    ProductStatus:
+      type: string
+      enum: [draft, active, archived]
+    ProductRecord:
+      type: object
+      required: [sku, name, status, price]
+      properties:
+        sku:
+          type: string
+        name:
+          type: string
+        description:
+          type: [string, 'null']
+        status:
+          $ref: '#/components/schemas/ProductStatus'
+        price:
+          $ref: '#/components/schemas/Money'
+        categoryId:
+          type: [string, 'null']
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+    CreateProductInput:
+      type: object
+      required: [sku, name, price]
+      properties:
+        sku:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        price:
+          $ref: '#/components/schemas/Money'
+        categoryId:
+          type: string
+    UpdateProductInput:
+      type: object
+      properties:
+        name:
+          type: string
+        status:
+          $ref: '#/components/schemas/ProductStatus'
+        price:
+          $ref: '#/components/schemas/Money'
+    ProductPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductRecord'
+        page:
+          $ref: '#/components/schemas/PageMeta'
+    CategoryTreeNode:
+      type: object
+      required: [categoryId, slug, title]
+      properties:
+        categoryId:
+          type: string
+        slug:
+          type: string
+        title:
+          type: string
+        subcategories:
+          type: array
+          items:
+            $ref: '#/components/schemas/CategoryTreeNode'
+
+    # --- Orders domain (9) ---
+    OrderStatus:
+      type: string
+      enum: [pending, confirmed, packed, shipped, delivered, cancelled, refunded]
+    OrderLineItem:
+      type: object
+      required: [sku, quantity, unitPrice]
+      properties:
+        sku:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        unitPrice:
+          $ref: '#/components/schemas/Money'
+    OrderRecord:
+      type: object
+      required: [id, tenantId, status, lines, total, shippingAddress, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        status:
+          $ref: '#/components/schemas/OrderStatus'
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderLineItem'
+        total:
+          $ref: '#/components/schemas/Money'
+        shippingAddress:
+          $ref: '#/components/schemas/Address'
+        createdAt:
+          type: string
+          format: date-time
+    CreateOrderInput:
+      type: object
+      required: [tenantId, lines, shippingAddress]
+      properties:
+        tenantId:
+          type: string
+          format: uuid
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderLineItem'
+        shippingAddress:
+          $ref: '#/components/schemas/Address'
+    OrderPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderRecord'
+        page:
+          $ref: '#/components/schemas/PageMeta'
+    CreateShipmentInput:
+      type: object
+      required: [carrier, trackingNumber, warehouseId]
+      properties:
+        carrier:
+          type: string
+        trackingNumber:
+          type: string
+        warehouseId:
+          type: string
+    ShipmentRecord:
+      type: object
+      required: [shipmentId, orderId, carrier, trackingNumber, shippedAt]
+      properties:
+        shipmentId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        carrier:
+          type: string
+        trackingNumber:
+          type: string
+        shippedAt:
+          type: string
+          format: date-time
+    RefundRequest:
+      type: object
+      required: [amount, reason]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Money'
+        reason:
+          type: string
+    RefundRecord:
+      type: object
+      required: [refundId, orderId, amount, issuedAt]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        amount:
+          $ref: '#/components/schemas/Money'
+        issuedAt:
+          type: string
+          format: date-time
+
+    # --- Inventory domain (6) ---
+    WarehouseRecord:
+      type: object
+      required: [warehouseId, code, address, active]
+      properties:
+        warehouseId:
+          type: string
+        code:
+          type: string
+        address:
+          $ref: '#/components/schemas/Address'
+        active:
+          type: boolean
+    CreateWarehouseInput:
+      type: object
+      required: [code, address]
+      properties:
+        code:
+          type: string
+        address:
+          $ref: '#/components/schemas/Address'
+    WarehouseStockEntry:
+      type: object
+      required: [warehouseId, available, reserved]
+      properties:
+        warehouseId:
+          type: string
+        available:
+          type: integer
+          format: int32
+        reserved:
+          type: integer
+          format: int32
+    StockSnapshot:
+      type: object
+      required: [sku, totalAvailable, byWarehouse]
+      properties:
+        sku:
+          type: string
+        totalAvailable:
+          type: integer
+          format: int32
+        byWarehouse:
+          type: array
+          items:
+            $ref: '#/components/schemas/WarehouseStockEntry'
+    StockAdjustmentInput:
+      type: object
+      required: [sku, warehouseId, delta, reason]
+      properties:
+        sku:
+          type: string
+        warehouseId:
+          type: string
+        delta:
+          type: integer
+          format: int32
+        reason:
+          type: string
+    StockReservationInput:
+      type: object
+      required: [sku, warehouseId, quantity, orderId]
+      properties:
+        sku:
+          type: string
+        warehouseId:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        orderId:
+          type: string
+          format: uuid
+    StockReservation:
+      type: object
+      required: [reservationId, sku, warehouseId, quantity, expiresAt]
+      properties:
+        reservationId:
+          type: string
+          format: uuid
+        sku:
+          type: string
+        warehouseId:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        expiresAt:
+          type: string
+          format: date-time
+
+    # --- Notifications domain (5) ---
+    NotificationKind:
+      type: string
+      enum: [email, sms, webhook, slack, push]
+    NotificationTemplate:
+      type: object
+      required: [templateId, name, kind, body]
+      properties:
+        templateId:
+          type: string
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/NotificationKind'
+        subject:
+          type: [string, 'null']
+        body:
+          type: string
+    CreateTemplateInput:
+      type: object
+      required: [name, kind, body]
+      properties:
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/NotificationKind'
+        subject:
+          type: string
+        body:
+          type: string
+    SendNotificationInput:
+      type: object
+      required: [templateId, recipient]
+      properties:
+        templateId:
+          type: string
+        recipient:
+          type: string
+        variables:
+          type: object
+          additionalProperties:
+            type: string
+    NotificationReceipt:
+      type: object
+      required: [messageId, acceptedAt]
+      properties:
+        messageId:
+          type: string
+          format: uuid
+        acceptedAt:
+          type: string
+          format: date-time
+    NotificationChannel:
+      type: object
+      required: [channelId, kind, enabled]
+      properties:
+        channelId:
+          type: string
+        kind:
+          $ref: '#/components/schemas/NotificationKind'
+        enabled:
+          type: boolean
+
+    # --- Audit + Polymorphic const-discriminated Domain Events (10) ---
+    AuditEventRecord:
+      type: object
+      required: [auditId, service, action, actorId, occurredAt]
+      properties:
+        auditId:
+          type: string
+          format: uuid
+        service:
+          type: string
+        action:
+          type: string
+        actorId:
+          type: string
+        targetId:
+          type: [string, 'null']
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        occurredAt:
+          type: string
+          format: date-time
+    AuditEventPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEventRecord'
+        page:
+          $ref: '#/components/schemas/PageMeta'
+    AuditExportRequest:
+      type: object
+      required: [from, to]
+      properties:
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        format:
+          type: string
+          enum: [ndjson, csv]
+    AuditExportJob:
+      type: object
+      required: [exportId, status, createdAt]
+      properties:
+        exportId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [queued, running, done, failed]
+        createdAt:
+          type: string
+          format: date-time
+    MeshHealthReport:
+      $defs:
+        ServiceProbe:
+          type: object
+          required: [name, healthy]
+          properties:
+            name:
+              type: string
+            healthy:
+              type: boolean
+            latencyMs:
+              type: integer
+              format: int32
+      type: object
+      required: [status, services, checkedAt]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, down]
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/MeshHealthReport/$defs/ServiceProbe'
+        checkedAt:
+          type: string
+          format: date-time
+    OrderCreatedEvent:
+      type: object
+      required: [kind, orderId, total]
+      properties:
+        kind:
+          const: order.created
+        orderId:
+          type: string
+          format: uuid
+        total:
+          $ref: '#/components/schemas/Money'
+    InventoryAdjustedEvent:
+      type: object
+      required: [kind, sku, warehouseId, delta]
+      properties:
+        kind:
+          const: inventory.adjusted
+        sku:
+          type: string
+        warehouseId:
+          type: string
+        delta:
+          type: integer
+          format: int32
+    InvoicePaidEvent:
+      type: object
+      required: [kind, invoiceId, amount]
+      properties:
+        kind:
+          const: invoice.paid
+        invoiceId:
+          type: string
+          format: uuid
+        amount:
+          $ref: '#/components/schemas/Money'
+    TenantSuspendedEvent:
+      type: object
+      required: [kind, tenantId, reason]
+      properties:
+        kind:
+          const: tenant.suspended
+        tenantId:
+          type: string
+          format: uuid
+        reason:
+          type: string
+    DomainEvent:
+      oneOf:
+        - $ref: '#/components/schemas/OrderCreatedEvent'
+        - $ref: '#/components/schemas/InventoryAdjustedEvent'
+        - $ref: '#/components/schemas/InvoicePaidEvent'
+        - $ref: '#/components/schemas/TenantSuspendedEvent'
+      discriminator:
+        propertyName: kind
+        mapping:
+          order.created: '#/components/schemas/OrderCreatedEvent'
+          inventory.adjusted: '#/components/schemas/InventoryAdjustedEvent'
+          invoice.paid: '#/components/schemas/InvoicePaidEvent'
+          tenant.suspended: '#/components/schemas/TenantSuspendedEvent'
+    WebhookReceipt:
+      type: object
+      required: [accepted]
+      properties:
+        accepted:
+          type: boolean

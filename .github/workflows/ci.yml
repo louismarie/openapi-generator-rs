@@ -29,6 +29,7 @@ jobs:
           python3 --version
           go version
           javac -version
+          java -version
           php -v | head -n 1
       - name: Format check
         run: cargo fmt --all -- --check
@@ -36,7 +37,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit, CLI & property tests
         run: cargo test --workspace
-      - name: Parity harness gate (40 fixtures x 12 targets = 480 cells + tsc + py_compile/AST + go build/vet + javac + php -l + cargo check -D warnings + 8/8 live HTTP & client<->server interop)
+      - name: Parity harness gate (45 fixtures x 14 targets = 630 cells + tsc + py_compile/AST + go build/vet + javac + php -l + cargo check -D warnings + 9/9 live HTTP & client<->server interop)
         run: cargo run --locked -p openapi_generator-parity -- verify --strict
       - name: npm wrapper syntax check
         run: node -c npm/bin/openapi-generator-rs.js

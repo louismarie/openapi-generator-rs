@@ -8,12 +8,14 @@
     "typescript-tanstack-query",
     "typescript-zod",
     "python",
+    "python-httpx",
     "go",
     "go-server",
     "rust",
     "rust-axum",
     "python-fastapi",
     "java",
+    "java-server",
     "php"
   ],
   "cases": [
@@ -256,6 +258,36 @@
       "category": "Enterprise 3.1 (Stripe/K8s)",
       "description": "Stripe/Kubernetes-scale OpenAPI 3.1.0 platform combining payments, clusters, webhooks, $defs, const discriminators, prefixItems tuples, multi-type unions, all auth schemes, multipart zip upload & SSE logs",
       "fixture": "fixtures/40_enterprise_cloud_platform_31.yaml"
+    },
+    {
+      "id": "41_pagination_rfc7807_problems",
+      "category": "Pagination & RFC 7807",
+      "description": "Cursor and offset/limit pagination, RFC 8288 Link headers, and RFC 7807 application/problem+json error inheritance hierarchy",
+      "fixture": "fixtures/41_pagination_rfc7807_problems.yaml"
+    },
+    {
+      "id": "42_polymorphic_webhooks_catalog",
+      "category": "Polymorphic Webhooks",
+      "description": "Stripe/GitHub-style deep polymorphic discriminated oneOf + anyOf + allOf webhook event catalog with nested unions and OpenAPI 3.1 webhooks",
+      "fixture": "fixtures/42_polymorphic_webhooks_catalog.yaml"
+    },
+    {
+      "id": "43_graphql_jsonrpc_ndjson_batch",
+      "category": "GraphQL / JSON-RPC / NDJSON",
+      "description": "GraphQL-over-HTTP, JSON-RPC 2.0 single/batch discriminated unions, and application/x-ndjson streaming bulk ingest & export endpoints",
+      "fixture": "fixtures/43_graphql_jsonrpc_ndjson_batch.yaml"
+    },
+    {
+      "id": "44_oauth2_pkce_apikey_matrix",
+      "category": "OAuth2 PKCE & Auth Matrix",
+      "description": "OAuth2 authorizationCode + PKCE and clientCredentials flows combined with header/query/cookie API key matrix, HTTP Basic, Bearer JWT & public opt-out",
+      "fixture": "fixtures/44_oauth2_pkce_apikey_matrix.yaml"
+    },
+    {
+      "id": "45_massive_microservices_31",
+      "category": "Microservices Mesh 3.1",
+      "description": "Massive 8-domain multi-tag OpenAPI 3.1.0 microservices spec (58+ schemas, 43+ operations, recursive org/category/permission trees, const discriminators, prefixItems tuples, $defs & webhooks)",
+      "fixture": "fixtures/45_massive_microservices_31.yaml"
     }
   ]
 }

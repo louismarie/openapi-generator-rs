@@ -30,7 +30,7 @@ enum Command {
         #[arg(short = 'i', long = "input-spec")]
         input: Option<PathBuf>,
 
-        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `python`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`).
+        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-server`, `php`).
         #[arg(short = 'g', long = "generator-name")]
         generator: Option<String>,
 
@@ -402,7 +402,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Version => {
             println!(
-                "openapi-generator-rs {} (Swagger 2.0 + OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, typescript-tanstack-query, typescript-zod, python, go, go-server, rust, rust-axum, python-fastapi, java, php)",
+                "openapi-generator-rs {} (Swagger 2.0 + OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, typescript-tanstack-query, typescript-zod, python, python-httpx, go, go-server, rust, rust-axum, python-fastapi, java, java-server, php)",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(ExitCode::SUCCESS)

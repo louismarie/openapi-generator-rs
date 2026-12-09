@@ -465,6 +465,75 @@ fn check_python(dir: &Path, ir: &openapi_generator_core::Ir) -> Result<(), Strin
     Ok(())
 }
 
+fn check_python_httpx(dir: &Path, ir: &openapi_generator_core::Ir) -> Result<(), String> {
+    let mut py_files = Vec::new();
+    collect_files_with_ext(dir, "py", &mut py_files).map_err(|e| e.to_string())?;
+    py_files.sort();
+    if py_files.is_empty() {
+        return Err("no .py files emitted for python-httpx".to_string());
+    }
+    let out = Command::new("python3")
+        .arg("-m")
+        .arg("py_compile")
+        .args(&py_files)
+        .output()
+        .map_err(|e| format!("failed to run python3 -m py_compile: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("python-httpx py_compile failed: {}", stderr.trim()));
+    }
+    // Verify runtime import (catches circular imports, dataclass field ordering & exports).
+    let import_script = concat!(
+        "import sys; sys.path.insert(0, sys.argv[1]); ",
+        "import openapi_client as m; ",
+        "assert hasattr(m, 'AsyncApiClient'); ",
+        "assert hasattr(m, 'BearerAuth'); ",
+        "assert hasattr(m, 'ApiKeyAuth'); ",
+        "assert hasattr(m, 'BasicAuth'); ",
+        "assert hasattr(m, 'StdlibAsyncTransport'); ",
+        "assert hasattr(m, 'HttpxTransport')"
+    );
+    let imp = Command::new("python3")
+        .arg("-c")
+        .arg(import_script)
+        .arg(dir)
+        .output()
+        .map_err(|e| format!("failed to import generated python-httpx package: {e}"))?;
+    if !imp.status.success() {
+        let stderr = String::from_utf8_lossy(&imp.stderr);
+        return Err(format!("python-httpx import failed: {}", stderr.trim()));
+    }
+
+    // Also verify `--additional-properties library=pydantic-v2` compiles cleanly with py_compile.
+    let mut pydantic_props = BTreeMap::new();
+    pydantic_props.insert("library".to_string(), "pydantic-v2".to_string());
+    let pydantic_opts = GeneratorOptions {
+        additional_properties: pydantic_props,
+        ..GeneratorOptions::default()
+    };
+    let pydantic_sdk = generate_ir(ir, Target::PythonHttpx, &pydantic_opts)
+        .map_err(|e| format!("python-httpx pydantic-v2 codegen failed: {e}"))?;
+    let pydantic_dir = dir.with_file_name("python-httpx-pydantic-v2");
+    write_sdk(&pydantic_dir, &pydantic_sdk).map_err(|e| e.to_string())?;
+    let mut pydantic_files = Vec::new();
+    collect_files_with_ext(&pydantic_dir, "py", &mut pydantic_files).map_err(|e| e.to_string())?;
+    pydantic_files.sort();
+    let pout = Command::new("python3")
+        .arg("-m")
+        .arg("py_compile")
+        .args(&pydantic_files)
+        .output()
+        .map_err(|e| format!("failed to py_compile python-httpx pydantic-v2: {e}"))?;
+    if !pout.status.success() {
+        let stderr = String::from_utf8_lossy(&pout.stderr);
+        return Err(format!(
+            "python-httpx pydantic-v2 py_compile failed: {}",
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
 fn check_python_fastapi(dir: &Path) -> Result<(), String> {
     let mut py_files = Vec::new();
     collect_files_with_ext(dir, "py", &mut py_files).map_err(|e| e.to_string())?;
@@ -778,28 +847,30 @@ fn check_java_local(dir: &Path) -> Result<(), String> {
 
 fn check_java_batch_docker(
     tmp_root: &Path,
-    case_ids: &[String],
+    entries: &[(String, String)],
     image: &str,
-) -> BTreeMap<String, Result<(), String>> {
+) -> BTreeMap<(String, String), Result<(), String>> {
     let mut results = BTreeMap::new();
     let abs_root = match fs::canonicalize(tmp_root) {
         Ok(p) => p,
         Err(e) => {
-            for id in case_ids {
-                results.insert(id.clone(), Err(format!("canonicalize failed: {e}")));
+            for entry in entries {
+                results.insert(entry.clone(), Err(format!("canonicalize failed: {e}")));
             }
             return results;
         }
     };
     let script = r#"
-for d in "$@"; do
+for spec in "$@"; do
+  id="${spec%%:*}"
+  tgt="${spec#*:}"
   rm -rf /tmp/jclasses && mkdir -p /tmp/jclasses
-  find "/work/$d/java/src" -name '*.java' | sort > /tmp/jsources.txt
+  find "/work/$id/$tgt/src" -name '*.java' | sort > /tmp/jsources.txt
   if out=$(javac -d /tmp/jclasses @/tmp/jsources.txt 2>&1); then
-    echo "===OK:$d==="
+    echo "===OK:$spec==="
   else
-    echo "===FAIL:$d==="
-    printf '%s\n' "$out" | head -n 12 | sed "s/^/ERR:$d: /"
+    echo "===FAIL:$spec==="
+    printf '%s\n' "$out" | head -n 12 | sed "s/^/ERR:$spec: /"
   fi
 done
 "#;
@@ -817,8 +888,8 @@ done
         script,
         "--",
     ]);
-    for id in case_ids {
-        cmd.arg(id);
+    for (id, tgt) in entries {
+        cmd.arg(format!("{id}:{tgt}"));
     }
     match cmd.output() {
         Ok(out) => {
@@ -826,34 +897,35 @@ done
             let mut ok_set = BTreeSet::new();
             let mut errs: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for line in stdout.lines() {
-                if let Some(id) = line
+                if let Some(spec) = line
                     .strip_prefix("===OK:")
                     .and_then(|s| s.strip_suffix("==="))
                 {
-                    ok_set.insert(id.to_string());
+                    ok_set.insert(spec.to_string());
                 } else if let Some(rest) = line.strip_prefix("ERR:") {
-                    if let Some((id, msg)) = rest.split_once(": ") {
-                        errs.entry(id.to_string())
+                    if let Some((spec, msg)) = rest.split_once(": ") {
+                        errs.entry(spec.to_string())
                             .or_default()
                             .push(msg.to_string());
                     }
                 }
             }
-            for id in case_ids {
-                if ok_set.contains(id) {
-                    results.insert(id.clone(), Ok(()));
+            for entry in entries {
+                let spec = format!("{}:{}", entry.0, entry.1);
+                if ok_set.contains(&spec) {
+                    results.insert(entry.clone(), Ok(()));
                 } else {
                     let snippet = errs
-                        .get(id)
+                        .get(&spec)
                         .map(|lines| lines.join(" | "))
                         .unwrap_or_else(|| "javac failed".to_string());
-                    results.insert(id.clone(), Err(snippet));
+                    results.insert(entry.clone(), Err(snippet));
                 }
             }
         }
         Err(e) => {
-            for id in case_ids {
-                results.insert(id.clone(), Err(format!("docker javac failed: {e}")));
+            for entry in entries {
+                results.insert(entry.clone(), Err(format!("docker javac failed: {e}")));
             }
         }
     }
@@ -1654,7 +1726,7 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Python => {
+        Target::Python | Target::PythonHttpx => {
             if let Ok(rd) = fs::read_dir(out_dir.join("openapi_client/models")) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -1810,8 +1882,13 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Java => {
-            let model_dir = out_dir.join("src/main/java/org/openapitools/client/model");
+        Target::Java | Target::JavaServer => {
+            let sub_pkg = if target == Target::JavaServer {
+                "server"
+            } else {
+                "client"
+            };
+            let model_dir = out_dir.join(format!("src/main/java/org/openapitools/{sub_pkg}/model"));
             if let Ok(rd) = fs::read_dir(model_dir) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -1826,7 +1903,7 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                     }
                 }
             }
-            let api_dir = out_dir.join("src/main/java/org/openapitools/client/api");
+            let api_dir = out_dir.join(format!("src/main/java/org/openapitools/{sub_pkg}/api"));
             if let Ok(rd) = fs::read_dir(api_dir) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -2087,7 +2164,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `python`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-server`, `php`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
@@ -2105,14 +2182,17 @@ fn render_parity_md(report: &ParityReport) -> String {
         report.node_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Python (`python` + `python-fastapi`, `py_compile` + AST/import + `library=pydantic-v2` + live runtime):** {}\n",
+        "- **Python (`python` + `python-httpx` + `python-fastapi`, `py_compile` + AST/import + `library=pydantic-v2` + live sync & async runtime):** {}\n",
         report.python_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
         "- **Go (`go` + `go-server`, Go 1.22+ `net/http`):** {}\n",
         report.go_check_mode
     ));
-    md.push_str(&format!("- **Java 21:** {}\n", report.java_check_mode));
+    md.push_str(&format!(
+        "- **Java 21 (`java` + `java-server`, JDK 21 `HttpClient` + `HttpServer`):** {}\n",
+        report.java_check_mode
+    ));
     md.push_str(&format!("- **PHP 8.2+:** {}\n", report.php_check_mode));
     md.push_str(&format!(
         "- **Rust (`rust` + `rust-axum`, `cargo check --workspace --offline`, `RUSTFLAGS=\"-D warnings\"`, `#![forbid(unsafe_code)]`):** {}\n\n",
@@ -2120,9 +2200,11 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `python` | `go` | `go-server` | `rust` | `rust-axum` | `python-fastapi` | `java` | `php` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `python` | `python-httpx` | `go` | `go-server` | `rust` | `rust-axum` | `python-fastapi` | `java` | `java-server` | `php` |\n",
     );
-    md.push_str("|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|\n");
+    md.push_str(
+        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+    );
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
             match c.targets.iter().find(|t| t.target == name) {
@@ -2138,7 +2220,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
@@ -2149,12 +2231,14 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("typescript-tanstack-query"),
             cell("typescript-zod"),
             cell("python"),
+            cell("python-httpx"),
             cell("go"),
             cell("go-server"),
             cell("rust"),
             cell("rust-axum"),
             cell("python-fastapi"),
             cell("java"),
+            cell("java-server"),
             cell("php"),
         ));
     }
@@ -2165,7 +2249,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             report.runtime_tests.iter().filter(|r| r.passed).count(),
             report.runtime_tests.len(),
         ));
-        md.push_str("All 5 primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, live generated `rust-axum` AND `go-server` (Go 1.22+ `net/http`) server binaries are driven end-to-end by generated `typescript-fetch` and `python` clients, **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
+        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `python-httpx` async, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), AND `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`) server binaries are driven end-to-end by generated cross-language clients, **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -2346,7 +2430,7 @@ fn run_verify(
 
     let mut cases = Vec::new();
     let mut go_entries: Vec<(String, String)> = Vec::new();
-    let mut java_case_ids = Vec::new();
+    let mut java_entries: Vec<(String, String)> = Vec::new();
     let mut php_case_ids = Vec::new();
     let mut rust_crate_entries: Vec<(String, String, String)> = Vec::new();
 
@@ -2437,6 +2521,14 @@ fn run_verify(
                     ),
                     Err(e) => (false, "py_compile ✗".to_string(), e),
                 },
+                Target::PythonHttpx => match check_python_httpx(&out_dir, &ir) {
+                    Ok(()) => (
+                        true,
+                        "py_compile + import + pydantic ✓".to_string(),
+                        "ok".to_string(),
+                    ),
+                    Err(e) => (false, "python-httpx ✗".to_string(), e),
+                },
                 Target::PythonFastapi => match check_python_fastapi(&out_dir) {
                     Ok(()) => (
                         true,
@@ -2461,7 +2553,7 @@ fn run_verify(
                         }
                     }
                 }
-                Target::Java => {
+                Target::Java | Target::JavaServer => {
                     if local_javac {
                         match check_java_local(&out_dir) {
                             Ok(()) => (true, "javac ✓".to_string(), "ok".to_string()),
@@ -2470,7 +2562,7 @@ fn run_verify(
                     } else {
                         match check_java_structural(&out_dir) {
                             Ok(()) => {
-                                java_case_ids.push(c.id.clone());
+                                java_entries.push((c.id.clone(), target.name().to_string()));
                                 (true, "java structural ✓".to_string(), "ok".to_string())
                             }
                             Err(e) => (false, "java ✗".to_string(), e),
@@ -2587,27 +2679,31 @@ fn run_verify(
         }
     }
 
-    // Batch Docker Java 21 `javac` check across all fixtures when local `javac` is absent.
+    // Batch Docker Java 21 `javac` check across all fixtures (both `java` + `java-server`) when local `javac` is absent.
     if !local_javac {
         if let Some(ref img) = docker_java_img {
-            if !java_case_ids.is_empty() {
+            if !java_entries.is_empty() {
                 println!(
-                    "Running batch `javac` across {} Java 21 SDKs via Docker ({img})...",
-                    java_case_ids.len()
+                    "Running batch `javac` across {} Java 21 packages (java + java-server) via Docker ({img})...",
+                    java_entries.len()
                 );
-                let docker_java = check_java_batch_docker(&tmp_root, &java_case_ids, img);
+                let docker_java = check_java_batch_docker(&tmp_root, &java_entries, img);
                 for case in &mut cases {
-                    if let Some(j_res) = case.targets.iter_mut().find(|t| t.target == "java") {
-                        if let Some(verdict) = docker_java.get(&case.id) {
-                            match verdict {
-                                Ok(()) => {
-                                    j_res.compiler_check = "javac ✓".to_string();
-                                    j_res.detail = "ok".to_string();
-                                }
-                                Err(e) => {
-                                    j_res.passed = false;
-                                    j_res.compiler_check = "javac ✗".to_string();
-                                    j_res.detail = e.clone();
+                    for tgt in ["java", "java-server"] {
+                        if let Some(j_res) = case.targets.iter_mut().find(|t| t.target == tgt) {
+                            if let Some(verdict) =
+                                docker_java.get(&(case.id.clone(), tgt.to_string()))
+                            {
+                                match verdict {
+                                    Ok(()) => {
+                                        j_res.compiler_check = "javac ✓".to_string();
+                                        j_res.detail = "ok".to_string();
+                                    }
+                                    Err(e) => {
+                                        j_res.passed = false;
+                                        j_res.compiler_check = "javac ✗".to_string();
+                                        j_res.detail = e.clone();
+                                    }
                                 }
                             }
                         }
@@ -2687,9 +2783,14 @@ fn run_verify(
     let runtime_tests = if skip_runtime {
         Vec::new()
     } else {
-        println!("Running live runtime contract & client<->server interop tests (TS-fetch, TS-axios, Python, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python)...");
-        let res =
-            run_runtime_contract_suite(tsc_bin.as_deref(), local_go, docker_go_img.as_deref());
+        println!("Running live runtime contract & client<->server interop tests (TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go)...");
+        let res = run_runtime_contract_suite(
+            tsc_bin.as_deref(),
+            local_go,
+            docker_go_img.as_deref(),
+            local_javac,
+            docker_java_img.as_deref(),
+        );
         for rt in &res {
             println!(
                 "  -> [{}] {} ({}): {}",
@@ -2722,10 +2823,14 @@ fn run_verify(
         for (fid, rel) in live_targets {
             for target in Target::ALL {
                 // Native openapi-generator-rs targets (`typescript-tanstack-query`, `typescript-zod`,
-                // `go-server` Go 1.22 net/http) have no 1:1 upstream JVM generator surface match.
+                // `python-httpx`, `go-server`, `java-server`) have no 1:1 upstream JVM generator surface match.
                 if matches!(
                     target,
-                    Target::TypescriptTanstackQuery | Target::TypescriptZod | Target::GoServer
+                    Target::TypescriptTanstackQuery
+                        | Target::TypescriptZod
+                        | Target::PythonHttpx
+                        | Target::GoServer
+                        | Target::JavaServer
                 ) {
                     continue;
                 }
@@ -2879,7 +2984,11 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
             for target in Target::ALL {
                 if matches!(
                     target,
-                    Target::TypescriptTanstackQuery | Target::TypescriptZod | Target::GoServer
+                    Target::TypescriptTanstackQuery
+                        | Target::TypescriptZod
+                        | Target::PythonHttpx
+                        | Target::GoServer
+                        | Target::JavaServer
                 ) {
                     continue;
                 }

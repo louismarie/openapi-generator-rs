@@ -1,0 +1,376 @@
+openapi: 3.1.0
+info:
+  title: OAuth2 PKCE & API Key Auth Matrix
+  description: Multi-flow OAuth2 (authorizationCode + PKCE, clientCredentials, refresh) combined with header/query/cookie API keys, HTTP Basic, Bearer JWT, and public security opt-out endpoints.
+  version: 2.1.0
+servers:
+  - url: https://auth.cloud.example.com
+security:
+  - oauth2Pkce: [read:profile]
+tags:
+  - name: oauth2
+  - name: tokens
+  - name: matrix
+  - name: public
+paths:
+  /.well-known/openid-configuration:
+    get:
+      tags: [public]
+      operationId: getOpenIdConfiguration
+      summary: Public OIDC discovery document (explicit security opt-out)
+      security: []
+      responses:
+        '200':
+          description: Discovery metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OidcDiscoveryDocument'
+  /.well-known/jwks.json:
+    get:
+      tags: [public]
+      operationId: getJwks
+      summary: Public JSON Web Key Set
+      security: []
+      responses:
+        '200':
+          description: Active public signing keys
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JwksDocument'
+  /oauth/authorize:
+    get:
+      tags: [oauth2]
+      operationId: startPkceAuthorization
+      summary: Initiate OAuth2 authorizationCode + PKCE flow
+      security: []
+      parameters:
+        - name: response_type
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [code]
+        - name: client_id
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: redirect_uri
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+        - name: scope
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code_challenge
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code_challenge_method
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [S256]
+      responses:
+        '200':
+          description: Authorization challenge details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthorizationChallenge'
+  /oauth/token:
+    post:
+      tags: [oauth2]
+      operationId: exchangeOAuthToken
+      summary: Exchange authorization code + PKCE verifier or client credentials for tokens
+      security:
+        - basicClientAuth: []
+        - apiKeyHeader: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [grant_type]
+              properties:
+                grant_type:
+                  type: string
+                  enum: [authorization_code, client_credentials, refresh_token]
+                code:
+                  type: string
+                code_verifier:
+                  type: string
+                redirect_uri:
+                  type: string
+                refresh_token:
+                  type: string
+                scope:
+                  type: string
+      responses:
+        '200':
+          description: Issued token set
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OAuthTokenResponse'
+  /oauth/introspect:
+    post:
+      tags: [tokens]
+      operationId: introspectToken
+      summary: RFC 7662 token introspection authenticated with HTTP Basic
+      security:
+        - basicClientAuth: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token:
+                  type: string
+                token_type_hint:
+                  type: string
+                  enum: [access_token, refresh_token]
+      responses:
+        '200':
+          description: Token introspection result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenIntrospection'
+  /matrix/header-key:
+    get:
+      tags: [matrix]
+      operationId: verifyHeaderApiKey
+      summary: Endpoint secured by header API key
+      security:
+        - apiKeyHeader: []
+      responses:
+        '200':
+          description: Verified principal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthPrincipal'
+  /matrix/query-key:
+    get:
+      tags: [matrix]
+      operationId: verifyQueryApiKey
+      summary: Endpoint secured by query API key
+      security:
+        - apiKeyQuery: []
+      responses:
+        '200':
+          description: Verified principal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthPrincipal'
+  /matrix/cookie-session:
+    get:
+      tags: [matrix]
+      operationId: verifyCookieApiKey
+      summary: Endpoint secured by session cookie API key
+      security:
+        - apiKeyCookie: []
+      responses:
+        '200':
+          description: Verified principal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthPrincipal'
+  /matrix/service-to-service:
+    post:
+      tags: [matrix]
+      operationId: invokeMachineEndpoint
+      summary: Machine-to-machine call using OAuth2 clientCredentials or Bearer JWT
+      security:
+        - oauth2Machine: [write:events]
+        - bearerJwt: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AuditPing'
+      responses:
+        '200':
+          description: Echoed principal and correlation ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthPrincipal'
+components:
+  securitySchemes:
+    oauth2Pkce:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.cloud.example.com/oauth/authorize
+          tokenUrl: https://auth.cloud.example.com/oauth/token
+          refreshUrl: https://auth.cloud.example.com/oauth/token
+          scopes:
+            read:profile: Read user profile
+            write:profile: Update user profile
+    oauth2Machine:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.cloud.example.com/oauth/token
+          scopes:
+            read:events: Read audit events
+            write:events: Publish audit events
+    bearerJwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    basicClientAuth:
+      type: http
+      scheme: basic
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Service-Api-Key
+    apiKeyQuery:
+      type: apiKey
+      in: query
+      name: api_key
+    apiKeyCookie:
+      type: apiKey
+      in: cookie
+      name: __Host_session_token
+  schemas:
+    OidcDiscoveryDocument:
+      type: object
+      required: [issuer, authorization_endpoint, token_endpoint, jwks_uri, code_challenge_methods_supported]
+      properties:
+        issuer:
+          type: string
+          format: uri
+        authorization_endpoint:
+          type: string
+          format: uri
+        token_endpoint:
+          type: string
+          format: uri
+        jwks_uri:
+          type: string
+          format: uri
+        code_challenge_methods_supported:
+          type: array
+          items:
+            type: string
+        grant_types_supported:
+          type: array
+          items:
+            type: string
+    JwkKey:
+      type: object
+      required: [kty, kid, alg, use]
+      properties:
+        kty:
+          type: string
+        kid:
+          type: string
+        alg:
+          type: string
+        use:
+          type: string
+        n:
+          type: string
+        e:
+          type: string
+    JwksDocument:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/JwkKey'
+    AuthorizationChallenge:
+      type: object
+      required: [challengeId, state, expiresAt]
+      properties:
+        challengeId:
+          type: string
+          format: uuid
+        state:
+          type: string
+        expiresAt:
+          type: string
+          format: date-time
+    OAuthTokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in:
+          type: integer
+          format: int32
+        refresh_token:
+          type: [string, 'null']
+        scope:
+          type: [string, 'null']
+        id_token:
+          type: [string, 'null']
+    TokenIntrospection:
+      type: object
+      required: [active]
+      properties:
+        active:
+          type: boolean
+        sub:
+          type: [string, 'null']
+        client_id:
+          type: [string, 'null']
+        scope:
+          type: [string, 'null']
+        exp:
+          type: [integer, 'null']
+          format: int64
+    AuditPing:
+      type: object
+      required: [correlationId]
+      properties:
+        correlationId:
+          type: string
+          format: uuid
+        sourceService:
+          type: string
+    AuthPrincipal:
+      type: object
+      required: [subject, schemeUsed, scopes, authenticatedAt]
+      properties:
+        subject:
+          type: string
+        schemeUsed:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        authenticatedAt:
+          type: string
+          format: date-time

@@ -1082,7 +1082,7 @@ fn pass5_openapi31_typescript_zod_and_go_server_targets() {
     );
     assert_eq!(Target::from_name("zod").unwrap(), Target::TypescriptZod);
     assert_eq!(Target::from_name("go-server").unwrap(), Target::GoServer);
-    assert_eq!(Target::ALL.len(), 12);
+    assert_eq!(Target::ALL.len(), 14);
 
     // Fixture 36: OpenAPI 3.1.0 JSON Schema 2020-12 full feature coverage
     let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
@@ -1164,4 +1164,129 @@ fn pass5_openapi31_typescript_zod_and_go_server_targets() {
     let go_srv36 = generate(&f36, Target::GoServer, &opts).unwrap();
     let metric_go = go_srv36.files.get("model_local_metric.go").unwrap();
     assert!(metric_go.contains("func (o *LocalMetric) Validate() error"));
+}
+
+#[test]
+fn pass6_python_httpx_java_server_and_fixtures_41_to_45() {
+    let opts = GeneratorOptions::default();
+
+    // Target parsing + aliases
+    assert_eq!(
+        Target::from_name("python-httpx").unwrap(),
+        Target::PythonHttpx
+    );
+    assert_eq!(Target::from_name("httpx").unwrap(), Target::PythonHttpx);
+    assert_eq!(
+        Target::from_name("python-async").unwrap(),
+        Target::PythonHttpx
+    );
+    assert_eq!(
+        Target::from_name("java-server").unwrap(),
+        Target::JavaServer
+    );
+    assert_eq!(
+        Target::from_name("java21-server").unwrap(),
+        Target::JavaServer
+    );
+    assert_eq!(Target::ALL.len(), 14);
+
+    // Verify all 14 targets generate deterministically for fixtures 41..=45
+    for rel in [
+        "41_pagination_rfc7807_problems.yaml",
+        "42_polymorphic_webhooks_catalog.yaml",
+        "43_graphql_jsonrpc_ndjson_batch.yaml",
+        "44_oauth2_pkce_apikey_matrix.yaml",
+        "45_massive_microservices_31.yaml",
+    ] {
+        let doc = load_fixture(rel);
+        assert!(
+            validate(&doc).is_valid(),
+            "{rel}: {:?}",
+            validate(&doc).errors
+        );
+        for target in Target::ALL {
+            let a = generate(&doc, target, &opts).unwrap();
+            let b = generate(&doc, target, &opts).unwrap();
+            assert_eq!(a, b, "non-deterministic output for {rel} / {target}");
+            assert!(!a.files.is_empty());
+        }
+    }
+
+    // Verify fixture 45 scale (50+ schemas, 40+ operations, webhooks, recursive trees)
+    let f45 = load_fixture("45_massive_microservices_31.yaml");
+    let ir45 = build_ir(&f45).unwrap();
+    assert!(
+        ir45.models.len() >= 50,
+        "expected >=50 models in fixture 45, got {}",
+        ir45.models.len()
+    );
+    assert!(
+        ir45.operations.len() >= 40,
+        "expected >=40 operations in fixture 45, got {}",
+        ir45.operations.len()
+    );
+    assert!(ir45.operations.iter().any(|op| op.is_webhook));
+
+    // Verify python-httpx emits async def, AsyncApiClient, HttpxTransport, StdlibAsyncTransport,
+    // auth helpers, TypedDict + Pydantic-v2-compatible dataclass models, and OpenAPI 3.1 Literal/tuple
+    let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
+    let pyh36 = generate(&f36, Target::PythonHttpx, &opts).unwrap();
+    let api_client_py = pyh36.files.get("openapi_client/api_client.py").unwrap();
+    assert!(api_client_py.contains("class AsyncApiClient:"));
+    assert!(api_client_py.contains("class HttpxTransport:"));
+    assert!(api_client_py.contains("class StdlibAsyncTransport:"));
+    assert!(api_client_py.contains("async def call_api("));
+    let cfg_py = pyh36.files.get("openapi_client/configuration.py").unwrap();
+    assert!(cfg_py.contains("class BearerAuth:"));
+    assert!(cfg_py.contains("class ApiKeyAuth:"));
+    assert!(cfg_py.contains("class BasicAuth:"));
+    let telemetry_py = pyh36
+        .files
+        .get("openapi_client/models/telemetry_record.py")
+        .unwrap();
+    assert!(telemetry_py.contains("_t.Literal[\"2026-01\"]"));
+    assert!(telemetry_py.contains("tuple["));
+    assert!(telemetry_py.contains("class TelemetryRecordDict(_t.TypedDict, total=False):"));
+    assert!(telemetry_py.contains("def model_validate("));
+    assert!(telemetry_py.contains("def model_dump("));
+
+    // Verify python-httpx also supports library=pydantic-v2
+    let mut pyd_props = std::collections::BTreeMap::new();
+    pyd_props.insert("library".to_string(), "pydantic-v2".to_string());
+    let pyd_opts = GeneratorOptions {
+        additional_properties: pyd_props,
+        ..GeneratorOptions::default()
+    };
+    let pyh_pyd = generate(&f36, Target::PythonHttpx, &pyd_opts).unwrap();
+    let telemetry_pyd = pyh_pyd
+        .files
+        .get("openapi_client/models/telemetry_record.py")
+        .unwrap();
+    assert!(telemetry_pyd.contains("from pydantic import BaseModel, ConfigDict, Field"));
+
+    // Verify java-server emits JDK 21 HttpServer, virtual threads, ApiRouter, *ApiService, *ApiController
+    let f01 = load_fixture("01_petstore_crud.yaml");
+    let jsrv01 = generate(&f01, Target::JavaServer, &opts).unwrap();
+    let server_java = jsrv01
+        .files
+        .get("src/main/java/org/openapitools/server/ApiServer.java")
+        .unwrap();
+    assert!(server_java.contains("com.sun.net.httpserver.HttpServer"));
+    assert!(server_java.contains("newVirtualThreadPerTaskExecutor"));
+    let router_java = jsrv01
+        .files
+        .get("src/main/java/org/openapitools/server/ApiRouter.java")
+        .unwrap();
+    assert!(router_java.contains("implements HttpHandler"));
+    let pet_svc = jsrv01
+        .files
+        .get("src/main/java/org/openapitools/server/api/PetApiService.java")
+        .unwrap();
+    assert!(pet_svc.contains("public interface PetApiService"));
+    assert!(pet_svc.contains("ServerResponse<"));
+    let pet_ctrl = jsrv01
+        .files
+        .get("src/main/java/org/openapitools/server/api/PetApiController.java")
+        .unwrap();
+    assert!(pet_ctrl.contains("router.register(\"GET\", \"/pets/{petId}\""));
 }

@@ -1,0 +1,490 @@
+openapi: 3.1.0
+info:
+  title: Pagination & RFC 7807 Problem Details API
+  description: Real-world cursor pagination, offset/limit pagination, RFC 8288 Link headers, and RFC 7807 application/problem+json error hierarchy.
+  version: 2.3.0
+servers:
+  - url: https://api.ledger.example.com/v2
+tags:
+  - name: ledger
+  - name: exports
+paths:
+  /entries:
+    get:
+      tags: [ledger]
+      operationId: listLedgerEntriesCursor
+      summary: Cursor-paginated ledger entries with RFC 8288 Link header
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [created_at_asc, created_at_desc, amount_desc]
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Cursor page of ledger entries
+          headers:
+            Link:
+              description: RFC 8288 pagination links (rel="next", rel="prev")
+              schema:
+                type: string
+            X-Total-Count:
+              schema:
+                type: integer
+                format: int64
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntryCursorPage'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/RateLimitProblem'
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    post:
+      tags: [ledger]
+      operationId: createLedgerEntry
+      summary: Create a double-entry ledger transaction
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateLedgerEntryRequest'
+      responses:
+        '201':
+          description: Created ledger entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntry'
+        '409':
+          description: Idempotency conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ConflictProblem'
+        '422':
+          description: Unprocessable entry
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+        default:
+          description: Generic RFC 7807 problem
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /entries/offset:
+    get:
+      tags: [ledger]
+      operationId: listLedgerEntriesOffset
+      summary: Offset/limit paginated ledger entries
+      parameters:
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 0
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+        - name: accountId
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: tags
+          in: query
+          required: false
+          explode: false
+          style: form
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Offset page of ledger entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntryOffsetPage'
+        '400':
+          description: Invalid offset parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+  /entries/{entryId}:
+    parameters:
+      - name: entryId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [ledger]
+      operationId: getLedgerEntry
+      summary: Retrieve a single ledger entry
+      responses:
+        '200':
+          description: Entry found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerEntry'
+        '404':
+          description: Entry not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/NotFoundProblem'
+    delete:
+      tags: [ledger]
+      operationId: voidLedgerEntry
+      summary: Void a ledger entry
+      responses:
+        '204':
+          description: Voided
+        '404':
+          description: Entry not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/NotFoundProblem'
+        '409':
+          description: Already posted/locked
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ConflictProblem'
+  /exports:
+    get:
+      tags: [exports]
+      operationId: listExportJobs
+      summary: List paginated statement export jobs
+      parameters:
+        - name: pageToken
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: pageSize
+          in: query
+          required: false
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 50
+      responses:
+        '200':
+          description: Export job page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportJobPage'
+        '429':
+          description: Rate limited
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/RateLimitProblem'
+components:
+  schemas:
+    CurrencyCode:
+      type: string
+      enum: [USD, EUR, GBP, JPY, CHF]
+    EntryDirection:
+      type: string
+      enum: [debit, credit]
+    EntryStatus:
+      type: string
+      enum: [pending, posted, voided]
+    MoneyAmount:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          format: decimal
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+    LedgerEntry:
+      type: object
+      required: [id, accountId, direction, money, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        accountId:
+          type: string
+          format: uuid
+        direction:
+          $ref: '#/components/schemas/EntryDirection'
+        money:
+          $ref: '#/components/schemas/MoneyAmount'
+        status:
+          $ref: '#/components/schemas/EntryStatus'
+        memo:
+          type: [string, 'null']
+        tags:
+          type: array
+          items:
+            type: string
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+        postedAt:
+          type: [string, 'null']
+          format: date-time
+    CreateLedgerEntryRequest:
+      type: object
+      required: [accountId, direction, money]
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        direction:
+          $ref: '#/components/schemas/EntryDirection'
+        money:
+          $ref: '#/components/schemas/MoneyAmount'
+        memo:
+          type: string
+          maxLength: 512
+        tags:
+          type: array
+          items:
+            type: string
+    PaginationLinks:
+      type: object
+      required: [self]
+      properties:
+        self:
+          type: string
+          format: uri
+        next:
+          type: [string, 'null']
+          format: uri
+        prev:
+          type: [string, 'null']
+          format: uri
+        first:
+          type: [string, 'null']
+          format: uri
+        last:
+          type: [string, 'null']
+          format: uri
+    CursorPageMeta:
+      type: object
+      required: [hasMore, limit]
+      properties:
+        nextCursor:
+          type: [string, 'null']
+        prevCursor:
+          type: [string, 'null']
+        hasMore:
+          type: boolean
+        limit:
+          type: integer
+          format: int32
+    OffsetPageMeta:
+      type: object
+      required: [offset, limit, totalItems, totalPages]
+      properties:
+        offset:
+          type: integer
+          format: int32
+        limit:
+          type: integer
+          format: int32
+        totalItems:
+          type: integer
+          format: int64
+        totalPages:
+          type: integer
+          format: int32
+    LedgerEntryCursorPage:
+      type: object
+      required: [items, page, links]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
+        page:
+          $ref: '#/components/schemas/CursorPageMeta'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+    LedgerEntryOffsetPage:
+      type: object
+      required: [items, page, links]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntry'
+        page:
+          $ref: '#/components/schemas/OffsetPageMeta'
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+    ExportJob:
+      type: object
+      required: [id, format, status, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        format:
+          type: string
+          enum: [csv, parquet, ndjson]
+        status:
+          type: string
+          enum: [queued, running, completed, failed]
+        downloadUrl:
+          type: [string, 'null']
+          format: uri
+        createdAt:
+          type: string
+          format: date-time
+    ExportJobPage:
+      type: object
+      required: [items, links]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExportJob'
+        nextPageToken:
+          type: [string, 'null']
+        links:
+          $ref: '#/components/schemas/PaginationLinks'
+    ProblemDetails:
+      description: RFC 7807 / RFC 9457 Problem Details for HTTP APIs
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: [string, 'null']
+        instance:
+          type: [string, 'null']
+          format: uri
+        traceId:
+          type: [string, 'null']
+    FieldViolation:
+      type: object
+      required: [field, code, message]
+      properties:
+        field:
+          type: string
+        code:
+          type: string
+        message:
+          type: string
+    ValidationProblem:
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetails'
+        - type: object
+          required: [violations]
+          properties:
+            violations:
+              type: array
+              items:
+                $ref: '#/components/schemas/FieldViolation'
+    RateLimitProblem:
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetails'
+        - type: object
+          required: [retryAfterSeconds, limitPerMinute]
+          properties:
+            retryAfterSeconds:
+              type: integer
+              format: int32
+            limitPerMinute:
+              type: integer
+              format: int32
+            resetAt:
+              type: string
+              format: date-time
+    NotFoundProblem:
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetails'
+        - type: object
+          required: [resourceType, resourceId]
+          properties:
+            resourceType:
+              type: string
+            resourceId:
+              type: string
+    ConflictProblem:
+      allOf:
+        - $ref: '#/components/schemas/ProblemDetails'
+        - type: object
+          required: [conflictReason]
+          properties:
+            conflictReason:
+              type: string
+            existingResourceId:
+              type: [string, 'null']

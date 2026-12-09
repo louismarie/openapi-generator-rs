@@ -192,13 +192,13 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     })
 }
 
-fn resolve_package(opts: &GeneratorOptions) -> String {
+pub(crate) fn resolve_package_with_default(opts: &GeneratorOptions, default_pkg: &str) -> String {
     let raw = opts
         .package_name
         .as_deref()
         .or_else(|| opts.get("invokerPackage"))
         .or_else(|| opts.get("packageName"))
-        .unwrap_or("org.openapitools.client");
+        .unwrap_or(default_pkg);
     let parts: Vec<String> = raw
         .split('.')
         .filter(|s| !s.is_empty())
@@ -223,10 +223,14 @@ fn resolve_package(opts: &GeneratorOptions) -> String {
         })
         .collect();
     if parts.is_empty() {
-        "org.openapitools.client".to_string()
+        default_pkg.to_string()
     } else {
         parts.join(".")
     }
+}
+
+fn resolve_package(opts: &GeneratorOptions) -> String {
+    resolve_package_with_default(opts, "org.openapitools.client")
 }
 
 pub fn api_class_name(tag: &str) -> String {
@@ -254,7 +258,7 @@ fn java_model_symbol(ir_name: &str) -> String {
     name
 }
 
-fn java_ident(raw: &str) -> String {
+pub(crate) fn java_ident(raw: &str) -> String {
     let mut name = camel_case(raw);
     if name.is_empty() {
         name = "value".to_string();
@@ -269,7 +273,7 @@ fn java_ident(raw: &str) -> String {
     name
 }
 
-fn java_method_name(operation_id: &str) -> String {
+pub(crate) fn java_method_name(operation_id: &str) -> String {
     let mut name = camel_case(operation_id);
     if name.is_empty() {
         name = "callOperation".to_string();
@@ -323,18 +327,18 @@ fn java_inline_enum_type(name: &str) -> String {
     p
 }
 
-struct JavaCtx<'a> {
-    ir: &'a Ir,
-    base_pkg: String,
-    model_pkg: String,
-    api_pkg: String,
-    names: BTreeMap<String, String>,
+pub(crate) struct JavaCtx<'a> {
+    pub(crate) ir: &'a Ir,
+    pub(crate) base_pkg: String,
+    pub(crate) model_pkg: String,
+    pub(crate) api_pkg: String,
+    pub(crate) names: BTreeMap<String, String>,
     /// inline enum ir name -> (owner java model class name, sanitized nested enum name, InlineEnum)
-    enum_owner: BTreeMap<String, (String, String, InlineEnum)>,
+    pub(crate) enum_owner: BTreeMap<String, (String, String, InlineEnum)>,
 }
 
 impl<'a> JavaCtx<'a> {
-    fn new(ir: &'a Ir, base_pkg: &str, model_pkg: &str, api_pkg: &str) -> Self {
+    pub(crate) fn new(ir: &'a Ir, base_pkg: &str, model_pkg: &str, api_pkg: &str) -> Self {
         let mut used = BTreeSet::new();
         let mut names = BTreeMap::new();
         for k in ir.models.keys() {
@@ -364,14 +368,14 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
-    fn model_name(&self, ir_name: &str) -> String {
+    pub(crate) fn model_name(&self, ir_name: &str) -> String {
         self.names
             .get(ir_name)
             .cloned()
             .unwrap_or_else(|| java_model_symbol(ir_name))
     }
 
-    fn header(&self, c: &mut Code) {
+    pub(crate) fn header(&self, c: &mut Code) {
         c.line("/*");
         for l in banner_lines(self.ir) {
             if l.is_empty() {
@@ -384,7 +388,7 @@ impl<'a> JavaCtx<'a> {
         c.blank();
     }
 
-    fn api_enum_owners(
+    pub(crate) fn api_enum_owners(
         &self,
         groups: &BTreeMap<String, Vec<&Operation>>,
         api_names: &BTreeMap<String, String>,
@@ -428,7 +432,7 @@ impl<'a> JavaCtx<'a> {
     }
 
     /// Java type string in `model` or `api` context.
-    fn java_type(
+    pub(crate) fn java_type(
         &self,
         t: &TypeRef,
         in_api: bool,
@@ -491,7 +495,7 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
-    fn decode_json_expr(
+    pub(crate) fn decode_json_expr(
         &self,
         t: &TypeRef,
         expr: &str,
@@ -561,7 +565,7 @@ impl<'a> JavaCtx<'a> {
         }
     }
 
-    fn model_file(&self, jname: &str, model: &Model) -> String {
+    pub(crate) fn model_file(&self, jname: &str, model: &Model) -> String {
         let mut c = Code::new("    ");
         self.header(&mut c);
         c.line(format!("package {};", self.model_pkg));
@@ -600,7 +604,7 @@ impl<'a> JavaCtx<'a> {
         c.finish()
     }
 
-    fn emit_enum(&self, c: &mut Code, name: &str, e: &EnumModel) {
+    pub(crate) fn emit_enum(&self, c: &mut Code, name: &str, e: &EnumModel) {
         let (val_type, cast_expr) = match e.base {
             EnumBase::String => ("String", "JsonSupport.asString(raw)"),
             EnumBase::Integer => ("Integer", "JsonSupport.asInteger(raw)"),
@@ -1494,7 +1498,7 @@ public record ApiResponse<T>(
     c.finish()
 }
 
-fn json_support_java(ctx: &JavaCtx) -> String {
+pub(crate) fn json_support_java(ctx: &JavaCtx) -> String {
     let mut c = Code::new("    ");
     ctx.header(&mut c);
     c.line(format!("package {};", ctx.base_pkg));

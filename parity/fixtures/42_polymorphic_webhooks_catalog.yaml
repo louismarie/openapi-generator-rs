@@ -1,0 +1,353 @@
+openapi: 3.1.0
+info:
+  title: Polymorphic Webhook Event Catalog
+  description: Stripe & GitHub style discriminated oneOf + anyOf + allOf webhook event catalog with nested polymorphic payloads and OpenAPI 3.1 webhooks.
+  version: 3.0.0
+servers:
+  - url: https://events.platform.example.com/v3
+tags:
+  - name: events
+  - name: deliveries
+paths:
+  /events:
+    get:
+      tags: [events]
+      operationId: listWebhookEvents
+      summary: Query recent polymorphic webhook events
+      parameters:
+        - name: type
+          in: query
+          required: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: since
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: List of polymorphic events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WebhookEvent'
+  /events/{eventId}:
+    get:
+      tags: [events]
+      operationId: getWebhookEvent
+      summary: Fetch a single webhook event by ID
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Polymorphic webhook event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEvent'
+  /events/replay:
+    post:
+      tags: [deliveries]
+      operationId: replayWebhookEvent
+      summary: Replay a polymorphic event or batch target to an endpoint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplayRequest'
+      responses:
+        '202':
+          description: Replay accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryAttempt'
+webhooks:
+  platformEvent:
+    post:
+      tags: [events]
+      operationId: onPlatformWebhookEvent
+      summary: Outbound discriminated webhook delivery
+      parameters:
+        - name: X-Webhook-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEvent'
+      responses:
+        '200':
+          description: Delivery acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookAck'
+components:
+  schemas:
+    EventBase:
+      type: object
+      required: [id, apiVersion, createdAt, livemode]
+      properties:
+        id:
+          type: string
+        apiVersion:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        livemode:
+          type: boolean
+        requestId:
+          type: [string, 'null']
+    ActorUser:
+      type: object
+      required: [actorKind, userId, email]
+      properties:
+        actorKind:
+          const: user
+        userId:
+          type: string
+        email:
+          type: string
+          format: email
+    ActorApp:
+      type: object
+      required: [actorKind, appId, installationId]
+      properties:
+        actorKind:
+          const: app
+        appId:
+          type: string
+        installationId:
+          type: integer
+          format: int64
+    ActorSystem:
+      type: object
+      required: [actorKind, component]
+      properties:
+        actorKind:
+          const: system
+        component:
+          type: string
+    EventActor:
+      anyOf:
+        - $ref: '#/components/schemas/ActorUser'
+        - $ref: '#/components/schemas/ActorApp'
+        - $ref: '#/components/schemas/ActorSystem'
+      discriminator:
+        propertyName: actorKind
+        mapping:
+          user: '#/components/schemas/ActorUser'
+          app: '#/components/schemas/ActorApp'
+          system: '#/components/schemas/ActorSystem'
+    CardMethod:
+      type: object
+      required: [methodType, brand, last4]
+      properties:
+        methodType:
+          const: card
+        brand:
+          type: string
+          enum: [visa, mastercard, amex]
+        last4:
+          type: string
+    BankTransferMethod:
+      type: object
+      required: [methodType, ibanLast4, bankCode]
+      properties:
+        methodType:
+          const: bank_transfer
+        ibanLast4:
+          type: string
+        bankCode:
+          type: string
+    PaymentInstrument:
+      oneOf:
+        - $ref: '#/components/schemas/CardMethod'
+        - $ref: '#/components/schemas/BankTransferMethod'
+      discriminator:
+        propertyName: methodType
+        mapping:
+          card: '#/components/schemas/CardMethod'
+          bank_transfer: '#/components/schemas/BankTransferMethod'
+    PaymentSucceededEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventBase'
+        - type: object
+          required: [eventType, paymentIntentId, amountCents, currency, instrument]
+          properties:
+            eventType:
+              const: payment.succeeded
+            paymentIntentId:
+              type: string
+            amountCents:
+              type: integer
+              format: int64
+            currency:
+              type: string
+            instrument:
+              $ref: '#/components/schemas/PaymentInstrument'
+            actor:
+              $ref: '#/components/schemas/EventActor'
+    PaymentFailedEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventBase'
+        - type: object
+          required: [eventType, paymentIntentId, declineCode, retryable]
+          properties:
+            eventType:
+              const: payment.failed
+            paymentIntentId:
+              type: string
+            declineCode:
+              type: string
+            retryable:
+              type: boolean
+            failureMessage:
+              type: [string, 'null']
+            instrument:
+              $ref: '#/components/schemas/PaymentInstrument'
+    SubscriptionRenewedEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventBase'
+        - type: object
+          required: [eventType, subscriptionId, customerId, periodEnd]
+          properties:
+            eventType:
+              const: subscription.renewed
+            subscriptionId:
+              type: string
+            customerId:
+              type: string
+            seatCount:
+              type: integer
+              format: int32
+            periodEnd:
+              type: string
+              format: date-time
+    PullRequestEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventBase'
+        - type: object
+          required: [eventType, action, repository, prNumber, headSha, actor]
+          properties:
+            eventType:
+              const: pull_request
+            action:
+              type: string
+              enum: [opened, synchronize, closed, merged, reopened]
+            repository:
+              type: string
+            prNumber:
+              type: integer
+              format: int32
+            headSha:
+              type: string
+            draft:
+              type: boolean
+            actor:
+              $ref: '#/components/schemas/EventActor'
+    CheckRunEvent:
+      allOf:
+        - $ref: '#/components/schemas/EventBase'
+        - type: object
+          required: [eventType, checkRunId, name, status]
+          properties:
+            eventType:
+              const: check_run
+            checkRunId:
+              type: integer
+              format: int64
+            name:
+              type: string
+            status:
+              type: string
+              enum: [queued, in_progress, completed]
+            conclusion:
+              type: [string, 'null']
+              enum: [success, failure, neutral, cancelled, timed_out]
+            actor:
+              $ref: '#/components/schemas/EventActor'
+    WebhookEvent:
+      oneOf:
+        - $ref: '#/components/schemas/PaymentSucceededEvent'
+        - $ref: '#/components/schemas/PaymentFailedEvent'
+        - $ref: '#/components/schemas/SubscriptionRenewedEvent'
+        - $ref: '#/components/schemas/PullRequestEvent'
+        - $ref: '#/components/schemas/CheckRunEvent'
+      discriminator:
+        propertyName: eventType
+        mapping:
+          payment.succeeded: '#/components/schemas/PaymentSucceededEvent'
+          payment.failed: '#/components/schemas/PaymentFailedEvent'
+          subscription.renewed: '#/components/schemas/SubscriptionRenewedEvent'
+          pull_request: '#/components/schemas/PullRequestEvent'
+          check_run: '#/components/schemas/CheckRunEvent'
+    ReplayTargetById:
+      type: object
+      required: [eventId]
+      properties:
+        eventId:
+          type: string
+    ReplayTargetInline:
+      type: object
+      required: [event]
+      properties:
+        event:
+          $ref: '#/components/schemas/WebhookEvent'
+    ReplayTarget:
+      anyOf:
+        - $ref: '#/components/schemas/ReplayTargetById'
+        - $ref: '#/components/schemas/ReplayTargetInline'
+    ReplayRequest:
+      type: object
+      required: [endpointId, target]
+      properties:
+        endpointId:
+          type: string
+        target:
+          $ref: '#/components/schemas/ReplayTarget'
+        dryRun:
+          type: boolean
+    DeliveryAttempt:
+      type: object
+      required: [attemptId, endpointId, statusCode, deliveredAt]
+      properties:
+        attemptId:
+          type: string
+          format: uuid
+        endpointId:
+          type: string
+        statusCode:
+          type: integer
+          format: int32
+        latencyMs:
+          type: integer
+          format: int32
+        deliveredAt:
+          type: string
+          format: date-time
+    WebhookAck:
+      type: object
+      required: [received]
+      properties:
+        received:
+          type: boolean
+        handledEventId:
+          type: [string, 'null']

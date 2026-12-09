@@ -518,7 +518,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Python | Target::PythonFastapi => {
+        Target::Python | Target::PythonHttpx | Target::PythonFastapi => {
             if rel.ends_with("/models/__init__.py") {
                 FileKind::ModelIndex
             } else if rel.contains("/models/") && rel.ends_with(".py") {
@@ -556,7 +556,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Java => {
+        Target::Java | Target::JavaServer => {
             if rel.contains("/model/") && rel.ends_with(".java") {
                 FileKind::Model
             } else if rel.contains("/api/") && rel.ends_with(".java") {
@@ -643,6 +643,7 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         | Target::Go
         | Target::GoServer
         | Target::Java
+        | Target::JavaServer
         | Target::Php => {
             let mut out = String::from("/*\n");
             for line in trimmed.lines() {
@@ -657,7 +658,7 @@ fn format_header_comment(raw: &str, target: Target) -> String {
             out.push_str(" */\n\n");
             out
         }
-        Target::Python | Target::PythonFastapi => {
+        Target::Python | Target::PythonHttpx | Target::PythonFastapi => {
             let mut out = String::new();
             for line in trimmed.lines() {
                 if line.is_empty() {
@@ -712,7 +713,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
             }
             format!("{block}\n{content}")
         }
-        Target::Python | Target::PythonFastapi => {
+        Target::Python | Target::PythonHttpx | Target::PythonFastapi => {
             const FUTURE: &str = "from __future__ import annotations\n";
             if let Some(pos) = content.find(FUTURE) {
                 let insert_at = pos + FUTURE.len();
@@ -730,7 +731,8 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         | Target::TypescriptZod
         | Target::Rust
         | Target::RustAxum
-        | Target::Java => {
+        | Target::Java
+        | Target::JavaServer => {
             format!("{block}\n{content}")
         }
         Target::Php => {
