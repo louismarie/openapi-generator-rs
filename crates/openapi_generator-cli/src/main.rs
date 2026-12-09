@@ -3,8 +3,8 @@
 use clap::{Parser, Subcommand};
 use openapi_generator_core::{
     diff_paths, generate, load_generator_config, load_openapitools_config, load_spec_from_path,
-    parse_key_value_list, parse_spec, validate, BatchGeneratorEntry, GeneratorOptions, LoadOptions,
-    Target, TemplateOverrides,
+    parse_key_value_list, parse_spec, serve_blocking, validate, BatchGeneratorEntry,
+    GeneratorOptions, LoadOptions, MockEngine, Target, TemplateOverrides,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,7 +30,7 @@ enum Command {
         #[arg(short = 'i', long = "input-spec")]
         input: Option<PathBuf>,
 
-        /// Generator to use (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`).
+        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`).
         #[arg(short = 'g', long = "generator-name")]
         generator: Option<String>,
 
@@ -151,6 +151,29 @@ enum Command {
         /// Allow relative `$ref` files outside each specification's directory.
         #[arg(long = "allow-outside-root")]
         allow_outside_root: bool,
+    },
+
+    /// Instant-boot OpenAPI mock HTTP server (Prism-compatible: validates auth/params, synthesizes typed responses, supports `Prefer: code=NNN`).
+    Mock {
+        /// Path to the OpenAPI specification file (YAML or JSON; supports Swagger 2.0, OpenAPI 3.0 & 3.1).
+        #[arg(short = 'i', long = "input-spec")]
+        input: PathBuf,
+
+        /// Host interface to bind (defaults to 127.0.0.1).
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        /// Port to listen on (defaults to 8080; use 0 for an ephemeral port).
+        #[arg(short = 'p', long, default_value_t = 8080)]
+        port: u16,
+
+        /// Allow relative `$ref` files outside the entry specification's directory.
+        #[arg(long = "allow-outside-root")]
+        allow_outside_root: bool,
+
+        /// Suppress per-request stderr log output.
+        #[arg(short = 'q', long)]
+        quiet: bool,
     },
 
     /// Print version and upstream compatibility information.
@@ -377,9 +400,24 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Version => {
             println!(
-                "openapi-generator-rs {} (Swagger 2.0 + OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, python, go, rust, rust-axum, python-fastapi)",
+                "openapi-generator-rs {} (Swagger 2.0 + OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, typescript-tanstack-query, python, go, rust, rust-axum, python-fastapi, java, php)",
                 env!("CARGO_PKG_VERSION")
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Mock {
+            input,
+            host,
+            port,
+            allow_outside_root,
+            quiet,
+        } => {
+            let load_opts = LoadOptions {
+                allow_outside_root,
+                ..LoadOptions::default()
+            };
+            let engine = MockEngine::from_path(&input, &load_opts).map_err(|e| e.to_string())?;
+            serve_blocking(engine, &host, port, quiet).map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Diff {

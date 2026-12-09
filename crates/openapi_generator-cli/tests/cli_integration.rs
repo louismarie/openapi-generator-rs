@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_seven_targets() {
+fn cli_list_outputs_all_ten_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -21,11 +21,14 @@ fn cli_list_outputs_all_seven_targets() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("typescript-fetch"));
     assert!(text.contains("typescript-axios"));
+    assert!(text.contains("typescript-tanstack-query"));
     assert!(text.contains("python"));
     assert!(text.contains("go"));
     assert!(text.contains("rust"));
     assert!(text.contains("rust-axum"));
     assert!(text.contains("python-fastapi"));
+    assert!(text.contains("java"));
+    assert!(text.contains("php"));
 }
 
 #[test]
@@ -62,11 +65,14 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
     for (target, expected_file) in [
         ("typescript-fetch", "runtime.ts"),
         ("typescript-axios", "common.ts"),
+        ("typescript-tanstack-query", "hooks/queryKeys.ts"),
         ("python", "openapi_client/__init__.py"),
         ("go", "go.mod"),
         ("rust", "Cargo.toml"),
         ("rust-axum", "src/router.rs"),
         ("python-fastapi", "src/openapi_server/main.py"),
+        ("java", "pom.xml"),
+        ("php", "composer.json"),
     ] {
         let out_dir = base.join(target);
         let res = Command::new(bin())

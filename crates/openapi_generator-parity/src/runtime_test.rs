@@ -4,7 +4,8 @@
 //! Uses pure Rust `std::net::TcpListener` on `127.0.0.1:0` (zero external network traffic).
 
 use openapi_generator_core::{
-    build_ir, generate_ir, load_spec_from_path, GeneratorOptions, LoadOptions, Target,
+    build_ir, generate_ir, load_spec_from_path, GeneratorOptions, LoadOptions, MockEngine,
+    MockServerHandle, Target,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -613,6 +614,21 @@ pub fn run_runtime_contract_suite(
             requests_verified: 0,
             elapsed_ms: 0.0,
             detail: "tsc not available for client<->server interop test".to_string(),
+        });
+    }
+
+    // 7. Built-in `openapi-generator-rs mock` server on Petstore + Billing <-> generated
+    //    `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs!
+    if let Some(tsc) = tsc_bin {
+        results.push(run_builtin_mock_sdk_roundtrip_live(&tmp_root, tsc));
+    } else {
+        results.push(RuntimeTestResult {
+            suite: "petstore+billing-auto-mock".to_string(),
+            target: "mock<->ts+py+rs".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "tsc not available for mock<->SDK live roundtrip test".to_string(),
         });
     }
 
@@ -2723,6 +2739,609 @@ assert got_404, "expected 404 after deleting pet #2"
             requests_verified: 6,
             elapsed_ms,
             detail: format!("failed to run python3 client: {e}"),
+        },
+    }
+}
+
+/// Boot the built-in `openapi-generator-rs mock` server on `01_petstore_crud.yaml` AND
+/// `02_billing_invoicing.json`, then drive our generated `typescript-fetch` (plus
+/// `typescript-tanstack-query` hooks), `python`, and `rust` SDKs directly against the
+/// auto-synthesized OpenAPI endpoints — proving 100% round-trip contract compatibility!
+fn run_builtin_mock_sdk_roundtrip_live(tmp_root: &Path, tsc: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore+billing-auto-mock".to_string();
+    let target_label = "mock<->ts+py+rs".to_string();
+    let base_dir = tmp_root.join("builtin-mock-e2e");
+    let _ = fs::remove_dir_all(&base_dir);
+    if let Err(e) = fs::create_dir_all(&base_dir) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("create_dir_all failed: {e}"),
+        };
+    }
+
+    let petstore_path = PathBuf::from("parity/fixtures/01_petstore_crud.yaml");
+    let billing_path = PathBuf::from("parity/fixtures/02_billing_invoicing.json");
+
+    let pet_engine = match MockEngine::from_path(&petstore_path, &LoadOptions::default()) {
+        Ok(e) => e,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("petstore MockEngine failed: {e}"),
+            };
+        }
+    };
+    let bill_engine = match MockEngine::from_path(&billing_path, &LoadOptions::default()) {
+        Ok(e) => e,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("billing MockEngine failed: {e}"),
+            };
+        }
+    };
+
+    let pet_mock = match MockServerHandle::spawn(pet_engine, "127.0.0.1", 0, true) {
+        Ok(s) => s,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("spawn petstore mock server failed: {e}"),
+            };
+        }
+    };
+    let bill_mock = match MockServerHandle::spawn(bill_engine, "127.0.0.1", 0, true) {
+        Ok(s) => s,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("spawn billing mock server failed: {e}"),
+            };
+        }
+    };
+
+    let pet_url = pet_mock.base_url();
+    let bill_url = bill_mock.base_url();
+    let opts = GeneratorOptions::default();
+
+    // 1. Generate & compile TypeScript-Fetch (Petstore + Billing) + TanStack Query (Petstore)
+    let ts_pet_src = base_dir.join("ts-pet-src");
+    let ts_pet_dist = base_dir.join("ts-pet-dist");
+    let ts_bill_src = base_dir.join("ts-bill-src");
+    let ts_bill_dist = base_dir.join("ts-bill-dist");
+    let ts_tq_src = base_dir.join("ts-tq-src");
+    let ts_tq_dist = base_dir.join("ts-tq-dist");
+    for (rel, tgt, src, dist) in [
+        (
+            "fixtures/01_petstore_crud.yaml",
+            Target::TypescriptFetch,
+            &ts_pet_src,
+            &ts_pet_dist,
+        ),
+        (
+            "fixtures/02_billing_invoicing.json",
+            Target::TypescriptFetch,
+            &ts_bill_src,
+            &ts_bill_dist,
+        ),
+        (
+            "fixtures/01_petstore_crud.yaml",
+            Target::TypescriptTanstackQuery,
+            &ts_tq_src,
+            &ts_tq_dist,
+        ),
+    ] {
+        if let Err(e) = generate_fixture_sdk(rel, tgt, &opts, src)
+            .and_then(|_| compile_ts_to_cjs(src, dist, tsc))
+        {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("prepare TS SDK ({tgt}) failed: {e}"),
+            };
+        }
+    }
+
+    let ts_driver = r#"
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const petUrl = process.argv[2];
+const billUrl = process.argv[3];
+const petDist = path.resolve(process.argv[4]);
+const billDist = path.resolve(process.argv[5]);
+const tqDist = path.resolve(process.argv[6]);
+
+async function main() {
+  const petSdk = require(petDist);
+  const billSdk = require(billDist);
+  const tqSdk = require(tqDist);
+
+  const petApi = new petSdk.PetApi(new petSdk.Configuration({ basePath: petUrl }));
+  const storeApi = new petSdk.StoreApi(new petSdk.Configuration({ basePath: petUrl }));
+  const invApi = new billSdk.InvoicesApi(new billSdk.Configuration({ basePath: billUrl }));
+
+  // 1. GET /pets (auto-synthesized array of Pets)
+  const pets = await petApi.listPets({ limit: 5 });
+  assert.ok(Array.isArray(pets) && pets.length >= 1);
+  assert.equal(typeof pets[0].id, 'number');
+  assert.equal(typeof pets[0].name, 'string');
+
+  // 2. POST /pets (echoes name + returns valid Pet)
+  const created = await petApi.createPet({
+    newPet: {
+      name: 'AutoMockPet',
+      photoUrls: ['https://example.com/p.png'],
+      status: petSdk.PetStatus.Available,
+    },
+  });
+  assert.equal(created.name, 'AutoMockPet');
+  assert.equal(typeof created.id, 'number');
+
+  // 3. GET /pets/42 (echoes path param 42 into id)
+  const pet42 = await petApi.getPetById({ petId: 42 });
+  assert.equal(pet42.id, 42);
+
+  // 4. Prefer: code=404 forces HTTP 404 ResponseError
+  let got404 = false;
+  try {
+    await petApi.getPetById({ petId: 42 }, { headers: { Prefer: 'code=404' } });
+  } catch (e) {
+    assert.equal(e.response.status, 404);
+    got404 = true;
+  }
+  assert.ok(got404, 'expected Prefer: code=404 to produce HTTP 404');
+
+  // 5. POST /store/orders (validates ISO Date deserialization)
+  const order = await storeApi.placeOrder({
+    order: { id: 10, petId: 42, quantity: 1, shipDate: new Date('2026-06-15T10:30:00Z'), status: petSdk.OrderStatusEnum.Placed },
+  });
+  assert.equal(order.petId, 42);
+  assert.ok(order.shipDate instanceof Date);
+
+  // 6. Billing GET /invoices (nested Customer + Money + PageInfo)
+  const invPage = await invApi.listInvoices({ pageSize: 10 });
+  assert.ok(Array.isArray(invPage.data) && invPage.data.length >= 1);
+  assert.equal(typeof invPage.data[0].total.amountMinor, 'number');
+  assert.equal(typeof invPage.pageInfo.hasMore, 'boolean');
+
+  // 7. Billing POST /invoices/{id}/finalize with required Idempotency-Key
+  const finalized = await invApi.finalizeInvoice({
+    invoiceId: 'inv-42',
+    idempotencyKey: 'idem-abc-123',
+  });
+  assert.equal(finalized.id, 'inv-42');
+
+  // 8. TanStack Query v5 queryKeys + listPetsQueryOptions live execution!
+  const tqPetApi = new tqSdk.PetApi(new tqSdk.Configuration({ basePath: petUrl }));
+  const qOpts = tqSdk.listPetsQueryOptions(tqPetApi, { limit: 3 });
+  assert.deepEqual(qOpts.queryKey, tqSdk.queryKeys.pet.listPets({ limit: 3 }));
+  const tqPets = await qOpts.queryFn({ queryKey: qOpts.queryKey });
+  assert.ok(Array.isArray(tqPets) && tqPets.length >= 1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"#;
+    let ts_driver_path = base_dir.join("mock_ts_driver.cjs");
+    let _ = fs::write(&ts_driver_path, ts_driver);
+    let ts_out = Command::new("node")
+        .arg(&ts_driver_path)
+        .arg(&pet_url)
+        .arg(&bill_url)
+        .arg(&ts_pet_dist)
+        .arg(&ts_bill_dist)
+        .arg(&ts_tq_dist)
+        .output();
+    if let Err(e) = ts_out
+        .map_err(|e| format!("failed to run node mock driver: {e}"))
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "TS SDK <-> mock server failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        })
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    // 2. Generated Python SDK hitting BOTH live auto-mocked servers (6 requests)
+    let py_pet_dir = base_dir.join("py-pet");
+    let py_bill_dir = base_dir.join("py-bill");
+    let py_pet_opts = GeneratorOptions {
+        package_name: Some("pet_mock_py".to_string()),
+        ..GeneratorOptions::default()
+    };
+    let py_bill_opts = GeneratorOptions {
+        package_name: Some("bill_mock_py".to_string()),
+        ..GeneratorOptions::default()
+    };
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::Python,
+        &py_pet_opts,
+        &py_pet_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/02_billing_invoicing.json",
+            Target::Python,
+            &py_bill_opts,
+            &py_bill_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 8,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("prepare Python SDKs failed: {e}"),
+        };
+    }
+
+    let py_driver = r#"
+import sys, urllib.request, urllib.error
+
+pet_url, bill_url, py_pet_dir, py_bill_dir = sys.argv[1:5]
+sys.path.insert(0, py_pet_dir)
+sys.path.insert(0, py_bill_dir)
+
+from pet_mock_py import ApiClient as PetClient, Configuration as PetCfg, PetApi
+from pet_mock_py.models.new_pet import NewPet
+from pet_mock_py.models.pet_status import PetStatus
+from bill_mock_py import ApiClient as BillClient, Configuration as BillCfg, InvoicesApi
+
+pet_api = PetApi(PetClient(PetCfg(host=pet_url)))
+bill_api = InvoicesApi(BillClient(BillCfg(host=bill_url)))
+
+# 1. GET /pets
+pets = pet_api.list_pets(limit=5)
+assert len(pets) >= 1 and isinstance(pets[0].id, int)
+
+# 2. POST /pets
+created = pet_api.create_pet(new_pet=NewPet(name="PyMockPet", photo_urls=["https://example.com/a.jpg"], status=PetStatus.AVAILABLE))
+assert created.name == "PyMockPet"
+
+# 3. GET /pets/77
+pet77 = pet_api.get_pet_by_id(pet_id=77)
+assert pet77.id == 77
+
+# 4. Billing GET /invoices
+page = bill_api.list_invoices(page_size=5)
+assert len(page.data) >= 1 and page.data[0].total is not None
+
+# 5. Billing POST /invoices/inv-99/finalize with required Idempotency-Key
+fin = bill_api.finalize_invoice(invoice_id="inv-99", idempotency_key="py-idem-1")
+assert fin.id == "inv-99"
+
+# 6. Prefer: code=422 forces 422 response from Billing mock
+req = urllib.request.Request(f"{bill_url}/invoices", headers={"Prefer": "code=422"})
+got_422 = False
+try:
+    urllib.request.urlopen(req)
+except urllib.error.HTTPError as exc:
+    assert exc.code == 422, f"expected 422, got {exc.code}"
+    got_422 = True
+assert got_422
+"#;
+    let py_driver_path = base_dir.join("mock_py_driver.py");
+    let _ = fs::write(&py_driver_path, py_driver);
+    let py_out = Command::new("python3")
+        .arg(&py_driver_path)
+        .arg(&pet_url)
+        .arg(&bill_url)
+        .arg(&py_pet_dir)
+        .arg(&py_bill_dir)
+        .output();
+    if let Err(e) = py_out
+        .map_err(|e| format!("failed to run python mock driver: {e}"))
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "Python SDK <-> mock server failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        })
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 8,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    // 3. Generated Rust SDKs (Petstore + Billing) hitting BOTH live auto-mocked servers (5 requests)
+    let rs_pet_dir = base_dir.join("rs-pet");
+    let rs_bill_dir = base_dir.join("rs-bill");
+    let rs_pet_opts = GeneratorOptions {
+        package_name: Some("pet_mock_rs".to_string()),
+        ..GeneratorOptions::default()
+    };
+    let rs_bill_opts = GeneratorOptions {
+        package_name: Some("bill_mock_rs".to_string()),
+        ..GeneratorOptions::default()
+    };
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::Rust,
+        &rs_pet_opts,
+        &rs_pet_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/02_billing_invoicing.json",
+            Target::Rust,
+            &rs_bill_opts,
+            &rs_bill_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 14,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("prepare Rust SDKs failed: {e}"),
+        };
+    }
+
+    let runner_dir = base_dir.join("rs-mock-runner");
+    let _ = fs::create_dir_all(runner_dir.join("src"));
+    let _ = fs::create_dir_all(runner_dir.join("tests"));
+    let _ = fs::write(runner_dir.join("src/lib.rs"), "");
+    let runner_toml = r#"[package]
+name = "rs_mock_runner"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pet_mock_rs = { path = "../rs-pet" }
+bill_mock_rs = { path = "../rs-bill" }
+"#;
+    let _ = fs::write(runner_dir.join("Cargo.toml"), runner_toml);
+    let ws_toml =
+        "[workspace]\nresolver = \"2\"\nmembers = [\"rs-pet\", \"rs-bill\", \"rs-mock-runner\"]\n";
+    let _ = fs::write(base_dir.join("Cargo.toml"), ws_toml);
+    let _ = fs::copy("Cargo.lock", base_dir.join("Cargo.lock"));
+
+    let rs_test = r#"
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+struct TcpTransport;
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn send_http(
+    method: &str,
+    url: &str,
+    query: &[(String, String)],
+    headers: &BTreeMap<String, String>,
+    body: Option<&[u8]>,
+) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), String> {
+    let without_scheme = url
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("unsupported URL scheme: {url}"))?;
+    let (host_port, raw_path) = match without_scheme.find('/') {
+        Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
+        None => (without_scheme, "/"),
+    };
+    let mut target = raw_path.to_string();
+    if !query.is_empty() {
+        target.push('?');
+        for (i, (k, v)) in query.iter().enumerate() {
+            if i > 0 {
+                target.push('&');
+            }
+            target.push_str(&pct_encode(k));
+            target.push('=');
+            target.push_str(&pct_encode(v));
+        }
+    }
+    let mut stream = TcpStream::connect(host_port).map_err(|e| format!("connect {host_port}: {e}"))?;
+    let mut req_buf = Vec::new();
+    req_buf.extend_from_slice(format!("{method} {target} HTTP/1.1\r\n").as_bytes());
+    req_buf.extend_from_slice(format!("Host: {host_port}\r\n").as_bytes());
+    req_buf.extend_from_slice(b"Connection: close\r\n");
+    for (k, v) in headers {
+        req_buf.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+    }
+    if let Some(bytes) = body {
+        req_buf.extend_from_slice(format!("Content-Length: {}\r\n", bytes.len()).as_bytes());
+    }
+    req_buf.extend_from_slice(b"\r\n");
+    if let Some(bytes) = body {
+        req_buf.extend_from_slice(bytes);
+    }
+    stream.write_all(&req_buf).map_err(|e| format!("write: {e}"))?;
+    stream.flush().map_err(|e| format!("flush: {e}"))?;
+    let mut raw_resp = Vec::new();
+    stream.read_to_end(&mut raw_resp).map_err(|e| format!("read: {e}"))?;
+    let split = raw_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response".to_string())?;
+    let head = String::from_utf8_lossy(&raw_resp[..split]);
+    let resp_body = raw_resp[split + 4..].to_vec();
+    let mut lines = head.lines();
+    let status_line = lines.next().ok_or_else(|| "missing status line".to_string())?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| format!("bad status line: {status_line}"))?
+        .parse()
+        .map_err(|e| format!("bad status code: {e}"))?;
+    let mut resp_headers = BTreeMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            resp_headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    Ok((status, resp_headers, resp_body))
+}
+
+macro_rules! impl_tcp_transport {
+    ($sdk:ident) => {
+        impl $sdk::apis::HttpTransport for TcpTransport {
+            fn send(
+                &self,
+                request: $sdk::apis::HttpRequest,
+            ) -> Result<$sdk::apis::HttpResponse, String> {
+                let (status, headers, body) = send_http(
+                    &request.method,
+                    &request.url,
+                    &request.query,
+                    &request.headers,
+                    request.body.as_deref(),
+                )?;
+                Ok($sdk::apis::HttpResponse { status, headers, body })
+            }
+        }
+    };
+}
+
+impl_tcp_transport!(pet_mock_rs);
+impl_tcp_transport!(bill_mock_rs);
+
+#[test]
+fn rust_sdks_roundtrip_against_builtin_openapi_mock_server() {
+    let pet_url = std::env::var("PET_MOCK_URL").expect("PET_MOCK_URL");
+    let bill_url = std::env::var("BILL_MOCK_URL").expect("BILL_MOCK_URL");
+    let transport = TcpTransport;
+
+    let pet_cfg = pet_mock_rs::apis::Configuration::new(&pet_url);
+    let pet_api = pet_mock_rs::apis::PetApi::new(&pet_cfg, &transport);
+
+    // 1. GET /pets
+    let pets = pet_api.list_pets(Some(5), None, None).expect("list_pets");
+    assert!(!pets.is_empty());
+
+    // 2. POST /pets
+    let new_pet = pet_mock_rs::models::NewPet {
+        name: "RustMockPet".to_string(),
+        category: None,
+        photo_urls: Some(vec!["https://example.com/rs.png".to_string()]),
+        tags: None,
+        status: Some(pet_mock_rs::models::PetStatus::Available),
+    };
+    let created = pet_api.create_pet(new_pet).expect("create_pet");
+    assert_eq!(created.name, "RustMockPet");
+
+    // 3. GET /pets/88
+    let pet88 = pet_api.get_pet_by_id(88).expect("get_pet_by_id");
+    assert_eq!(pet88.id, 88);
+
+    // 4. Billing GET /invoices
+    let bill_cfg = bill_mock_rs::apis::Configuration::new(&bill_url);
+    let inv_api = bill_mock_rs::apis::InvoicesApi::new(&bill_cfg, &transport);
+    let page = inv_api.list_invoices(None, Some(5), None, None).expect("list_invoices");
+    assert!(!page.data.is_empty());
+
+    // 5. Billing POST /invoices/{id}/finalize with required Idempotency-Key
+    let fin = inv_api
+        .finalize_invoice("inv-rs-1".to_string(), "rs-idem-key".to_string())
+        .expect("finalize_invoice");
+    assert_eq!(fin.id, "inv-rs-1");
+}
+"#;
+    let _ = fs::write(runner_dir.join("tests/mock_e2e.rs"), rs_test);
+
+    let target_dir = PathBuf::from("parity/tmp/rust-check-target");
+    let _ = fs::create_dir_all(&target_dir);
+    let abs_target = fs::canonicalize(&target_dir).unwrap_or(target_dir);
+
+    let rs_out = Command::new("cargo")
+        .args(["test", "-p", "rs_mock_runner", "--offline"])
+        .current_dir(&base_dir)
+        .env("CARGO_TARGET_DIR", &abs_target)
+        .env("RUSTFLAGS", "-D warnings")
+        .env("PET_MOCK_URL", &pet_url)
+        .env("BILL_MOCK_URL", &bill_url)
+        .output();
+
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    match rs_out {
+        Ok(o) if o.status.success() => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: 19,
+            elapsed_ms,
+            detail: "19 live requests verified: built-in `openapi-generator-rs mock` (Petstore + Billing) <-> generated typescript-fetch, typescript-tanstack-query, python & rust SDKs (auto-synthesized schemas, required headers, Prefer: code=404/422)".to_string(),
+        },
+        Ok(o) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 14,
+            elapsed_ms,
+            detail: format!(
+                "Rust SDK <-> mock server failed: {}",
+                String::from_utf8_lossy(&o.stderr).lines().take(12).collect::<Vec<_>>().join(" | ")
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 14,
+            elapsed_ms,
+            detail: format!("failed to invoke cargo test for mock runner: {e}"),
         },
     }
 }

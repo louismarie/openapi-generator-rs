@@ -116,6 +116,8 @@ struct ParityReport {
     node_version: Option<String>,
     python_version: Option<String>,
     go_check_mode: String,
+    java_check_mode: String,
+    php_check_mode: String,
     rustc_version: Option<String>,
     cases: Vec<CaseReport>,
     runtime_tests: Vec<RuntimeTestResult>,
@@ -163,6 +165,46 @@ fn has_go_on_path() -> bool {
 
 fn detect_docker_go_image() -> Option<String> {
     for img in ["golang:1.26-bookworm", "golang:1.23-alpine"] {
+        let ok = Command::new("docker")
+            .args(["image", "inspect", img])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            return Some(img.to_string());
+        }
+    }
+    None
+}
+
+fn has_javac_on_path() -> bool {
+    Command::new("javac")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn detect_docker_java_image() -> Option<String> {
+    for img in ["eclipse-temurin:21-jdk-alpine", "eclipse-temurin:21-jdk"] {
+        let ok = Command::new("docker")
+            .args(["image", "inspect", img])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            return Some(img.to_string());
+        }
+    }
+    None
+}
+
+fn has_php_on_path() -> bool {
+    Command::new("php")
+        .arg("-v")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn detect_docker_php_image() -> Option<String> {
+    for img in ["php:8.3-cli-alpine", "php:8.2-cli-alpine", "php:cli-alpine"] {
         let ok = Command::new("docker")
             .args(["image", "inspect", img])
             .output()
@@ -577,6 +619,318 @@ done
         Err(e) => {
             for id in case_ids {
                 results.insert(id.clone(), Err(format!("docker go failed: {e}")));
+            }
+        }
+    }
+    results
+}
+
+fn check_java_structural(dir: &Path) -> Result<(), String> {
+    let mut java_files = Vec::new();
+    collect_files_with_ext(dir, "java", &mut java_files).map_err(|e| e.to_string())?;
+    if java_files.is_empty() {
+        return Err("no .java files emitted".to_string());
+    }
+    if !dir.join("pom.xml").is_file() {
+        return Err("missing pom.xml".to_string());
+    }
+    for path in &java_files {
+        let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        if !src.contains("package ") {
+            return Err(format!("{} missing package declaration", path.display()));
+        }
+        let open_b = src.matches('{').count();
+        let close_b = src.matches('}').count();
+        if open_b == 0 || open_b != close_b {
+            return Err(format!(
+                "{} unbalanced braces ({open_b} vs {close_b})",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_java_local(dir: &Path) -> Result<(), String> {
+    let mut java_files = Vec::new();
+    collect_files_with_ext(dir, "java", &mut java_files).map_err(|e| e.to_string())?;
+    java_files.sort();
+    if java_files.is_empty() {
+        return Err("no .java files emitted".to_string());
+    }
+    let out_classes = dir.join(".classes");
+    let _ = fs::create_dir_all(&out_classes);
+    let out = Command::new("javac")
+        .args(["-d"])
+        .arg(&out_classes)
+        .args(&java_files)
+        .output()
+        .map_err(|e| format!("failed to run javac: {e}"))?;
+    let _ = fs::remove_dir_all(&out_classes);
+    if out.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let snippet: String = stderr.lines().take(10).collect::<Vec<_>>().join(" | ");
+        Err(format!("javac failed: {snippet}"))
+    }
+}
+
+fn check_java_batch_docker(
+    tmp_root: &Path,
+    case_ids: &[String],
+    image: &str,
+) -> BTreeMap<String, Result<(), String>> {
+    let mut results = BTreeMap::new();
+    let abs_root = match fs::canonicalize(tmp_root) {
+        Ok(p) => p,
+        Err(e) => {
+            for id in case_ids {
+                results.insert(id.clone(), Err(format!("canonicalize failed: {e}")));
+            }
+            return results;
+        }
+    };
+    let script = r#"
+for d in "$@"; do
+  rm -rf /tmp/jclasses && mkdir -p /tmp/jclasses
+  find "/work/$d/java/src" -name '*.java' | sort > /tmp/jsources.txt
+  if out=$(javac -d /tmp/jclasses @/tmp/jsources.txt 2>&1); then
+    echo "===OK:$d==="
+  else
+    echo "===FAIL:$d==="
+    printf '%s\n' "$out" | head -n 12 | sed "s/^/ERR:$d: /"
+  fi
+done
+"#;
+    let mut cmd = Command::new("docker");
+    cmd.args([
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "-v",
+        &format!("{}:/work:ro", abs_root.display()),
+        image,
+        "sh",
+        "-c",
+        script,
+        "--",
+    ]);
+    for id in case_ids {
+        cmd.arg(id);
+    }
+    match cmd.output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut ok_set = BTreeSet::new();
+            let mut errs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for line in stdout.lines() {
+                if let Some(id) = line
+                    .strip_prefix("===OK:")
+                    .and_then(|s| s.strip_suffix("==="))
+                {
+                    ok_set.insert(id.to_string());
+                } else if let Some(rest) = line.strip_prefix("ERR:") {
+                    if let Some((id, msg)) = rest.split_once(": ") {
+                        errs.entry(id.to_string())
+                            .or_default()
+                            .push(msg.to_string());
+                    }
+                }
+            }
+            for id in case_ids {
+                if ok_set.contains(id) {
+                    results.insert(id.clone(), Ok(()));
+                } else {
+                    let snippet = errs
+                        .get(id)
+                        .map(|lines| lines.join(" | "))
+                        .unwrap_or_else(|| "javac failed".to_string());
+                    results.insert(id.clone(), Err(snippet));
+                }
+            }
+        }
+        Err(e) => {
+            for id in case_ids {
+                results.insert(id.clone(), Err(format!("docker javac failed: {e}")));
+            }
+        }
+    }
+    results
+}
+
+fn check_php_structural(dir: &Path) -> Result<(), String> {
+    let mut php_files = Vec::new();
+    collect_files_with_ext(dir, "php", &mut php_files).map_err(|e| e.to_string())?;
+    if php_files.is_empty() {
+        return Err("no .php files emitted".to_string());
+    }
+    if !dir.join("composer.json").is_file() {
+        return Err("missing composer.json".to_string());
+    }
+    for path in &php_files {
+        let src = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        if !src.starts_with("<?php") || !src.contains("declare(strict_types=1);") {
+            return Err(format!(
+                "{} missing <?php + declare(strict_types=1);",
+                path.display()
+            ));
+        }
+        if !src.contains("namespace ") {
+            return Err(format!("{} missing namespace declaration", path.display()));
+        }
+    }
+    Ok(())
+}
+
+fn check_php_local(dir: &Path) -> Result<(), String> {
+    let mut php_files = Vec::new();
+    collect_files_with_ext(dir, "php", &mut php_files).map_err(|e| e.to_string())?;
+    php_files.sort();
+    if php_files.is_empty() {
+        return Err("no .php files emitted".to_string());
+    }
+    for p in &php_files {
+        let out = Command::new("php")
+            .args(["-l"])
+            .arg(p)
+            .output()
+            .map_err(|e| format!("failed to run php -l: {e}"))?;
+        if !out.status.success() {
+            let combined = format!(
+                "{} {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return Err(format!(
+                "php -l failed on {}: {}",
+                p.display(),
+                combined.trim()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_php_batch_docker(
+    tmp_root: &Path,
+    case_ids: &[String],
+    image: &str,
+) -> BTreeMap<String, Result<(), String>> {
+    let mut results = BTreeMap::new();
+    let abs_root = match fs::canonicalize(tmp_root) {
+        Ok(p) => p,
+        Err(e) => {
+            for id in case_ids {
+                results.insert(id.clone(), Err(format!("canonicalize failed: {e}")));
+            }
+            return results;
+        }
+    };
+    let script = r#"
+php -r '
+foreach (array_slice($argv, 1) as $d) {
+    $dir = "/work/" . $d . "/php/lib";
+    if (!is_dir($dir)) {
+        echo "===FAIL:$d===\nERR:$d: missing lib dir\n";
+        continue;
+    }
+    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir));
+    $files = [];
+    foreach ($it as $f) {
+        if ($f->isFile() && $f->getExtension() === "php") {
+            $files[] = $f->getPathname();
+        }
+    }
+    sort($files);
+    if (empty($files)) {
+        echo "===FAIL:$d===\nERR:$d: no php files\n";
+        continue;
+    }
+    $ok = true;
+    $err = "";
+    foreach ($files as $path) {
+        try {
+            token_get_all(file_get_contents($path), TOKEN_PARSE);
+        } catch (ParseError $e) {
+            $ok = false;
+            $err = basename($path) . ":" . $e->getLine() . " " . $e->getMessage();
+            break;
+        }
+    }
+    if ($ok) {
+        // Also execute `php -l` on ApiClient.php as a cross-check
+        $sample = $dir . "/ApiClient.php";
+        if (is_file($sample)) {
+            $out = [];
+            $rc = 0;
+            exec("php -l " . escapeshellarg($sample) . " 2>&1", $out, $rc);
+            if ($rc !== 0) {
+                $ok = false;
+                $err = implode(" ", $out);
+            }
+        }
+    }
+    if ($ok) {
+        echo "===OK:$d===\n";
+    } else {
+        echo "===FAIL:$d===\nERR:$d: $err\n";
+    }
+}
+' "$@"
+"#;
+    let mut cmd = Command::new("docker");
+    cmd.args([
+        "run",
+        "--rm",
+        "--network",
+        "none",
+        "-v",
+        &format!("{}:/work:ro", abs_root.display()),
+        image,
+        "sh",
+        "-c",
+        script,
+        "--",
+    ]);
+    for id in case_ids {
+        cmd.arg(id);
+    }
+    match cmd.output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut ok_set = BTreeSet::new();
+            let mut errs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+            for line in stdout.lines() {
+                if let Some(id) = line
+                    .strip_prefix("===OK:")
+                    .and_then(|s| s.strip_suffix("==="))
+                {
+                    ok_set.insert(id.to_string());
+                } else if let Some(rest) = line.strip_prefix("ERR:") {
+                    if let Some((id, msg)) = rest.split_once(": ") {
+                        errs.entry(id.to_string())
+                            .or_default()
+                            .push(msg.to_string());
+                    }
+                }
+            }
+            for id in case_ids {
+                if ok_set.contains(id) {
+                    results.insert(id.clone(), Ok(()));
+                } else {
+                    let snippet = errs
+                        .get(id)
+                        .map(|lines| lines.join(" | "))
+                        .unwrap_or_else(|| "php -l failed".to_string());
+                    results.insert(id.clone(), Err(snippet));
+                }
+            }
+        }
+        Err(e) => {
+            for id in case_ids {
+                results.insert(id.clone(), Err(format!("docker php -l failed: {e}")));
             }
         }
     }
@@ -1052,6 +1406,109 @@ fn extract_fastapi_ops(src: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+fn extract_java_model_fields(src: &str, model_stem: &str, out: &mut BTreeSet<(String, String)>) {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("public static final String SERIALIZED_NAME_") {
+            if let Some((_, rhs)) = trimmed.split_once('=') {
+                let wire = rhs.trim().trim_end_matches(';').trim().trim_matches('"');
+                let n = norm_ident(wire);
+                if !n.is_empty() {
+                    out.insert((norm_ident(model_stem), n));
+                }
+            }
+        }
+    }
+}
+
+fn extract_java_ops(src: &str, out: &mut BTreeSet<String>) {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("public ") || trimmed.contains(" class ") || !trimmed.contains('(')
+        {
+            continue;
+        }
+        let Some((before_paren, _)) = trimmed.split_once('(') else {
+            continue;
+        };
+        let tokens: Vec<&str> = before_paren.split_whitespace().collect();
+        // Need at least `public <ReturnType> <methodName>` (3 tokens); constructors have 2 tokens.
+        if tokens.len() < 3 {
+            continue;
+        }
+        let Some(&name) = tokens.last() else {
+            continue;
+        };
+        if matches!(
+            name,
+            "getApiClient"
+                | "setApiClient"
+                | "getHostIndex"
+                | "setHostIndex"
+                | "getCustomBaseUrl"
+                | "setCustomBaseUrl"
+                | "buildCall"
+        ) || name.ends_with("Call")
+            || name.ends_with("WithHttpInfo")
+            || name.ends_with("Async")
+            || name.ends_with("ValidateBeforeCall")
+        {
+            continue;
+        }
+        out.insert(norm_ident(name));
+    }
+}
+
+fn extract_php_model_fields(src: &str, model_stem: &str, out: &mut BTreeSet<(String, String)>) {
+    let mut in_map = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.contains("ATTRIBUTE_MAP = [") || trimmed.contains("$attributeMap = [") {
+            in_map = true;
+            continue;
+        }
+        if in_map {
+            if trimmed.starts_with("];") {
+                in_map = false;
+                continue;
+            }
+            if let Some((_, rhs)) = trimmed.split_once("=>") {
+                let wire = rhs
+                    .trim()
+                    .trim_end_matches(',')
+                    .trim()
+                    .trim_matches(|c| c == '\'' || c == '"');
+                let n = norm_ident(wire);
+                if !n.is_empty() {
+                    out.insert((norm_ident(model_stem), n));
+                }
+            }
+        }
+    }
+}
+
+fn extract_php_ops(src: &str, out: &mut BTreeSet<String>) {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("public function ") {
+            if let Some((name, _)) = rest.split_once('(') {
+                let name = name.trim();
+                if matches!(
+                    name,
+                    "__construct" | "setHostIndex" | "getHostIndex" | "getConfig" | "getApiClient"
+                ) || name.ends_with("WithHttpInfo")
+                    || name.ends_with("Async")
+                    || name.ends_with("AsyncWithHttpInfo")
+                    || name.ends_with("Request")
+                {
+                    continue;
+                }
+                out.insert(norm_ident(name));
+            }
+        }
+    }
+}
+
 fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface {
     let mut surface = ExtractedSurface {
         models: BTreeSet::new(),
@@ -1060,7 +1517,7 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
         fields: BTreeSet::new(),
     };
     match target {
-        Target::TypescriptFetch | Target::TypescriptAxios => {
+        Target::TypescriptFetch | Target::TypescriptAxios | Target::TypescriptTanstackQuery => {
             if let Ok(rd) = fs::read_dir(out_dir.join("models")) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -1082,10 +1539,10 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                             if stem != "index" {
                                 surface.apis.insert(stem.to_string());
                                 if let Ok(src) = fs::read_to_string(e.path()) {
-                                    if target == Target::TypescriptFetch {
-                                        extract_ts_fetch_ops(&src, &mut surface.ops);
-                                    } else {
+                                    if target == Target::TypescriptAxios {
                                         extract_ts_axios_ops(&src, &mut surface.ops);
+                                    } else {
+                                        extract_ts_fetch_ops(&src, &mut surface.ops);
                                     }
                                 }
                             }
@@ -1244,6 +1701,64 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                                 if let Ok(src) = fs::read_to_string(e.path()) {
                                     extract_fastapi_ops(&src, &mut surface.ops);
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Target::Java => {
+            let model_dir = out_dir.join("src/main/java/org/openapitools/client/model");
+            if let Ok(rd) = fs::read_dir(model_dir) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".java") {
+                            if stem != "AbstractOpenApiSchema" {
+                                surface.models.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_java_model_fields(&src, stem, &mut surface.fields);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let api_dir = out_dir.join("src/main/java/org/openapitools/client/api");
+            if let Ok(rd) = fs::read_dir(api_dir) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".java") {
+                            surface.apis.insert(stem.to_string());
+                            if let Ok(src) = fs::read_to_string(e.path()) {
+                                extract_java_ops(&src, &mut surface.ops);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Target::Php => {
+            if let Ok(rd) = fs::read_dir(out_dir.join("lib/Model")) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".php") {
+                            if stem != "ModelInterface" && stem != "ObjectSerializer" {
+                                surface.models.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_php_model_fields(&src, stem, &mut surface.fields);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(rd) = fs::read_dir(out_dir.join("lib/Api")) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".php") {
+                            surface.apis.insert(stem.to_string());
+                            if let Ok(src) = fs::read_to_string(e.path()) {
+                                extract_php_ops(&src, &mut surface.ops);
                             }
                         }
                     }
@@ -1469,7 +1984,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
@@ -1479,11 +1994,11 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
     md.push_str("### Compiler & Runtime Verification Gates\n\n");
     md.push_str(&format!(
-        "- **TypeScript (`typescript-fetch` + `typescript-axios`, `tsc --noEmit --strict`):** {}\n",
+        "- **TypeScript (`typescript-fetch` + `typescript-axios` + `typescript-tanstack-query`, `tsc --noEmit --strict`):** {}\n",
         report.tsc_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Node.js (live mock HTTP & client<->server runtime execution):** {}\n",
+        "- **Node.js (live mock HTTP, client<->server & built-in OpenAPI mock runtime execution):** {}\n",
         report.node_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
@@ -1491,15 +2006,17 @@ fn render_parity_md(report: &ParityReport) -> String {
         report.python_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!("- **Go:** {}\n", report.go_check_mode));
+    md.push_str(&format!("- **Java 21:** {}\n", report.java_check_mode));
+    md.push_str(&format!("- **PHP 8.2+:** {}\n", report.php_check_mode));
     md.push_str(&format!(
         "- **Rust (`rust` + `rust-axum`, `cargo check --workspace --offline`, `RUSTFLAGS=\"-D warnings\"`, `#![forbid(unsafe_code)]`):** {}\n\n",
         report.rustc_version.as_deref().unwrap_or("unavailable")
     ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `python` | `go` | `rust` | `rust-axum` | `python-fastapi` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `python` | `go` | `rust` | `rust-axum` | `python-fastapi` | `java` | `php` |\n",
     );
-    md.push_str("|---|---|---|---:|---:|---|---|---|---|---|---|---|\n");
+    md.push_str("|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|\n");
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
             match c.targets.iter().find(|t| t.target == name) {
@@ -1515,7 +2032,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
@@ -1523,11 +2040,14 @@ fn render_parity_md(report: &ParityReport) -> String {
             c.operations,
             cell("typescript-fetch"),
             cell("typescript-axios"),
+            cell("typescript-tanstack-query"),
             cell("python"),
             cell("go"),
             cell("rust"),
             cell("rust-axum"),
             cell("python-fastapi"),
+            cell("java"),
+            cell("php"),
         ));
     }
 
@@ -1537,7 +2057,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             report.runtime_tests.iter().filter(|r| r.passed).count(),
             report.runtime_tests.len(),
         ));
-        md.push_str("All 5 generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, **plus** a live generated `rust-axum` server binary is compiled, launched, and driven end-to-end by both generated `typescript-fetch` and `python` clients.\n\n");
+        md.push_str("All 5 primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, a live generated `rust-axum` server binary is driven end-to-end by generated `typescript-fetch` and `python` clients, **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -1680,6 +2200,36 @@ fn run_verify(
         "structural syntax checks (`go` not installed)".to_string()
     };
 
+    let local_javac = has_javac_on_path();
+    let docker_java_img = if !local_javac {
+        detect_docker_java_image()
+    } else {
+        None
+    };
+    let java_check_mode = if local_javac {
+        let v = tool_version(Path::new("javac"), "-version").unwrap_or_else(|| "javac".into());
+        format!("`javac` ({v})")
+    } else if let Some(ref img) = docker_java_img {
+        format!("`javac` (Java 21) via Docker (`{img}`, `--network none`)")
+    } else {
+        "strict structural Java 21 checks (`javac` not installed)".to_string()
+    };
+
+    let local_php = has_php_on_path();
+    let docker_php_img = if !local_php {
+        detect_docker_php_image()
+    } else {
+        None
+    };
+    let php_check_mode = if local_php {
+        let v = tool_version(Path::new("php"), "-v").unwrap_or_else(|| "php".into());
+        format!("`php -l` ({v})")
+    } else if let Some(ref img) = docker_php_img {
+        format!("`php -l` (PHP 8.3) via Docker (`{img}`, `--network none`)")
+    } else {
+        "strict structural PHP 8.2+ checks (`php` not installed)".to_string()
+    };
+
     let tmp_root = PathBuf::from("parity/tmp/verify");
     if tmp_root.exists() {
         fs::remove_dir_all(&tmp_root)?;
@@ -1688,6 +2238,8 @@ fn run_verify(
 
     let mut cases = Vec::new();
     let mut go_case_ids = Vec::new();
+    let mut java_case_ids = Vec::new();
+    let mut php_case_ids = Vec::new();
     let mut rust_crate_entries: Vec<(String, String, String)> = Vec::new();
 
     for c in &manifest.cases {
@@ -1745,7 +2297,9 @@ fn run_verify(
             write_sdk(&out_dir, &sdk1)?;
 
             let (compiler_ok, compiler_check, compiler_detail) = match target {
-                Target::TypescriptFetch | Target::TypescriptAxios => match tsc_bin.as_deref() {
+                Target::TypescriptFetch
+                | Target::TypescriptAxios
+                | Target::TypescriptTanstackQuery => match tsc_bin.as_deref() {
                     Some(bin) => match check_typescript(&out_dir, bin) {
                         Ok(()) => (true, "tsc ✓".to_string(), "ok".to_string()),
                         Err(e) => (false, "tsc ✗".to_string(), e),
@@ -1785,6 +2339,38 @@ fn run_verify(
                                 (true, "go structural ✓".to_string(), "ok".to_string())
                             }
                             Err(e) => (false, "go ✗".to_string(), e),
+                        }
+                    }
+                }
+                Target::Java => {
+                    if local_javac {
+                        match check_java_local(&out_dir) {
+                            Ok(()) => (true, "javac ✓".to_string(), "ok".to_string()),
+                            Err(e) => (false, "javac ✗".to_string(), e),
+                        }
+                    } else {
+                        match check_java_structural(&out_dir) {
+                            Ok(()) => {
+                                java_case_ids.push(c.id.clone());
+                                (true, "java structural ✓".to_string(), "ok".to_string())
+                            }
+                            Err(e) => (false, "java ✗".to_string(), e),
+                        }
+                    }
+                }
+                Target::Php => {
+                    if local_php {
+                        match check_php_local(&out_dir) {
+                            Ok(()) => (true, "php -l ✓".to_string(), "ok".to_string()),
+                            Err(e) => (false, "php -l ✗".to_string(), e),
+                        }
+                    } else {
+                        match check_php_structural(&out_dir) {
+                            Ok(()) => {
+                                php_case_ids.push(c.id.clone());
+                                (true, "php structural ✓".to_string(), "ok".to_string())
+                            }
+                            Err(e) => (false, "php ✗".to_string(), e),
                         }
                     }
                 }
@@ -1878,6 +2464,68 @@ fn run_verify(
         }
     }
 
+    // Batch Docker Java 21 `javac` check across all fixtures when local `javac` is absent.
+    if !local_javac {
+        if let Some(ref img) = docker_java_img {
+            if !java_case_ids.is_empty() {
+                println!(
+                    "Running batch `javac` across {} Java 21 SDKs via Docker ({img})...",
+                    java_case_ids.len()
+                );
+                let docker_java = check_java_batch_docker(&tmp_root, &java_case_ids, img);
+                for case in &mut cases {
+                    if let Some(j_res) = case.targets.iter_mut().find(|t| t.target == "java") {
+                        if let Some(verdict) = docker_java.get(&case.id) {
+                            match verdict {
+                                Ok(()) => {
+                                    j_res.compiler_check = "javac ✓".to_string();
+                                    j_res.detail = "ok".to_string();
+                                }
+                                Err(e) => {
+                                    j_res.passed = false;
+                                    j_res.compiler_check = "javac ✗".to_string();
+                                    j_res.detail = e.clone();
+                                }
+                            }
+                        }
+                    }
+                    case.passed = case.targets.iter().all(|t| t.passed);
+                }
+            }
+        }
+    }
+
+    // Batch Docker PHP 8.3 `php -l` check across all fixtures when local `php` is absent.
+    if !local_php {
+        if let Some(ref img) = docker_php_img {
+            if !php_case_ids.is_empty() {
+                println!(
+                    "Running batch `php -l` across {} PHP 8.2+ SDKs via Docker ({img})...",
+                    php_case_ids.len()
+                );
+                let docker_php = check_php_batch_docker(&tmp_root, &php_case_ids, img);
+                for case in &mut cases {
+                    if let Some(p_res) = case.targets.iter_mut().find(|t| t.target == "php") {
+                        if let Some(verdict) = docker_php.get(&case.id) {
+                            match verdict {
+                                Ok(()) => {
+                                    p_res.compiler_check = "php -l ✓".to_string();
+                                    p_res.detail = "ok".to_string();
+                                }
+                                Err(e) => {
+                                    p_res.passed = false;
+                                    p_res.compiler_check = "php -l ✗".to_string();
+                                    p_res.detail = e.clone();
+                                }
+                            }
+                        }
+                    }
+                    case.passed = case.targets.iter().all(|t| t.passed);
+                }
+            }
+        }
+    }
+
     // Batch offline `cargo check` across all generated Rust client + rust-axum server crates!
     if !rust_crate_entries.is_empty() {
         println!(
@@ -1950,6 +2598,11 @@ fn run_verify(
         ];
         for (fid, rel) in live_targets {
             for target in Target::ALL {
+                // `typescript-tanstack-query` is an openapi-generator-rs native target with no
+                // built-in upstream `openapitools/openapi-generator-cli` generator name.
+                if target == Target::TypescriptTanstackQuery {
+                    continue;
+                }
                 println!("Live oracle comparing `{fid}` ({target})...");
                 let cmp = run_single_live_oracle(fid, rel, target, &opts, &uid_gid)?;
                 println!(
@@ -1989,6 +2642,8 @@ fn run_verify(
         node_version,
         python_version,
         go_check_mode,
+        java_check_mode,
+        php_check_mode,
         rustc_version,
         cases,
         runtime_tests,
@@ -2096,6 +2751,9 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
         );
         for (fid, rel) in targets {
             for target in Target::ALL {
+                if target == Target::TypescriptTanstackQuery {
+                    continue;
+                }
                 let cmp = run_single_live_oracle(fid, rel, target, &opts, &uid_gid)?;
                 let r_rss = cmp
                     .rust_rss_mb

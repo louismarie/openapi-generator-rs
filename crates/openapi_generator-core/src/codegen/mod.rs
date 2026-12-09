@@ -1,12 +1,15 @@
 //! Target generators and shared emission helpers.
 
 pub mod go;
+pub mod java;
+pub mod php;
 pub mod python;
 pub mod python_fastapi;
 pub mod rust_axum;
 pub mod rust_client;
 pub mod typescript_axios;
 pub mod typescript_fetch;
+pub mod typescript_tanstack_query;
 
 use crate::ir::{InlineEnum, Ir, ModelKind};
 use std::collections::BTreeMap;

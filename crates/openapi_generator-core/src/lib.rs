@@ -3,10 +3,12 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 //! # openapi_generator-core
 //!
-//! Pure Rust OpenAPI 3.0 / 3.1 engine: YAML/JSON loading, multi-file and JSON-Pointer `$ref`
-//! resolution with cycle detection and path-traversal sandboxing, a language-neutral IR,
-//! validation, and five production SDK generators (`typescript-fetch`, `typescript-axios`,
-//! `python`, `go`, `rust`).
+//! Pure Rust OpenAPI 3.0 / 3.1 / Swagger 2.0 engine: YAML/JSON loading, multi-file and
+//! JSON-Pointer `$ref` resolution with cycle detection and path-traversal sandboxing, a
+//! language-neutral IR, validation, breaking-change diffing, built-in OpenAPI mock server, and
+//! ten production SDK & server generators (`typescript-fetch`, `typescript-axios`,
+//! `typescript-tanstack-query`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`, `java`,
+//! `php`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
@@ -19,6 +21,7 @@ pub mod error;
 pub mod ir;
 pub mod loader;
 pub mod lower;
+pub mod mock;
 pub mod naming;
 pub mod pointer;
 pub mod swagger2;
@@ -35,6 +38,7 @@ pub use error::{GeneratorError, Result};
 pub use ir::Ir;
 pub use loader::parse_spec;
 pub use lower::build_ir;
+pub use mock::{serve_blocking, MockEngine, MockRequest, MockResponse, MockServerHandle};
 pub use swagger2::{is_swagger2, maybe_upgrade_swagger2, upgrade_swagger2};
 pub use validate::{validate, ValidationReport};
 
@@ -48,33 +52,42 @@ use std::path::Path;
 pub enum Target {
     TypescriptFetch,
     TypescriptAxios,
+    TypescriptTanstackQuery,
     Python,
     Go,
     Rust,
     RustAxum,
     PythonFastapi,
+    Java,
+    Php,
 }
 
 impl Target {
-    pub const ALL: [Target; 7] = [
+    pub const ALL: [Target; 10] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
+        Target::TypescriptTanstackQuery,
         Target::Python,
         Target::Go,
         Target::Rust,
         Target::RustAxum,
         Target::PythonFastapi,
+        Target::Java,
+        Target::Php,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Target::TypescriptFetch => "typescript-fetch",
             Target::TypescriptAxios => "typescript-axios",
+            Target::TypescriptTanstackQuery => "typescript-tanstack-query",
             Target::Python => "python",
             Target::Go => "go",
             Target::Rust => "rust",
             Target::RustAxum => "rust-axum",
             Target::PythonFastapi => "python-fastapi",
+            Target::Java => "java",
+            Target::Php => "php",
         }
     }
 
@@ -85,6 +98,9 @@ impl Target {
             }
             Target::TypescriptAxios => {
                 "TypeScript client with Axios-compatible typed APIs (Promise<{ data: T }>, FromJSON/ToJSON)"
+            }
+            Target::TypescriptTanstackQuery => {
+                "TypeScript TanStack Query v5 hooks (use*Query, use*Mutation, deterministic queryKeys) layered on typescript-fetch"
             }
             Target::Python => {
                 "Python 3 client with @dataclass or Pydantic v2 models and a stdlib urllib transport"
@@ -99,6 +115,12 @@ impl Target {
             Target::PythonFastapi => {
                 "Python FastAPI server stubs with Pydantic v2 models, APIRouter endpoints and abstract service interfaces"
             }
+            Target::Java => {
+                "Java 21 client using stdlib java.net.http.HttpClient, record models, enums and zero-dependency JSON codec"
+            }
+            Target::Php => {
+                "Strict PHP 8.2+ client (declare(strict_types=1)), readonly DTOs, backed enums and typed API clients"
+            }
         }
     }
 
@@ -106,11 +128,17 @@ impl Target {
         match name.trim().to_ascii_lowercase().as_str() {
             "typescript-fetch" | "ts-fetch" | "typescript" => Ok(Target::TypescriptFetch),
             "typescript-axios" | "ts-axios" | "axios" => Ok(Target::TypescriptAxios),
+            "typescript-tanstack-query"
+            | "tanstack-query"
+            | "react-query"
+            | "ts-tanstack-query" => Ok(Target::TypescriptTanstackQuery),
             "python" | "py" => Ok(Target::Python),
             "go" | "golang" => Ok(Target::Go),
             "rust" | "rs" => Ok(Target::Rust),
             "rust-axum" | "axum" => Ok(Target::RustAxum),
             "python-fastapi" | "fastapi" => Ok(Target::PythonFastapi),
+            "java" | "java21" => Ok(Target::Java),
+            "php" | "php8" => Ok(Target::Php),
             other => Err(GeneratorError::UnknownGenerator(other.to_string())),
         }
     }
@@ -158,11 +186,14 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
     let mut sdk = match target {
         Target::TypescriptFetch => codegen::typescript_fetch::generate(ir, opts),
         Target::TypescriptAxios => codegen::typescript_axios::generate(ir, opts),
+        Target::TypescriptTanstackQuery => codegen::typescript_tanstack_query::generate(ir, opts),
         Target::Python => codegen::python::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
         Target::Rust => codegen::rust_client::generate(ir, opts),
         Target::RustAxum => codegen::rust_axum::generate(ir, opts),
         Target::PythonFastapi => codegen::python_fastapi::generate(ir, opts),
+        Target::Java => codegen::java::generate(ir, opts),
+        Target::Php => codegen::php::generate(ir, opts),
     }?;
     config::apply_template_overrides(&mut sdk, ir, target, opts);
     config::apply_global_properties(&mut sdk, target, opts);

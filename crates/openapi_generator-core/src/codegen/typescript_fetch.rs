@@ -1049,6 +1049,40 @@ impl<'a> Ts<'a> {
         }
     }
 
+    /// Compute the exact per-operation method name, request interface name (if the op takes
+    /// parameters), and whether any parameter is required, matching `api_file` byte-for-byte.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn plan_api_operations(
+        &self,
+        ops: &[&'a Operation],
+    ) -> Vec<(&'a Operation, String, Option<(String, bool)>)> {
+        let reserved: BTreeSet<String> = self
+            .names
+            .values()
+            .cloned()
+            .chain(RUNTIME_EXPORTS.iter().map(|s| s.to_string()))
+            .collect();
+        let mut used_methods = BTreeSet::new();
+        let mut out = Vec::with_capacity(ops.len());
+        for op in ops {
+            let method = dedupe(&method_name(&op.operation_id), &mut used_methods);
+            let pascal = pascal_case(&op.operation_id);
+            let mut iface = format!("{pascal}Request");
+            if reserved.contains(&iface) {
+                iface = format!("{pascal}OperationRequest");
+            }
+            let params = self.op_params(op);
+            let req_info = if params.is_empty() {
+                None
+            } else {
+                let has_required = params.iter().any(|p| p.required);
+                Some((iface, has_required))
+            };
+            out.push((*op, method, req_info));
+        }
+        out
+    }
+
     fn api_file(
         &self,
         class: &str,

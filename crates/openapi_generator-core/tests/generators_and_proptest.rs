@@ -203,9 +203,24 @@ fn target_parsing_and_errors() {
         Target::from_name("typescript-axios").unwrap(),
         Target::TypescriptAxios
     );
+    assert_eq!(
+        Target::from_name("typescript-tanstack-query").unwrap(),
+        Target::TypescriptTanstackQuery
+    );
+    assert_eq!(
+        Target::from_name("tanstack-query").unwrap(),
+        Target::TypescriptTanstackQuery
+    );
     assert_eq!(Target::from_name("python").unwrap(), Target::Python);
     assert_eq!(Target::from_name("go").unwrap(), Target::Go);
     assert_eq!(Target::from_name("rust").unwrap(), Target::Rust);
+    assert_eq!(Target::from_name("rust-axum").unwrap(), Target::RustAxum);
+    assert_eq!(
+        Target::from_name("python-fastapi").unwrap(),
+        Target::PythonFastapi
+    );
+    assert_eq!(Target::from_name("java").unwrap(), Target::Java);
+    assert_eq!(Target::from_name("php").unwrap(), Target::Php);
     assert!(matches!(
         Target::from_name("cobol"),
         Err(GeneratorError::UnknownGenerator(_))
@@ -458,6 +473,64 @@ proptest! {
         let _ = openapi_generator_core::parse_openapitools_config(&input, std::path::Path::new("."));
         let _ = openapi_generator_core::parse_generator_config_str(&input, std::path::Path::new("."));
     }
+
+    #[test]
+    fn mock_engine_handles_arbitrary_requests_without_panicking(
+        method in prop_oneof!["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
+        path in "/[a-zA-Z0-9_{}/%-]{0,64}",
+        query in "[a-zA-Z0-9_=&%-]{0,64}",
+        prefer in prop_oneof!["", "code=404", "code=422", "code=999", "invalid"],
+        body in "\\PC{0,128}",
+    ) {
+        let doc = load_fixture("01_petstore_crud.yaml");
+        let engine = openapi_generator_core::MockEngine::from_doc(&doc).expect("mock engine");
+        let mut headers = std::collections::BTreeMap::new();
+        if !prefer.is_empty() {
+            headers.insert("prefer".to_string(), prefer.to_string());
+        }
+        let resp = engine.handle(&openapi_generator_core::MockRequest {
+            method: method.to_string(),
+            path,
+            query,
+            headers,
+            body,
+        });
+        prop_assert!((100..=599).contains(&resp.status));
+    }
+}
+
+#[test]
+fn pass4_targets_emit_expected_tanstack_java_php_structures() {
+    let doc = load_fixture("01_petstore_crud.yaml");
+    let opts = GeneratorOptions::default();
+
+    let tq = generate(&doc, Target::TypescriptTanstackQuery, &opts).unwrap();
+    assert!(tq.files.contains_key("tanstack.ts"));
+    assert!(tq.files.contains_key("hooks/queryKeys.ts"));
+    let pet_hooks = tq.files.get("hooks/PetApiHooks.ts").unwrap();
+    assert!(pet_hooks.contains("export function useListPetsQuery"));
+    assert!(pet_hooks.contains("export function useCreatePetMutation"));
+    assert!(pet_hooks.contains("listPetsQueryOptions"));
+
+    let java = generate(&doc, Target::Java, &opts).unwrap();
+    let java_pet = java
+        .files
+        .get("src/main/java/org/openapitools/client/model/Pet.java")
+        .unwrap();
+    assert!(java_pet.contains("public record Pet("));
+    assert!(java_pet.contains("SERIALIZED_NAME_ID = \"id\""));
+    let java_api = java
+        .files
+        .get("src/main/java/org/openapitools/client/api/PetApi.java")
+        .unwrap();
+    assert!(java_api.contains("public java.util.List<org.openapitools.client.model.Pet> listPets("));
+
+    let php = generate(&doc, Target::Php, &opts).unwrap();
+    let php_pet = php.files.get("lib/Model/Pet.php").unwrap();
+    assert!(php_pet.starts_with("<?php\ndeclare(strict_types=1);"));
+    assert!(php_pet.contains("final readonly class Pet implements \\JsonSerializable"));
+    let php_enum = php.files.get("lib/Model/PetStatus.php").unwrap();
+    assert!(php_enum.contains("enum PetStatus: string"));
 }
 
 #[test]

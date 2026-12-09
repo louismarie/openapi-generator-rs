@@ -493,7 +493,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
         return FileKind::Readme;
     }
     match target {
-        Target::TypescriptFetch | Target::TypescriptAxios => {
+        Target::TypescriptFetch | Target::TypescriptAxios | Target::TypescriptTanstackQuery => {
             if rel == "models/index.ts" {
                 FileKind::ModelIndex
             } else if rel.starts_with("models/") && rel.ends_with(".ts") {
@@ -544,11 +544,34 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
+        Target::Java => {
+            if rel.contains("/model/") && rel.ends_with(".java") {
+                FileKind::Model
+            } else if rel.contains("/api/") && rel.ends_with(".java") {
+                FileKind::Api
+            } else {
+                FileKind::Supporting
+            }
+        }
+        Target::Php => {
+            if rel.starts_with("lib/Model/") && rel.ends_with(".php") {
+                FileKind::Model
+            } else if rel.starts_with("lib/Api/") && rel.ends_with(".php") {
+                FileKind::Api
+            } else {
+                FileKind::Supporting
+            }
+        }
     }
 }
 
 fn is_source_file(rel: &str) -> bool {
-    rel.ends_with(".ts") || rel.ends_with(".py") || rel.ends_with(".go") || rel.ends_with(".rs")
+    rel.ends_with(".ts")
+        || rel.ends_with(".py")
+        || rel.ends_with(".go")
+        || rel.ends_with(".rs")
+        || rel.ends_with(".java")
+        || rel.ends_with(".php")
 }
 
 fn render_template(
@@ -601,7 +624,12 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         return format!("{trimmed}\n\n");
     }
     match target {
-        Target::TypescriptFetch | Target::TypescriptAxios | Target::Go => {
+        Target::TypescriptFetch
+        | Target::TypescriptAxios
+        | Target::TypescriptTanstackQuery
+        | Target::Go
+        | Target::Java
+        | Target::Php => {
             let mut out = String::from("/*\n");
             for line in trimmed.lines() {
                 if line.is_empty() {
@@ -682,8 +710,21 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
             }
             format!("{block}\n{content}")
         }
-        Target::TypescriptFetch | Target::TypescriptAxios | Target::Rust | Target::RustAxum => {
+        Target::TypescriptFetch
+        | Target::TypescriptAxios
+        | Target::TypescriptTanstackQuery
+        | Target::Rust
+        | Target::RustAxum
+        | Target::Java => {
             format!("{block}\n{content}")
+        }
+        Target::Php => {
+            const STRICT_TAG: &str = "<?php\ndeclare(strict_types=1);\n";
+            if let Some(rest) = content.strip_prefix(STRICT_TAG) {
+                format!("{STRICT_TAG}\n{block}\n{rest}")
+            } else {
+                format!("{block}\n{content}")
+            }
         }
     }
 }
@@ -746,10 +787,19 @@ pub(crate) fn apply_template_overrides(
         }
         if let Some(ref hdr) = rendered_header {
             if !hdr.is_empty() {
-                let mut updated = String::with_capacity(hdr.len() + content.len());
-                updated.push_str(hdr);
-                updated.push_str(content);
-                *content = updated;
+                if target == Target::Php {
+                    const PHP_PREFIX: &str = "<?php\ndeclare(strict_types=1);\n";
+                    if let Some(rest) = content.strip_prefix(PHP_PREFIX) {
+                        *content = format!("{PHP_PREFIX}\n{hdr}{rest}");
+                    } else {
+                        *content = format!("{hdr}{content}");
+                    }
+                } else {
+                    let mut updated = String::with_capacity(hdr.len() + content.len());
+                    updated.push_str(hdr);
+                    updated.push_str(content);
+                    *content = updated;
+                }
             }
         }
     }
