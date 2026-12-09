@@ -4,8 +4,8 @@ mod runtime_test;
 
 use clap::{Parser, Subcommand};
 use openapi_generator_core::{
-    build_ir, generate_ir, load_spec_from_path, validate, GeneratedSdk, GeneratorOptions,
-    LoadOptions, Target,
+    build_ir, generate_ir, load_openapitools_config, load_spec_from_path, validate, GeneratedSdk,
+    GeneratorOptions, LoadOptions, Target, TemplateOverrides,
 };
 use runtime_test::{run_runtime_contract_suite, RuntimeTestResult};
 use serde::{Deserialize, Serialize};
@@ -95,6 +95,10 @@ struct OracleComparison {
     jvm_models: usize,
     rust_apis: usize,
     jvm_apis: usize,
+    rust_ops: usize,
+    jvm_ops: usize,
+    rust_fields: usize,
+    jvm_fields: usize,
     detail: String,
 }
 
@@ -299,8 +303,8 @@ fn check_python(dir: &Path, ir: &openapi_generator_core::Ir) -> Result<(), Strin
     let mut pydantic_props = BTreeMap::new();
     pydantic_props.insert("library".to_string(), "pydantic-v2".to_string());
     let pydantic_opts = GeneratorOptions {
-        package_name: None,
         additional_properties: pydantic_props,
+        ..GeneratorOptions::default()
     };
     let pydantic_sdk = generate_ir(ir, Target::Python, &pydantic_opts)
         .map_err(|e| format!("pydantic-v2 codegen failed: {e}"))?;
@@ -479,6 +483,7 @@ fn check_rust_batch_workspace(
         .args(["check", "--workspace", "--offline"])
         .current_dir(tmp_root)
         .env("CARGO_TARGET_DIR", &abs_target)
+        .env("RUSTFLAGS", "-D warnings")
         .output();
 
     match out {
@@ -496,6 +501,7 @@ fn check_rust_batch_workspace(
                     .args(["check", "-p", &pkg, "--offline"])
                     .current_dir(tmp_root)
                     .env("CARGO_TARGET_DIR", &abs_target)
+                    .env("RUSTFLAGS", "-D warnings")
                     .output();
                 match one {
                     Ok(res) if res.status.success() => {
@@ -564,12 +570,255 @@ fn check_expect_contract(
     Ok(())
 }
 
-fn count_upstream_models_and_apis(
-    out_dir: &Path,
-    target: Target,
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut models = BTreeSet::new();
-    let mut apis = BTreeSet::new();
+struct ExtractedSurface {
+    models: BTreeSet<String>,
+    apis: BTreeSet<String>,
+    ops: BTreeSet<String>,
+    fields: BTreeSet<(String, String)>,
+}
+
+fn norm_ident(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+fn extract_ts_interface_fields(src: &str, model_stem: &str, out: &mut BTreeSet<(String, String)>) {
+    let mut in_iface = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("export interface ") && trimmed.ends_with('{') {
+            in_iface = true;
+            continue;
+        }
+        if in_iface {
+            if trimmed == "}" {
+                in_iface = false;
+                continue;
+            }
+            if trimmed.is_empty()
+                || trimmed.starts_with('*')
+                || trimmed.starts_with("/*")
+                || trimmed.starts_with("//")
+                || trimmed.starts_with('[')
+            {
+                continue;
+            }
+            let rest = trimmed.strip_prefix("readonly ").unwrap_or(trimmed).trim();
+            if let Some((lhs, _)) = rest.split_once(':') {
+                let raw = lhs
+                    .trim()
+                    .trim_end_matches('?')
+                    .trim_matches(|c| c == '\'' || c == '"');
+                let n = norm_ident(raw);
+                if !n.is_empty() {
+                    out.insert((norm_ident(model_stem), n));
+                }
+            }
+        }
+    }
+}
+
+fn extract_ts_fetch_ops(src: &str, out: &mut BTreeSet<String>) {
+    let mut in_class = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("export class ") && trimmed.contains("Api ") {
+            in_class = true;
+            continue;
+        }
+        if !in_class {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("async ") {
+            if let Some((name, _)) = rest.split_once('(') {
+                let name = name.trim();
+                if !name.is_empty() && !name.ends_with("Raw") && !name.ends_with("RequestOpts") {
+                    out.insert(norm_ident(name));
+                }
+            }
+        }
+    }
+}
+
+fn extract_ts_axios_ops(src: &str, out: &mut BTreeSet<String>) {
+    let mut in_class = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("export class ") && trimmed.contains("Api ") {
+            in_class = true;
+            continue;
+        }
+        if !in_class {
+            continue;
+        }
+        let rest = trimmed
+            .strip_prefix("public async ")
+            .or_else(|| trimmed.strip_prefix("public "));
+        if let Some(rest) = rest {
+            if let Some((name, _)) = rest.split_once('(') {
+                let name = name.trim();
+                if !name.is_empty() && name != "constructor" {
+                    out.insert(norm_ident(name));
+                }
+            }
+        }
+    }
+}
+
+fn extract_py_model_fields(src: &str, model_stem: &str, out: &mut BTreeSet<(String, String)>) {
+    let mut in_class = false;
+    let mut is_enum = false;
+    for line in src.lines() {
+        if let Some(rest) = line.strip_prefix("class ") {
+            in_class = true;
+            is_enum = rest.contains("Enum");
+            continue;
+        }
+        if !in_class || is_enum {
+            continue;
+        }
+        if !line.starts_with("    ") && !line.trim().is_empty() {
+            in_class = false;
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with("def ") || trimmed.starts_with('@') {
+            in_class = false;
+            continue;
+        }
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || trimmed.starts_with('"')
+            || trimmed.starts_with('\'')
+            || trimmed.starts_with("model_config")
+            || trimmed.starts_with("__")
+        {
+            continue;
+        }
+        if line.starts_with("    ") && !line.starts_with("        ") {
+            if let Some((lhs, _)) = trimmed.split_once(':') {
+                let field = lhs.trim();
+                if !field.is_empty()
+                    && field != "additional_properties"
+                    && field.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                {
+                    out.insert((norm_ident(model_stem), norm_ident(field)));
+                }
+            }
+        }
+    }
+}
+
+fn extract_py_ops(src: &str, out: &mut BTreeSet<String>) {
+    for line in src.lines() {
+        if let Some(rest) = line.strip_prefix("    def ") {
+            if let Some((name, _)) = rest.split_once('(') {
+                let name = name.trim();
+                if !name.is_empty()
+                    && !name.starts_with('_')
+                    && !name.ends_with("_with_http_info")
+                    && !name.ends_with("_without_preload_content")
+                {
+                    out.insert(norm_ident(name));
+                }
+            }
+        }
+    }
+}
+
+fn extract_go_model_fields(src: &str, model_stem: &str, out: &mut BTreeSet<(String, String)>) {
+    let mut in_struct = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("type ") && trimmed.ends_with(" struct {") {
+            in_struct = true;
+            continue;
+        }
+        if in_struct {
+            if trimmed == "}" {
+                in_struct = false;
+                continue;
+            }
+            if let Some(idx) = trimmed.find("json:\"") {
+                let after = &trimmed[idx + 6..];
+                if let Some(end) = after.find('"') {
+                    let wire = after[..end].split(',').next().unwrap_or("");
+                    if !wire.is_empty() && wire != "-" {
+                        out.insert((norm_ident(model_stem), norm_ident(wire)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_go_ops(src: &str, out: &mut BTreeSet<String>) {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("func (a *") {
+            if let Some((_, after_recv)) = rest.split_once(") ") {
+                if let Some((name, _)) = after_recv.split_once('(') {
+                    let name = name.trim();
+                    if !name.is_empty() && !name.ends_with("Execute") {
+                        out.insert(norm_ident(name));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_rust_model_fields(src: &str, model_stem: &str, out: &mut BTreeSet<(String, String)>) {
+    let mut in_struct = false;
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("pub struct ") && trimmed.ends_with('{') {
+            in_struct = true;
+            continue;
+        }
+        if in_struct {
+            if trimmed == "}" {
+                in_struct = false;
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("pub ") {
+                if let Some((name, _)) = rest.split_once(':') {
+                    let name = name.trim().trim_start_matches("r#");
+                    if !name.is_empty() && name != "additional_properties" {
+                        out.insert((norm_ident(model_stem), norm_ident(name)));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_rust_ops(src: &str, out: &mut BTreeSet<String>) {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        let rest = trimmed
+            .strip_prefix("pub async fn ")
+            .or_else(|| trimmed.strip_prefix("pub fn "));
+        if let Some(rest) = rest {
+            if let Some((name, _)) = rest.split_once('(') {
+                let name = name.trim();
+                if !name.is_empty() && name != "new" {
+                    out.insert(norm_ident(name));
+                }
+            }
+        }
+    }
+}
+
+fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface {
+    let mut surface = ExtractedSurface {
+        models: BTreeSet::new(),
+        apis: BTreeSet::new(),
+        ops: BTreeSet::new(),
+        fields: BTreeSet::new(),
+    };
     match target {
         Target::TypescriptFetch | Target::TypescriptAxios => {
             if let Ok(rd) = fs::read_dir(out_dir.join("models")) {
@@ -577,7 +826,10 @@ fn count_upstream_models_and_apis(
                     if let Some(name) = e.file_name().to_str() {
                         if let Some(stem) = name.strip_suffix(".ts") {
                             if stem != "index" {
-                                models.insert(stem.to_string());
+                                surface.models.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_ts_interface_fields(&src, stem, &mut surface.fields);
+                                }
                             }
                         }
                     }
@@ -588,7 +840,14 @@ fn count_upstream_models_and_apis(
                     if let Some(name) = e.file_name().to_str() {
                         if let Some(stem) = name.strip_suffix(".ts") {
                             if stem != "index" {
-                                apis.insert(stem.to_string());
+                                surface.apis.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    if target == Target::TypescriptFetch {
+                                        extract_ts_fetch_ops(&src, &mut surface.ops);
+                                    } else {
+                                        extract_ts_axios_ops(&src, &mut surface.ops);
+                                    }
+                                }
                             }
                         }
                     }
@@ -601,7 +860,10 @@ fn count_upstream_models_and_apis(
                     if let Some(name) = e.file_name().to_str() {
                         if let Some(stem) = name.strip_suffix(".py") {
                             if stem != "__init__" {
-                                models.insert(stem.to_string());
+                                surface.models.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_py_model_fields(&src, stem, &mut surface.fields);
+                                }
                             }
                         }
                     }
@@ -613,7 +875,10 @@ fn count_upstream_models_and_apis(
                         if let Some(name) = e.file_name().to_str() {
                             if let Some(stem) = name.strip_suffix(".py") {
                                 if stem != "__init__" {
-                                    apis.insert(stem.to_string());
+                                    surface.apis.insert(stem.to_string());
+                                    if let Ok(src) = fs::read_to_string(e.path()) {
+                                        extract_py_ops(&src, &mut surface.ops);
+                                    }
                                 }
                             }
                         }
@@ -627,9 +892,15 @@ fn count_upstream_models_and_apis(
                     if let Some(name) = e.file_name().to_str() {
                         if let Some(stem) = name.strip_suffix(".go") {
                             if let Some(m) = stem.strip_prefix("model_") {
-                                models.insert(m.to_string());
+                                surface.models.insert(m.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_go_model_fields(&src, m, &mut surface.fields);
+                                }
                             } else if let Some(a) = stem.strip_prefix("api_") {
-                                apis.insert(a.to_string());
+                                surface.apis.insert(a.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_go_ops(&src, &mut surface.ops);
+                                }
                             }
                         }
                     }
@@ -642,7 +913,10 @@ fn count_upstream_models_and_apis(
                     if let Some(name) = e.file_name().to_str() {
                         if let Some(stem) = name.strip_suffix(".rs") {
                             if stem != "mod" {
-                                models.insert(stem.to_string());
+                                surface.models.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_rust_model_fields(&src, stem, &mut surface.fields);
+                                }
                             }
                         }
                     }
@@ -653,7 +927,10 @@ fn count_upstream_models_and_apis(
                     if let Some(name) = e.file_name().to_str() {
                         if let Some(stem) = name.strip_suffix(".rs") {
                             if stem != "mod" && stem != "configuration" {
-                                apis.insert(stem.to_string());
+                                surface.apis.insert(stem.to_string());
+                                if let Ok(src) = fs::read_to_string(e.path()) {
+                                    extract_rust_ops(&src, &mut surface.ops);
+                                }
                             }
                         }
                     }
@@ -661,84 +938,7 @@ fn count_upstream_models_and_apis(
             }
         }
     }
-    (models, apis)
-}
-
-fn count_rust_models_and_apis(
-    sdk: &GeneratedSdk,
-    target: Target,
-) -> (BTreeSet<String>, BTreeSet<String>) {
-    let mut models = BTreeSet::new();
-    let mut apis = BTreeSet::new();
-    for path in sdk.files.keys() {
-        match target {
-            Target::TypescriptFetch | Target::TypescriptAxios => {
-                if let Some(stem) = path
-                    .strip_prefix("models/")
-                    .and_then(|s| s.strip_suffix(".ts"))
-                {
-                    if stem != "index" {
-                        models.insert(stem.to_string());
-                    }
-                } else if let Some(stem) = path
-                    .strip_prefix("apis/")
-                    .and_then(|s| s.strip_suffix(".ts"))
-                {
-                    if stem != "index" {
-                        apis.insert(stem.to_string());
-                    }
-                }
-            }
-            Target::Python => {
-                if let Some(stem) = path
-                    .strip_prefix("openapi_client/models/")
-                    .and_then(|s| s.strip_suffix(".py"))
-                {
-                    if stem != "__init__" {
-                        models.insert(stem.to_string());
-                    }
-                } else if let Some(stem) = path
-                    .strip_prefix("openapi_client/apis/")
-                    .and_then(|s| s.strip_suffix(".py"))
-                {
-                    if stem != "__init__" {
-                        apis.insert(stem.to_string());
-                    }
-                }
-            }
-            Target::Go => {
-                if let Some(stem) = path
-                    .strip_prefix("model_")
-                    .and_then(|s| s.strip_suffix(".go"))
-                {
-                    models.insert(stem.to_string());
-                } else if let Some(stem) = path
-                    .strip_prefix("api_")
-                    .and_then(|s| s.strip_suffix(".go"))
-                {
-                    apis.insert(stem.to_string());
-                }
-            }
-            Target::Rust => {
-                if let Some(stem) = path
-                    .strip_prefix("src/models/")
-                    .and_then(|s| s.strip_suffix(".rs"))
-                {
-                    if stem != "mod" {
-                        models.insert(stem.to_string());
-                    }
-                } else if let Some(stem) = path
-                    .strip_prefix("src/apis/")
-                    .and_then(|s| s.strip_suffix(".rs"))
-                {
-                    if stem != "mod" && stem != "configuration" {
-                        apis.insert(stem.to_string());
-                    }
-                }
-            }
-        }
-    }
-    (models, apis)
+    surface
 }
 
 fn measure_rust_cli_rss_mb(spec_path: &Path, target: Target, out_dir: &Path) -> Option<f64> {
@@ -871,15 +1071,21 @@ fn run_single_live_oracle(
             jvm_models: 0,
             rust_apis: 0,
             jvm_apis: 0,
+            rust_ops: sdk.operations.len(),
+            jvm_ops: 0,
+            rust_fields: 0,
+            jvm_fields: 0,
             detail: format!("upstream oracle exited non-zero: {snippet}"),
         });
     }
 
-    let (rust_models, rust_apis) = count_rust_models_and_apis(&sdk, target);
-    let (jvm_models, jvm_apis) = count_upstream_models_and_apis(&jvm_out_abs, target);
-    let models_match = rust_models == jvm_models;
-    let apis_match = rust_apis == jvm_apis;
-    let passed = models_match && apis_match;
+    let rust_surface = extract_surface_from_dir(&rust_out, target);
+    let jvm_surface = extract_surface_from_dir(&jvm_out_abs, target);
+    let models_match = rust_surface.models == jvm_surface.models;
+    let apis_match = rust_surface.apis == jvm_surface.apis;
+    let ops_match = rust_surface.ops == jvm_surface.ops;
+    let fields_match = rust_surface.fields == jvm_surface.fields;
+    let passed = models_match && apis_match && ops_match && fields_match;
     let speedup = if rust_ms > 0.0 { jvm_ms / rust_ms } else { 0.0 };
     let rss_note = match (rust_rss_mb, jvm_rss_mb) {
         (Some(r), Some(j)) => format!("; RSS {r:.1} MB vs {j:.0} MB"),
@@ -887,19 +1093,41 @@ fn run_single_live_oracle(
     };
     let detail = if passed {
         format!(
-            "exact model ({}) & API ({}) parity; {:.0}x faster ({:.2} ms vs {:.0} ms{rss_note})",
-            rust_models.len(),
-            rust_apis.len(),
+            "exact models ({}), APIs ({}), ops ({}), fields ({}) parity; {:.0}x faster ({:.2} ms vs {:.0} ms{rss_note})",
+            rust_surface.models.len(),
+            rust_surface.apis.len(),
+            rust_surface.ops.len(),
+            rust_surface.fields.len(),
             speedup,
             rust_ms,
             jvm_ms
         )
     } else {
-        let missing_m: Vec<&String> = jvm_models.difference(&rust_models).collect();
-        let extra_m: Vec<&String> = rust_models.difference(&jvm_models).collect();
-        let missing_a: Vec<&String> = jvm_apis.difference(&rust_apis).collect();
-        let extra_a: Vec<&String> = rust_apis.difference(&jvm_apis).collect();
-        format!("diff models(-{missing_m:?}, +{extra_m:?}) apis(-{missing_a:?}, +{extra_a:?})")
+        let missing_m: Vec<&String> = jvm_surface
+            .models
+            .difference(&rust_surface.models)
+            .collect();
+        let extra_m: Vec<&String> = rust_surface
+            .models
+            .difference(&jvm_surface.models)
+            .collect();
+        let missing_a: Vec<&String> = jvm_surface.apis.difference(&rust_surface.apis).collect();
+        let extra_a: Vec<&String> = rust_surface.apis.difference(&jvm_surface.apis).collect();
+        let missing_o: Vec<&String> = jvm_surface.ops.difference(&rust_surface.ops).collect();
+        let extra_o: Vec<&String> = rust_surface.ops.difference(&jvm_surface.ops).collect();
+        let missing_f: Vec<&(String, String)> = jvm_surface
+            .fields
+            .difference(&rust_surface.fields)
+            .take(5)
+            .collect();
+        let extra_f: Vec<&(String, String)> = rust_surface
+            .fields
+            .difference(&jvm_surface.fields)
+            .take(5)
+            .collect();
+        format!(
+            "diff models(-{missing_m:?},+{extra_m:?}) apis(-{missing_a:?},+{extra_a:?}) ops(-{missing_o:?},+{extra_o:?}) fields(-{missing_f:?},+{extra_f:?})"
+        )
     };
 
     Ok(OracleComparison {
@@ -911,10 +1139,14 @@ fn run_single_live_oracle(
         speedup,
         rust_rss_mb,
         jvm_rss_mb,
-        rust_models: rust_models.len(),
-        jvm_models: jvm_models.len(),
-        rust_apis: rust_apis.len(),
-        jvm_apis: jvm_apis.len(),
+        rust_models: rust_surface.models.len(),
+        jvm_models: jvm_surface.models.len(),
+        rust_apis: rust_surface.apis.len(),
+        jvm_apis: jvm_surface.apis.len(),
+        rust_ops: rust_surface.ops.len(),
+        jvm_ops: jvm_surface.ops.len(),
+        rust_fields: rust_surface.fields.len(),
+        jvm_fields: jvm_surface.fields.len(),
         detail,
     })
 }
@@ -946,7 +1178,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
     md.push_str(&format!("- **Go:** {}\n", report.go_check_mode));
     md.push_str(&format!(
-        "- **Rust (`cargo check --workspace --offline`, `#![forbid(unsafe_code)]`):** {}\n\n",
+        "- **Rust (`cargo check --workspace --offline`, `RUSTFLAGS=\"-D warnings\"`, `#![forbid(unsafe_code)]`):** {}\n\n",
         report.rustc_version.as_deref().unwrap_or("unavailable")
     ));
 
@@ -984,8 +1216,8 @@ fn render_parity_md(report: &ParityReport) -> String {
     }
 
     if !report.runtime_tests.is_empty() {
-        md.push_str("\n## Live End-to-End Runtime SDK Contract Tests (Local Mock HTTP Server)\n\n");
-        md.push_str("Generated SDKs are compiled and executed against an in-process Rust `TcpListener` mock HTTP server verifying real URL/query/header/body wire serialization, `FromJSON`/`ToJSON` & `from_dict`/`to_dict` round-trips, `Date`/`Decimal` fidelity, auth injection (Bearer/Basic/API Key), and HTTP 401/404/422 typed errors.\n\n");
+        md.push_str("\n## Live End-to-End Runtime SDK Contract Tests (5/5 Targets, Local Mock HTTP Server)\n\n");
+        md.push_str("All 5 generated SDK targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server verifying real URL/query/header/body wire serialization, JSON/date/Decimal round-trips, auth injection (Bearer/Basic/API Key), and HTTP 401/404/422 typed errors.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -1007,9 +1239,9 @@ fn render_parity_md(report: &ParityReport) -> String {
             "Measured side-by-side against `openapitools/openapi-generator-cli:latest` (`docker run --rm --network none`) on the same specs.\n\n",
         );
         md.push_str(
-            "| Fixture | Target | Parity | Rust (ms) | Upstream JVM (ms) | Speedup | Rust RSS (MB) | JVM Peak Mem (MB) | Models (Rust / JVM) | APIs (Rust / JVM) |\n",
+            "| Fixture | Target | Parity | Rust (ms) | Upstream JVM (ms) | Speedup | Rust RSS (MB) | JVM Peak Mem (MB) | Models | APIs | Ops | Fields |\n",
         );
-        md.push_str("|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n");
+        md.push_str("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
         for cmp in &report.oracle_comparisons {
             let status = if cmp.passed { "PASS" } else { "DIFF" };
             let r_rss = cmp
@@ -1021,7 +1253,7 @@ fn render_parity_md(report: &ParityReport) -> String {
                 .map(|v| format!("{v:.0}"))
                 .unwrap_or_else(|| "—".to_string());
             md.push_str(&format!(
-                "| `{}` | `{}` | {} | {:.2} | {:.0} | **{:.0}x** | {} | {} | {} / {} | {} / {} |\n",
+                "| `{}` | `{}` | {} | {:.2} | {:.0} | **{:.0}x** | {} | {} | {} / {} | {} / {} | {} / {} | {} / {} |\n",
                 cmp.fixture_id,
                 cmp.target,
                 status,
@@ -1033,12 +1265,68 @@ fn render_parity_md(report: &ParityReport) -> String {
                 cmp.rust_models,
                 cmp.jvm_models,
                 cmp.rust_apis,
-                cmp.jvm_apis
+                cmp.jvm_apis,
+                cmp.rust_ops,
+                cmp.jvm_ops,
+                cmp.rust_fields,
+                cmp.jvm_fields
             ));
         }
     }
 
     md
+}
+
+fn verify_openapitools_batch_fixture() -> Result<(), Box<dyn std::error::Error>> {
+    let ot_path = PathBuf::from("parity/fixtures/24_openapitools_batch_config/openapitools.json");
+    if !ot_path.is_file() {
+        return Ok(());
+    }
+    let cfg = load_openapitools_config(&ot_path)?;
+    if cfg.generators.len() != 5 {
+        return Err(format!(
+            "expected 5 generators in `{}`, got {}",
+            ot_path.display(),
+            cfg.generators.len()
+        )
+        .into());
+    }
+    for entry in cfg.generators.values() {
+        let target = Target::from_name(&entry.generator_name)?;
+        let doc = load_spec_from_path(&entry.input_spec, &LoadOptions::default())?;
+        let ir = build_ir(&doc)?;
+        let template_overrides = match &entry.template_dir {
+            Some(dir) => TemplateOverrides::from_dir(dir)?,
+            None => TemplateOverrides::default(),
+        };
+        let opts = GeneratorOptions {
+            package_name: entry.package_name.clone(),
+            additional_properties: entry.additional_properties.clone(),
+            global_properties: entry.global_properties.clone(),
+            template_overrides,
+        };
+        let sdk = generate_ir(&ir, target, &opts)?;
+        let readme = sdk
+            .files
+            .get("README.md")
+            .ok_or("missing custom README.md from openapitools.json templateDir")?;
+        if !readme.contains("Custom README generated from `openapitools.json`") {
+            return Err(format!("template README override missing for `{}`", entry.name).into());
+        }
+        let has_license = sdk
+            .files
+            .values()
+            .any(|content| content.contains("SPDX-License-Identifier: MIT"));
+        if !has_license {
+            return Err(format!("template license header missing for `{}`", entry.name).into());
+        }
+        write_sdk(&entry.output, &sdk)?;
+    }
+    println!(
+        "Verified `openapitools.json` multi-generator batch ({} targets + custom template overrides).",
+        cfg.generators.len()
+    );
+    Ok(())
 }
 
 fn run_verify(
@@ -1119,7 +1407,7 @@ fn run_verify(
             let target_opts = if target == Target::Rust {
                 GeneratorOptions {
                     package_name: Some(format!("sdk_{}", c.id)),
-                    additional_properties: BTreeMap::new(),
+                    ..GeneratorOptions::default()
                 }
             } else {
                 opts.clone()
@@ -1270,12 +1558,16 @@ fn run_verify(
         }
     }
 
-    // Live mock HTTP server runtime contract tests
+    // Verify `openapitools.json` batch config + template overrides on fixture 24
+    verify_openapitools_batch_fixture()?;
+
+    // Live mock HTTP server runtime contract tests across all 5 targets
     let runtime_tests = if skip_runtime {
         Vec::new()
     } else {
-        println!("Running live local mock HTTP server runtime contract tests (TS-fetch, TS-axios, Python)...");
-        let res = run_runtime_contract_suite(tsc_bin.as_deref());
+        println!("Running live local mock HTTP server runtime contract tests (TS-fetch, TS-axios, Python, Go, Rust)...");
+        let res =
+            run_runtime_contract_suite(tsc_bin.as_deref(), local_go, docker_go_img.as_deref());
         for rt in &res {
             println!(
                 "  -> [{}] {} ({}): {}",

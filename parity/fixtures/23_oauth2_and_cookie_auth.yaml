@@ -1,0 +1,250 @@
+openapi: 3.0.3
+info:
+  title: OAuth2 & Cookie Multi-Security API
+  version: 2.0.0
+  description: >
+    Identity and session API exercising OAuth2 authorizationCode + clientCredentials flows,
+    cookie API keys, and multi-security OR / AND combinations plus public overrides.
+servers:
+  - url: https://auth.enterprise.example.com
+security:
+  - oauth2Auth: [read:profile]
+paths:
+  /public/jwks:
+    get:
+      operationId: getPublicJwks
+      tags: [Public]
+      summary: Public JWKS endpoint with empty security override
+      security: []
+      responses:
+        "200":
+          description: JWKS document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JwksDocument"
+  /me/profile:
+    get:
+      operationId: getCurrentProfile
+      tags: [Identity]
+      summary: Accessible via OAuth2 OR session cookie (OR combination)
+      security:
+        - oauth2Auth: [read:profile]
+        - sessionCookie: []
+      responses:
+        "200":
+          description: Authenticated user profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserProfile"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+  /sessions:
+    post:
+      operationId: createSession
+      tags: [Sessions]
+      summary: Create browser session requiring cookie + CSRF header (AND combination)
+      security:
+        - sessionCookie: []
+          csrfCookie: []
+      parameters:
+        - name: X-Device-Id
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SessionCreateRequest"
+      responses:
+        "201":
+          description: Session created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionInfo"
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+    delete:
+      operationId: revokeAllSessions
+      tags: [Sessions]
+      summary: Revoke all sessions (OAuth2 + service key AND combination, OR session+csrf AND combination)
+      security:
+        - oauth2Auth: [admin:sessions]
+          serviceKeyHeader: []
+        - sessionCookie: []
+          csrfCookie: []
+      responses:
+        "204":
+          description: Sessions revoked
+  /admin/audit-logs:
+    get:
+      operationId: listAuditLogs
+      tags: [Admin]
+      summary: Machine-to-machine clientCredentials OAuth2 + service key AND combination
+      security:
+        - oauth2M2M: [audit:read]
+          serviceKeyHeader: []
+      parameters:
+        - name: actor_id
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/AuditEntry"
+        "403":
+          description: Insufficient scope
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthError"
+components:
+  securitySchemes:
+    oauth2Auth:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.enterprise.example.com/oauth/authorize
+          tokenUrl: https://auth.enterprise.example.com/oauth/token
+          refreshUrl: https://auth.enterprise.example.com/oauth/refresh
+          scopes:
+            read:profile: Read user profile
+            admin:sessions: Manage active sessions
+    oauth2M2M:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.enterprise.example.com/oauth/token
+          scopes:
+            audit:read: Read audit trails
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: sid
+    csrfCookie:
+      type: apiKey
+      in: cookie
+      name: csrf_token
+    serviceKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Service-Key
+  schemas:
+    JwkKey:
+      type: object
+      required: [kid, kty, alg, use]
+      properties:
+        kid:
+          type: string
+        kty:
+          type: string
+        alg:
+          type: string
+        use:
+          type: string
+        n:
+          type: string
+        e:
+          type: string
+    JwksDocument:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: "#/components/schemas/JwkKey"
+    UserProfile:
+      type: object
+      required: [id, email, roles, mfa_enabled]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        display_name:
+          type: string
+          nullable: true
+        roles:
+          type: array
+          items:
+            type: string
+        mfa_enabled:
+          type: boolean
+        last_login_at:
+          type: string
+          format: date-time
+          nullable: true
+    SessionCreateRequest:
+      type: object
+      required: [remember_me]
+      properties:
+        remember_me:
+          type: boolean
+        ttl_seconds:
+          type: integer
+          format: int64
+    SessionInfo:
+      type: object
+      required: [session_id, user_id, expires_at]
+      properties:
+        session_id:
+          type: string
+        user_id:
+          type: string
+          format: uuid
+        expires_at:
+          type: string
+          format: date-time
+        ip_address:
+          type: string
+          nullable: true
+    AuditEntry:
+      type: object
+      required: [id, actor_id, action, occurred_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        actor_id:
+          type: string
+        action:
+          type: string
+        resource:
+          type: string
+          nullable: true
+        occurred_at:
+          type: string
+          format: date-time
+    AuthError:
+      type: object
+      required: [error, error_description]
+      properties:
+        error:
+          type: string
+        error_description:
+          type: string

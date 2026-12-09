@@ -2,7 +2,9 @@
 
 use clap::{Parser, Subcommand};
 use openapi_generator_core::{
-    generate, load_spec_from_path, parse_spec, validate, GeneratorOptions, LoadOptions, Target,
+    generate, load_generator_config, load_openapitools_config, load_spec_from_path,
+    parse_key_value_list, parse_spec, validate, BatchGeneratorEntry, GeneratorOptions, LoadOptions,
+    Target, TemplateOverrides,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -22,19 +24,19 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Generate client SDK files from an OpenAPI 3.0 / 3.1 specification.
+    /// Generate client SDK files from an OpenAPI 3.0 / 3.1 specification (or `openapitools.json` batch config).
     Generate {
-        /// Path to the OpenAPI specification file (YAML or JSON).
+        /// Path to the OpenAPI specification file (YAML or JSON). Optional when using `openapitools.json` or `-c`.
         #[arg(short = 'i', long = "input-spec")]
-        input: PathBuf,
+        input: Option<PathBuf>,
 
         /// Generator to use (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`).
         #[arg(short = 'g', long = "generator-name")]
-        generator: String,
+        generator: Option<String>,
 
         /// Output directory where generated files will be written.
         #[arg(short = 'o', long = "output")]
-        output: PathBuf,
+        output: Option<PathBuf>,
 
         /// Override the generated package name (Python / Go / Rust).
         #[arg(long = "package-name")]
@@ -44,15 +46,66 @@ enum Command {
         #[arg(short = 'p', long = "additional-properties")]
         additional_properties: Vec<String>,
 
-        /// Path to a JSON or YAML configuration file of additional properties.
+        /// Global properties (`models`, `apis`, `supportingFiles`, `models=Pet:Order`, comma-separated or repeatable).
+        #[arg(long = "global-property", visible_alias = "global-properties")]
+        global_property: Vec<String>,
+
+        /// Path to a JSON or YAML generator config file (or an `openapitools.json` batch config).
         #[arg(short = 'c', long = "config")]
         config: Option<PathBuf>,
+
+        /// Path to an `openapitools.json` batch config file (`generator-cli.generators.<name>`).
+        #[arg(long = "openapitools")]
+        openapitools: Option<PathBuf>,
+
+        /// Run only specific generator key(s) from `openapitools.json` (repeatable).
+        #[arg(long = "generator-key")]
+        generator_key: Vec<String>,
+
+        /// Path to custom template override directory (`license_header.txt`, `model_preamble.txt`, `api_preamble.txt`, `README.mustache`).
+        #[arg(short = 't', long = "template-dir")]
+        template_dir: Option<PathBuf>,
 
         /// Skip pre-generation spec validation.
         #[arg(long = "skip-validate-spec")]
         skip_validate: bool,
 
         /// Allow relative `$ref` files outside the entry specification's directory.
+        #[arg(long = "allow-outside-root")]
+        allow_outside_root: bool,
+
+        /// Run generation in memory and print emitted file paths without writing to disk.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+    },
+
+    /// Execute a multi-generator batch defined in an `openapitools.json` file.
+    Batch {
+        /// Path to `openapitools.json` (defaults to `./openapitools.json`).
+        #[arg(default_value = "openapitools.json")]
+        config: PathBuf,
+
+        /// Run only specific generator key(s) from `openapitools.json` (repeatable).
+        #[arg(long = "generator-key")]
+        generator_key: Vec<String>,
+
+        /// Additional generator properties merged on top of every batch entry.
+        #[arg(short = 'p', long = "additional-properties")]
+        additional_properties: Vec<String>,
+
+        /// Global properties merged on top of every batch entry.
+        #[arg(long = "global-property", visible_alias = "global-properties")]
+        global_property: Vec<String>,
+
+        /// Custom template override directory applied when an entry does not set `templateDir`.
+        #[arg(short = 't', long = "template-dir")]
+        template_dir: Option<PathBuf>,
+
+        /// Skip pre-generation spec validation for all entries.
+        #[arg(long = "skip-validate-spec")]
+        skip_validate: bool,
+
+        /// Allow relative `$ref` files outside each spec's directory.
         #[arg(long = "allow-outside-root")]
         allow_outside_root: bool,
 
@@ -87,45 +140,18 @@ enum Command {
     Version,
 }
 
-fn parse_additional_props(
-    raw_items: &[String],
-    config_path: Option<&Path>,
-) -> Result<BTreeMap<String, String>, String> {
-    let mut map = BTreeMap::new();
-    if let Some(path) = config_path {
-        let text = fs::read_to_string(path)
-            .map_err(|e| format!("failed to read config `{}`: {e}", path.display()))?;
-        let val = parse_spec(&text)
-            .map_err(|e| format!("failed to parse config `{}`: {e}", path.display()))?;
-        if let Some(obj) = val.as_object() {
-            for (k, v) in obj {
-                let s = match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                map.insert(k.clone(), s);
-            }
-        } else {
-            return Err(format!(
-                "config file `{}` must contain a JSON/YAML object",
-                path.display()
-            ));
-        }
-    }
-    for entry in raw_items {
-        for pair in entry.split(',') {
-            let trimmed = pair.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Some((k, v)) = trimmed.split_once('=') {
-                map.insert(k.trim().to_string(), v.trim().to_string());
-            } else {
-                map.insert(trimmed.to_string(), "true".to_string());
-            }
-        }
-    }
-    Ok(map)
+struct GenerationJob {
+    label: Option<String>,
+    input: PathBuf,
+    generator: String,
+    output: PathBuf,
+    package_name: Option<String>,
+    additional_properties: BTreeMap<String, String>,
+    global_properties: BTreeMap<String, String>,
+    template_dir: Option<PathBuf>,
+    skip_validate: bool,
+    allow_outside_root: bool,
+    dry_run: bool,
 }
 
 fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -136,6 +162,185 @@ fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(base.join(rel_path))
+}
+
+fn is_openapitools_batch_file(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(val) = parse_spec(&text) else {
+        return false;
+    };
+    val.get("generator-cli").is_some()
+}
+
+fn execute_job(job: &GenerationJob) -> Result<(), String> {
+    let target = Target::from_name(&job.generator).map_err(|e| e.to_string())?;
+    let load_opts = LoadOptions {
+        allow_outside_root: job.allow_outside_root,
+        ..LoadOptions::default()
+    };
+    let doc = load_spec_from_path(&job.input, &load_opts).map_err(|e| e.to_string())?;
+    if !job.skip_validate {
+        let report = validate(&doc);
+        if !report.is_valid() {
+            let mut msg = format!(
+                "specification `{}` failed validation ({} error(s)):",
+                job.input.display(),
+                report.errors.len()
+            );
+            for err in &report.errors {
+                msg.push_str(&format!("\n  - {err}"));
+            }
+            return Err(msg);
+        }
+    }
+
+    let template_overrides = match &job.template_dir {
+        Some(dir) => TemplateOverrides::from_dir(dir).map_err(|e| e.to_string())?,
+        None => TemplateOverrides::default(),
+    };
+
+    let opts = GeneratorOptions {
+        package_name: job.package_name.clone(),
+        additional_properties: job.additional_properties.clone(),
+        global_properties: job.global_properties.clone(),
+        template_overrides,
+    };
+    let sdk = generate(&doc, target, &opts).map_err(|e| e.to_string())?;
+
+    if job.dry_run {
+        for rel in sdk.files.keys() {
+            if let Some(ref lbl) = job.label {
+                println!("[{lbl}] {rel}");
+            } else {
+                println!("{rel}");
+            }
+        }
+    } else {
+        fs::create_dir_all(&job.output).map_err(|e| {
+            format!(
+                "failed to create output directory `{}`: {e}",
+                job.output.display()
+            )
+        })?;
+        for (rel, content) in &sdk.files {
+            let dest = safe_join(&job.output, rel)?;
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    format!("failed to create directory `{}`: {e}", parent.display())
+                })?;
+            }
+            fs::write(&dest, content)
+                .map_err(|e| format!("failed to write `{}`: {e}", dest.display()))?;
+        }
+    }
+
+    for w in &sdk.warnings {
+        eprintln!("warning: {w}");
+    }
+    let prefix = job
+        .label
+        .as_deref()
+        .map(|l| format!("[{l}] "))
+        .unwrap_or_default();
+    println!(
+        "{prefix}Generated {} files ({} models, {} operations) for `{}` into {}",
+        sdk.files.len(),
+        sdk.models.len(),
+        sdk.operations.len(),
+        sdk.target,
+        job.output.display()
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_openapitools_batch(
+    path: &Path,
+    selected_keys: &[String],
+    cli_additional_props: &[String],
+    cli_global_props: &[String],
+    cli_template_dir: Option<&Path>,
+    cli_skip_validate: bool,
+    cli_allow_outside_root: bool,
+    dry_run: bool,
+) -> Result<ExitCode, String> {
+    let cfg = load_openapitools_config(path).map_err(|e| e.to_string())?;
+    let extra_props = parse_key_value_list(cli_additional_props);
+    let extra_global = parse_key_value_list(cli_global_props);
+
+    let entries: Vec<&BatchGeneratorEntry> = if selected_keys.is_empty() {
+        cfg.generators.values().collect()
+    } else {
+        let mut out = Vec::new();
+        for key in selected_keys {
+            let entry = cfg.generators.get(key).ok_or_else(|| {
+                let available: Vec<&str> = cfg.generators.keys().map(String::as_str).collect();
+                format!(
+                    "generator key `{key}` not found in `{}` (available: {})",
+                    path.display(),
+                    available.join(", ")
+                )
+            })?;
+            out.push(entry);
+        }
+        out
+    };
+
+    for entry in entries {
+        let mut additional_properties = BTreeMap::new();
+        let mut global_properties = BTreeMap::new();
+        let mut package_name = entry.package_name.clone();
+        let mut template_dir = entry.template_dir.clone();
+        let mut skip_validate = entry.skip_validate_spec;
+        let mut allow_outside_root = entry.allow_outside_root;
+
+        if let Some(ref cfg_file) = entry.config_file {
+            let fcfg = load_generator_config(cfg_file).map_err(|e| e.to_string())?;
+            additional_properties.extend(fcfg.additional_properties);
+            global_properties.extend(fcfg.global_properties);
+            if package_name.is_none() {
+                package_name = fcfg.package_name;
+            }
+            if template_dir.is_none() {
+                template_dir = fcfg.template_dir;
+            }
+            if let Some(sv) = fcfg.skip_validate_spec {
+                skip_validate = skip_validate || sv;
+            }
+            if let Some(ao) = fcfg.allow_outside_root {
+                allow_outside_root = allow_outside_root || ao;
+            }
+        }
+
+        additional_properties.extend(entry.additional_properties.clone());
+        additional_properties.extend(extra_props.clone());
+        global_properties.extend(entry.global_properties.clone());
+        global_properties.extend(extra_global.clone());
+        if let Some(cli_tpl) = cli_template_dir {
+            template_dir = Some(cli_tpl.to_path_buf());
+        }
+        skip_validate = skip_validate || cli_skip_validate;
+        allow_outside_root = allow_outside_root || cli_allow_outside_root;
+
+        let job = GenerationJob {
+            label: Some(entry.name.clone()),
+            input: entry.input_spec.clone(),
+            generator: entry.generator_name.clone(),
+            output: entry.output.clone(),
+            package_name,
+            additional_properties,
+            global_properties,
+            template_dir,
+            skip_validate,
+            allow_outside_root,
+            dry_run,
+        };
+        execute_job(&job)?;
+    }
+
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run(cli: Cli) -> Result<ExitCode, String> {
@@ -200,78 +405,150 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::from(1))
             }
         }
+        Command::Batch {
+            config,
+            generator_key,
+            additional_properties,
+            global_property,
+            template_dir,
+            skip_validate,
+            allow_outside_root,
+            dry_run,
+        } => run_openapitools_batch(
+            &config,
+            &generator_key,
+            &additional_properties,
+            &global_property,
+            template_dir.as_deref(),
+            skip_validate,
+            allow_outside_root,
+            dry_run,
+        ),
         Command::Generate {
             input,
             generator,
             output,
             package_name,
             additional_properties,
+            global_property,
             config,
+            openapitools,
+            generator_key,
+            template_dir,
             skip_validate,
             allow_outside_root,
             dry_run,
         } => {
-            let target = Target::from_name(&generator).map_err(|e| e.to_string())?;
-            let load_opts = LoadOptions {
-                allow_outside_root,
-                ..LoadOptions::default()
-            };
-            let doc = load_spec_from_path(&input, &load_opts).map_err(|e| e.to_string())?;
-            if !skip_validate {
-                let report = validate(&doc);
-                if !report.is_valid() {
-                    let mut msg = format!(
-                        "specification `{}` failed validation ({} error(s)):",
-                        input.display(),
-                        report.errors.len()
-                    );
-                    for err in &report.errors {
-                        msg.push_str(&format!("\n  - {err}"));
+            // 1. Explicit `--openapitools <path>` batch mode
+            if let Some(ref ot_path) = openapitools {
+                return run_openapitools_batch(
+                    ot_path,
+                    &generator_key,
+                    &additional_properties,
+                    &global_property,
+                    template_dir.as_deref(),
+                    skip_validate,
+                    allow_outside_root,
+                    dry_run,
+                );
+            }
+
+            // 2. `-c openapitools.json` when no `-i`/`-g` passed and file contains `generator-cli`
+            if input.is_none() && generator.is_none() {
+                if let Some(ref cfg_path) = config {
+                    if is_openapitools_batch_file(cfg_path) {
+                        return run_openapitools_batch(
+                            cfg_path,
+                            &generator_key,
+                            &additional_properties,
+                            &global_property,
+                            template_dir.as_deref(),
+                            skip_validate,
+                            allow_outside_root,
+                            dry_run,
+                        );
                     }
-                    return Err(msg);
+                } else {
+                    // 3. Upstream drop-in default: `openapi-generator-rs generate` with no args reads `./openapitools.json`
+                    let default_ot = PathBuf::from("openapitools.json");
+                    if default_ot.is_file() {
+                        return run_openapitools_batch(
+                            &default_ot,
+                            &generator_key,
+                            &additional_properties,
+                            &global_property,
+                            template_dir.as_deref(),
+                            skip_validate,
+                            allow_outside_root,
+                            dry_run,
+                        );
+                    }
                 }
             }
-            let props = parse_additional_props(&additional_properties, config.as_deref())?;
-            let opts = GeneratorOptions {
-                package_name,
-                additional_properties: props,
-            };
-            let sdk = generate(&doc, target, &opts).map_err(|e| e.to_string())?;
 
-            if dry_run {
-                for rel in sdk.files.keys() {
-                    println!("{rel}");
-                }
-            } else {
-                fs::create_dir_all(&output).map_err(|e| {
-                    format!(
-                        "failed to create output directory `{}`: {e}",
-                        output.display()
-                    )
+            // Single-generator mode (optionally backed by `-c config.yaml|json`)
+            let file_cfg = match config.as_deref() {
+                Some(path) => Some(load_generator_config(path).map_err(|e| e.to_string())?),
+                None => None,
+            };
+
+            let resolved_input = input
+                .or_else(|| file_cfg.as_ref().and_then(|c| c.input_spec.clone()))
+                .ok_or_else(|| {
+                    "missing required `--input-spec` (`-i`) — pass `-i <spec>`, `-c <config>`, or provide `openapitools.json`"
+                        .to_string()
                 })?;
-                for (rel, content) in &sdk.files {
-                    let dest = safe_join(&output, rel)?;
-                    if let Some(parent) = dest.parent() {
-                        fs::create_dir_all(parent).map_err(|e| {
-                            format!("failed to create directory `{}`: {e}", parent.display())
-                        })?;
-                    }
-                    fs::write(&dest, content)
-                        .map_err(|e| format!("failed to write `{}`: {e}", dest.display()))?;
-                }
-            }
+            let resolved_generator = generator
+                .or_else(|| file_cfg.as_ref().and_then(|c| c.generator_name.clone()))
+                .ok_or_else(|| {
+                    "missing required `--generator-name` (`-g`) — pass `-g <target>` or set `generatorName` in config"
+                        .to_string()
+                })?;
+            let resolved_output = output
+                .or_else(|| file_cfg.as_ref().and_then(|c| c.output.clone()))
+                .unwrap_or_else(|| PathBuf::from("."));
 
-            for w in &sdk.warnings {
-                eprintln!("warning: {w}");
-            }
-            println!(
-                "Generated {} files ({} models, {} operations) for `{}` into {}",
-                sdk.files.len(),
-                sdk.models.len(),
-                sdk.operations.len(),
-                sdk.target,
-                output.display()
-            );
+            let mut props = file_cfg
+                .as_ref()
+                .map(|c| c.additional_properties.clone())
+                .unwrap_or_default();
+            props.extend(parse_key_value_list(&additional_properties));
+
+            let mut globals = file_cfg
+                .as_ref()
+                .map(|c| c.global_properties.clone())
+                .unwrap_or_default();
+            globals.extend(parse_key_value_list(&global_property));
+
+            let resolved_pkg =
+                package_name.or_else(|| file_cfg.as_ref().and_then(|c| c.package_name.clone()));
+            let resolved_tpl =
+                template_dir.or_else(|| file_cfg.as_ref().and_then(|c| c.template_dir.clone()));
+            let resolved_skip = skip_validate
+                || file_cfg
+                    .as_ref()
+                    .and_then(|c| c.skip_validate_spec)
+                    .unwrap_or(false);
+            let resolved_allow_outside = allow_outside_root
+                || file_cfg
+                    .as_ref()
+                    .and_then(|c| c.allow_outside_root)
+                    .unwrap_or(false);
+
+            let job = GenerationJob {
+                label: None,
+                input: resolved_input,
+                generator: resolved_generator,
+                output: resolved_output,
+                package_name: resolved_pkg,
+                additional_properties: props,
+                global_properties: globals,
+                template_dir: resolved_tpl,
+                skip_validate: resolved_skip,
+                allow_outside_root: resolved_allow_outside,
+                dry_run,
+            };
+            execute_job(&job)?;
             Ok(ExitCode::SUCCESS)
         }
     }

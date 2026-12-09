@@ -1,0 +1,382 @@
+openapi: 3.1.0
+info:
+  title: Stripe-Style Payments API
+  version: 2026-04-01
+  description: >
+    Enterprise payments API with cursor pagination, polymorphic discriminated webhook events,
+    expandable $ref unions, idempotency headers, and integer minor-unit currency amounts.
+servers:
+  - url: https://api.payments.example.com/v1
+security:
+  - bearerAuth: []
+paths:
+  /payment_intents:
+    get:
+      operationId: listPaymentIntents
+      tags: [PaymentIntents]
+      summary: List payment intents with cursor pagination
+      parameters:
+        - name: starting_after
+          in: query
+          schema:
+            type: string
+        - name: ending_before
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+        - name: customer
+          in: query
+          schema:
+            type: string
+        - name: expand
+          in: query
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        "200":
+          description: Paginated list of payment intents
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentIntentList"
+        "401":
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StripeErrorEnvelope"
+    post:
+      operationId: createPaymentIntent
+      tags: [PaymentIntents]
+      summary: Create a payment intent with idempotency key
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentIntentRequest"
+      responses:
+        "201":
+          description: Created payment intent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentIntent"
+        "402":
+          description: Card declined or payment required
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StripeErrorEnvelope"
+        "422":
+          description: Invalid parameters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StripeErrorEnvelope"
+  /payment_intents/{paymentIntentId}/capture:
+    post:
+      operationId: capturePaymentIntent
+      tags: [PaymentIntents]
+      summary: Capture an authorized payment intent
+      parameters:
+        - name: paymentIntentId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CapturePaymentIntentRequest"
+      responses:
+        "200":
+          description: Captured payment intent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentIntent"
+  /events:
+    get:
+      operationId: listEvents
+      tags: [Events]
+      summary: List polymorphic payment events
+      parameters:
+        - name: starting_after
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+        - name: types
+          in: query
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/EventType"
+      responses:
+        "200":
+          description: Paginated polymorphic events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventList"
+webhooks:
+  paymentIntentSucceeded:
+    post:
+      operationId: onPaymentIntentSucceeded
+      tags: [Webhooks]
+      summary: Webhook delivered when a payment intent succeeds
+      parameters:
+        - name: Stripe-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaymentEvent"
+      responses:
+        "200":
+          description: Acknowledged
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: APIKey
+  schemas:
+    PaymentStatus:
+      type: string
+      enum:
+        - requires_payment_method
+        - requires_confirmation
+        - requires_action
+        - processing
+        - requires_capture
+        - canceled
+        - succeeded
+    EventType:
+      type: string
+      enum:
+        - payment_intent.succeeded
+        - charge.refunded
+        - customer.subscription.updated
+    StripeCustomer:
+      type: object
+      required: [id, email, created]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+        name:
+          type: [string, "null"]
+        created:
+          type: integer
+          format: int64
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    ExpandableCustomer:
+      description: Either a customer ID string or an expanded StripeCustomer object
+      oneOf:
+        - type: string
+        - $ref: "#/components/schemas/StripeCustomer"
+    PaymentIntent:
+      type: object
+      required: [id, amount_cents, currency, status, created, livemode]
+      properties:
+        id:
+          type: string
+        amount_cents:
+          type: integer
+          format: int64
+          description: Amount in minor currency units (cents)
+        amount_received_cents:
+          type: integer
+          format: int64
+        application_fee_amount:
+          type: [integer, "null"]
+          format: int64
+        currency:
+          type: string
+        status:
+          $ref: "#/components/schemas/PaymentStatus"
+        customer:
+          $ref: "#/components/schemas/ExpandableCustomer"
+        description:
+          type: [string, "null"]
+        created:
+          type: integer
+          format: int64
+        livemode:
+          type: boolean
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    CreatePaymentIntentRequest:
+      type: object
+      required: [amount_cents, currency]
+      properties:
+        amount_cents:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        customer:
+          type: string
+        capture_method:
+          type: string
+          enum: [automatic, manual]
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    CapturePaymentIntentRequest:
+      type: object
+      properties:
+        amount_to_capture_cents:
+          type: integer
+          format: int64
+    PaymentIntentList:
+      type: object
+      required: [object, data, has_more, url]
+      properties:
+        object:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentIntent"
+        has_more:
+          type: boolean
+        url:
+          type: string
+    PaymentIntentSucceededData:
+      type: object
+      required: [event_type, payment_intent_id, amount_cents, currency]
+      properties:
+        event_type:
+          type: string
+        payment_intent_id:
+          type: string
+        amount_cents:
+          type: integer
+          format: int64
+        currency:
+          type: string
+    ChargeRefundedData:
+      type: object
+      required: [event_type, charge_id, amount_refunded_cents, reason]
+      properties:
+        event_type:
+          type: string
+        charge_id:
+          type: string
+        amount_refunded_cents:
+          type: integer
+          format: int64
+        reason:
+          type: [string, "null"]
+    SubscriptionUpdatedData:
+      type: object
+      required: [event_type, subscription_id, status, cancel_at_period_end]
+      properties:
+        event_type:
+          type: string
+        subscription_id:
+          type: string
+        status:
+          type: string
+        cancel_at_period_end:
+          type: boolean
+    EventPayload:
+      oneOf:
+        - $ref: "#/components/schemas/PaymentIntentSucceededData"
+        - $ref: "#/components/schemas/ChargeRefundedData"
+        - $ref: "#/components/schemas/SubscriptionUpdatedData"
+      discriminator:
+        propertyName: event_type
+        mapping:
+          payment_intent.succeeded: "#/components/schemas/PaymentIntentSucceededData"
+          charge.refunded: "#/components/schemas/ChargeRefundedData"
+          customer.subscription.updated: "#/components/schemas/SubscriptionUpdatedData"
+    PaymentEvent:
+      type: object
+      required: [id, type, created, livemode, data]
+      properties:
+        id:
+          type: string
+        type:
+          $ref: "#/components/schemas/EventType"
+        created:
+          type: integer
+          format: int64
+        livemode:
+          type: boolean
+        data:
+          $ref: "#/components/schemas/EventPayload"
+    EventList:
+      type: object
+      required: [object, data, has_more, url]
+      properties:
+        object:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/PaymentEvent"
+        has_more:
+          type: boolean
+        url:
+          type: string
+    StripeError:
+      type: object
+      required: [type, message]
+      properties:
+        type:
+          type: string
+        code:
+          type: [string, "null"]
+        message:
+          type: string
+        param:
+          type: [string, "null"]
+    StripeErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/StripeError"

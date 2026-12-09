@@ -121,3 +121,166 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn cli_openapitools_batch_global_property_dry_run_and_templates() {
+    let base = std::env::temp_dir().join("openapi-generator-rs-cli-pass2-test");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    let spec = fixture("01_petstore_crud.yaml").canonicalize().unwrap();
+
+    // Custom template directory (-t)
+    let tpl_dir = base.join("templates");
+    std::fs::create_dir_all(tpl_dir.join("files")).unwrap();
+    std::fs::write(
+        tpl_dir.join("license_header.txt"),
+        "SPDX-License-Identifier: MIT\nCustom Header for {{title}}",
+    )
+    .unwrap();
+    std::fs::write(
+        tpl_dir.join("README.mustache"),
+        "# Custom SDK: {{title}} ({{target}} / {{packageName}})\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tpl_dir.join("files/GENERATED_BY.txt.mustache"),
+        "target={{target}} version={{version}}",
+    )
+    .unwrap();
+
+    // openapitools.json batch config
+    let openapitools = serde_json::json!({
+        "$schema": "node_modules/@openapitools/openapi-generator-cli/config.schema.json",
+        "spaces": 2,
+        "generator-cli": {
+            "version": "7.10.0",
+            "generators": {
+                "ts-fetch": {
+                    "generatorName": "typescript-fetch",
+                    "inputSpec": spec.to_string_lossy(),
+                    "output": "./out/ts-fetch",
+                    "templateDir": "./templates"
+                },
+                "py-models": {
+                    "generatorName": "python",
+                    "inputSpec": spec.to_string_lossy(),
+                    "output": "./out/py-models",
+                    "globalProperty": "models",
+                    "additionalProperties": {
+                        "packageName": "pet_models_only"
+                    }
+                },
+                "rust-sdk": {
+                    "generatorName": "rust",
+                    "inputSpec": spec.to_string_lossy(),
+                    "output": "./out/rust-sdk",
+                    "packageName": "pet_rust_sdk"
+                }
+            }
+        }
+    });
+    let ot_path = base.join("openapitools.json");
+    std::fs::write(
+        &ot_path,
+        serde_json::to_string_pretty(&openapitools).unwrap(),
+    )
+    .unwrap();
+
+    // 1. --dry-run does not create output directories
+    let dry = Command::new(bin())
+        .args([
+            "generate",
+            "--openapitools",
+            ot_path.to_str().unwrap(),
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "dry-run failed: {}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    assert!(!base.join("out").exists(), "dry-run must not write files");
+
+    // 2. Auto-detect ./openapitools.json with `generate` (zero flags!)
+    let auto = Command::new(bin())
+        .arg("generate")
+        .current_dir(&base)
+        .output()
+        .unwrap();
+    assert!(
+        auto.status.success(),
+        "auto openapitools.json generate failed: {}",
+        String::from_utf8_lossy(&auto.stderr)
+    );
+
+    // Check ts-fetch template overrides
+    let ts_pet = std::fs::read_to_string(base.join("out/ts-fetch/models/Pet.ts")).unwrap();
+    assert!(ts_pet.contains("SPDX-License-Identifier: MIT"));
+    assert!(ts_pet.contains("Custom Header for Petstore CRUD"));
+    let ts_readme = std::fs::read_to_string(base.join("out/ts-fetch/README.md")).unwrap();
+    assert!(ts_readme.contains("# Custom SDK: Petstore CRUD (typescript-fetch"));
+    let ts_extra = std::fs::read_to_string(base.join("out/ts-fetch/GENERATED_BY.txt")).unwrap();
+    assert_eq!(ts_extra, "target=typescript-fetch version=1.4.0");
+
+    // Check py-models globalProperty=models filtered out APIs & supporting files
+    assert!(base
+        .join("out/py-models/pet_models_only/models/pet.py")
+        .is_file());
+    assert!(!base
+        .join("out/py-models/pet_models_only/apis/pet_api.py")
+        .exists());
+    assert!(!base.join("out/py-models/pyproject.toml").exists());
+
+    // Check rust-sdk
+    assert!(base.join("out/rust-sdk/Cargo.toml").is_file());
+    let cargo_toml = std::fs::read_to_string(base.join("out/rust-sdk/Cargo.toml")).unwrap();
+    assert!(cargo_toml.contains("name = \"pet_rust_sdk\""));
+
+    // 3. --generator-key runs only selected entry + -c YAML config + --skip-validate-spec
+    let key_run = Command::new(bin())
+        .args([
+            "batch",
+            ot_path.to_str().unwrap(),
+            "--generator-key",
+            "rust-sdk",
+            "--dry-run",
+        ])
+        .output()
+        .unwrap();
+    assert!(key_run.status.success());
+    let stdout = String::from_utf8_lossy(&key_run.stdout);
+    assert!(stdout.contains("[rust-sdk] Cargo.toml"));
+    assert!(!stdout.contains("[ts-fetch]"));
+
+    let cfg_yaml = base.join("gen.yaml");
+    std::fs::write(
+        &cfg_yaml,
+        format!(
+            "generatorName: go\ninputSpec: {}\noutput: ./out/go-from-cfg\npackageName: petgo\nglobalProperty: models,apis\n",
+            spec.display()
+        ),
+    )
+    .unwrap();
+    let cfg_run = Command::new(bin())
+        .args([
+            "generate",
+            "-c",
+            cfg_yaml.to_str().unwrap(),
+            "--skip-validate-spec",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        cfg_run.status.success(),
+        "config yaml generate failed: {}",
+        String::from_utf8_lossy(&cfg_run.stderr)
+    );
+    assert!(base.join("out/go-from-cfg/model_pet.go").is_file());
+    assert!(base.join("out/go-from-cfg/api_pet.go").is_file());
+    assert!(!base.join("out/go-from-cfg/go.mod").exists());
+
+    let _ = std::fs::remove_dir_all(&base);
+}

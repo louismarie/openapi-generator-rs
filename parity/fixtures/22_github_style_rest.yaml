@@ -1,0 +1,429 @@
+openapi: 3.0.3
+info:
+  title: GitHub-Style REST API
+  version: 2026-03-15
+  description: >
+    Code hosting REST API exercising Link-header pagination, deeply nested repo/PR/issue schemas,
+    exploded and CSV query enum arrays, 204 No Content, and 304 Not Modified conditional requests.
+servers:
+  - url: https://api.codehost.example.com
+security:
+  - bearerAuth: []
+paths:
+  /repos/{owner}/{repo}:
+    get:
+      operationId: getRepo
+      tags: [Repos]
+      summary: Fetch repository metadata with conditional ETag support
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Repository details
+          headers:
+            ETag:
+              schema:
+                type: string
+            X-RateLimit-Remaining:
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RepoDetail"
+        "304":
+          description: Not Modified
+        "404":
+          description: Repository not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorPayload"
+  /repos/{owner}/{repo}/pulls:
+    get:
+      operationId: listPullRequests
+      tags: [PullRequests]
+      summary: List pull requests with Link-header pagination and exploded/CSV enum arrays
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: state
+          in: query
+          schema:
+            $ref: "#/components/schemas/PullState"
+        - name: labels
+          in: query
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/ReviewStatus"
+        - name: sort_fields
+          in: query
+          explode: false
+          schema:
+            type: array
+            items:
+              $ref: "#/components/schemas/SortField"
+        - name: page
+          in: query
+          schema:
+            type: integer
+            default: 1
+        - name: per_page
+          in: query
+          schema:
+            type: integer
+            default: 30
+        - name: If-None-Match
+          in: header
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Array of pull requests
+          headers:
+            Link:
+              description: RFC 5988 pagination link header
+              schema:
+                type: string
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PullRequest"
+        "304":
+          description: Not Modified
+        "422":
+          description: Validation failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorPayload"
+    post:
+      operationId: createPullRequest
+      tags: [PullRequests]
+      summary: Open a pull request
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePullRequestBody"
+      responses:
+        "201":
+          description: Created pull request
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PullRequest"
+        "422":
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorPayload"
+  /repos/{owner}/{repo}/pulls/{pullNumber}/reviews/{reviewId}:
+    delete:
+      operationId: deletePendingReview
+      tags: [PullRequests]
+      summary: Delete a pending pull request review (204 No Content)
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: pullNumber
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int32
+        - name: reviewId
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        "204":
+          description: No Content
+        "403":
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorPayload"
+  /user/starred/{owner}/{repo}:
+    put:
+      operationId: starRepo
+      tags: [Activity]
+      summary: Star a repository (204 No Content)
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: repo
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Starred
+        "304":
+          description: Already starred
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    PullState:
+      type: string
+      enum: [open, closed, all]
+    ReviewStatus:
+      type: string
+      enum: [approved, changes_requested, commented, dismissed]
+    SortField:
+      type: string
+      enum: [created, updated, popularity, long_running]
+    GitUser:
+      type: object
+      required: [id, login, html_url]
+      properties:
+        id:
+          type: integer
+          format: int64
+        login:
+          type: string
+        avatar_url:
+          type: string
+          nullable: true
+        html_url:
+          type: string
+        site_admin:
+          type: boolean
+    RepoPermissions:
+      type: object
+      required: [admin, push, pull]
+      properties:
+        admin:
+          type: boolean
+        maintain:
+          type: boolean
+        push:
+          type: boolean
+        triage:
+          type: boolean
+        pull:
+          type: boolean
+    RepoDetail:
+      type: object
+      required: [id, name, full_name, private, owner, default_branch, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        full_name:
+          type: string
+        private:
+          type: boolean
+        description:
+          type: string
+          nullable: true
+        owner:
+          $ref: "#/components/schemas/GitUser"
+        default_branch:
+          type: string
+        stargazers_count:
+          type: integer
+        topics:
+          type: array
+          items:
+            type: string
+        permissions:
+          $ref: "#/components/schemas/RepoPermissions"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CommitSummary:
+      type: object
+      required: [sha, message, author]
+      properties:
+        sha:
+          type: string
+        message:
+          type: string
+        author:
+          $ref: "#/components/schemas/GitUser"
+        verified:
+          type: boolean
+    BranchRef:
+      type: object
+      required: [label, ref, sha]
+      properties:
+        label:
+          type: string
+        ref:
+          type: string
+        sha:
+          type: string
+        user:
+          $ref: "#/components/schemas/GitUser"
+        repo:
+          $ref: "#/components/schemas/RepoDetail"
+        head_commit:
+          $ref: "#/components/schemas/CommitSummary"
+    IssueLabel:
+      type: object
+      required: [id, name, color]
+      properties:
+        id:
+          type: integer
+          format: int64
+        name:
+          type: string
+        color:
+          type: string
+        description:
+          type: string
+          nullable: true
+    Milestone:
+      type: object
+      required: [id, number, title, state]
+      properties:
+        id:
+          type: integer
+          format: int64
+        number:
+          type: integer
+        title:
+          type: string
+        state:
+          $ref: "#/components/schemas/PullState"
+        due_on:
+          type: string
+          format: date-time
+          nullable: true
+    PullRequest:
+      type: object
+      required: [id, number, state, title, user, head, base, draft, created_at, updated_at]
+      properties:
+        id:
+          type: integer
+          format: int64
+        number:
+          type: integer
+        state:
+          $ref: "#/components/schemas/PullState"
+        title:
+          type: string
+        body:
+          type: string
+          nullable: true
+        user:
+          $ref: "#/components/schemas/GitUser"
+        assignees:
+          type: array
+          items:
+            $ref: "#/components/schemas/GitUser"
+        labels:
+          type: array
+          items:
+            $ref: "#/components/schemas/IssueLabel"
+        milestone:
+          allOf:
+            - $ref: "#/components/schemas/Milestone"
+          nullable: true
+        head:
+          $ref: "#/components/schemas/BranchRef"
+        base:
+          $ref: "#/components/schemas/BranchRef"
+        draft:
+          type: boolean
+        merged_at:
+          type: string
+          format: date-time
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    CreatePullRequestBody:
+      type: object
+      required: [title, head, base]
+      properties:
+        title:
+          type: string
+        head:
+          type: string
+        base:
+          type: string
+        body:
+          type: string
+        draft:
+          type: boolean
+    ApiErrorPayload:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+        documentation_url:
+          type: string
+        errors:
+          type: array
+          items:
+            type: string

@@ -13,6 +13,7 @@
 
 pub mod bundle;
 pub mod codegen;
+pub mod config;
 pub mod error;
 pub mod ir;
 pub mod loader;
@@ -22,6 +23,11 @@ pub mod pointer;
 pub mod validate;
 
 pub use bundle::{load_spec_from_path, LoadOptions};
+pub use config::{
+    load_generator_config, load_openapitools_config, parse_generator_config_str,
+    parse_key_value_list, parse_openapitools_config, BatchGeneratorEntry, GeneratorFileConfig,
+    OpenApiToolsConfig, TemplateOverrides,
+};
 pub use error::{GeneratorError, Result};
 pub use ir::Ir;
 pub use loader::parse_spec;
@@ -98,11 +104,17 @@ impl std::fmt::Display for Target {
     }
 }
 
-/// Generator options (`--package-name`, `--additional-properties k=v`).
+/// Generator options (`--package-name`, `--additional-properties k=v`,
+/// `--global-property models,apis`, `--template-dir <dir>`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GeneratorOptions {
     pub package_name: Option<String>,
+    #[serde(default)]
     pub additional_properties: BTreeMap<String, String>,
+    #[serde(default)]
+    pub global_properties: BTreeMap<String, String>,
+    #[serde(default)]
+    pub template_overrides: TemplateOverrides,
 }
 
 impl GeneratorOptions {
@@ -132,6 +144,8 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::Go => codegen::go::generate(ir, opts),
         Target::Rust => codegen::rust_client::generate(ir, opts),
     }?;
+    config::apply_template_overrides(&mut sdk, ir, target, opts);
+    config::apply_global_properties(&mut sdk, target, opts);
     sdk.warnings.extend(ir.warnings.iter().cloned());
     Ok(sdk)
 }

@@ -5,9 +5,7 @@
 use super::{banner_lines, model_inline_enums, Code};
 use crate::error::Result;
 use crate::ir::*;
-use crate::naming::{
-    comment_text, dedupe, dq_string, enum_member_pascal, pascal_case, snake_case, starts_with_digit,
-};
+use crate::naming::{comment_text, dedupe, dq_string, pascal_case, snake_case, starts_with_digit};
 use crate::{GeneratedSdk, GeneratorOptions};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -252,11 +250,23 @@ fn rs_field_name(raw: &str) -> String {
 }
 
 fn rs_variant_name(raw: &str, numeric: bool) -> String {
-    let mut v = enum_member_pascal(raw, numeric);
+    if numeric {
+        let mut s = String::from("Number");
+        for ch in raw.chars() {
+            match ch {
+                '-' => s.push_str("Minus"),
+                '.' => s.push_str("Dot"),
+                c if c.is_ascii_alphanumeric() => s.push(c),
+                _ => {}
+            }
+        }
+        return s;
+    }
+    let mut v = pascal_case(raw);
     if v.is_empty() {
         v = "Empty".to_string();
     }
-    if starts_with_digit(&v) || v.starts_with('_') {
+    if starts_with_digit(&v) {
         v = format!("V{v}");
     }
     if RUST_KEYWORDS.contains(&v.as_str()) || v == "Self" {
@@ -1529,77 +1539,97 @@ impl<'a> Rs<'a> {
         }
 
         // Body
-        c.line("let mut body: Option<Vec<u8>> = None;");
-        if let Some(b) = &op.body {
-            c.line(format!(
-                "headers.insert(\"Content-Type\".to_string(), {}.to_string());",
-                dq_string(&b.content_type)
-            ));
-            match b.kind {
-                BodyKind::Json => {
-                    if let Some(p) = params.iter().find(|p| matches!(p.slot, RsSlot::Body)) {
-                        let is_direct =
-                            p.required && (!p.ty.nullable || matches!(p.ty.kind, TypeKind::Any));
-                        if is_direct {
-                            c.line(format!(
-                                "body = Some(serde_json::to_vec(&{}).map_err(ApiError::Serde)?);",
-                                p.name
-                            ));
+        match &op.body {
+            None => {
+                c.line("let body: Option<Vec<u8>> = None;");
+            }
+            Some(b) => {
+                c.line(format!(
+                    "headers.insert(\"Content-Type\".to_string(), {}.to_string());",
+                    dq_string(&b.content_type)
+                ));
+                match b.kind {
+                    BodyKind::Json => {
+                        if let Some(p) = params.iter().find(|p| matches!(p.slot, RsSlot::Body)) {
+                            let is_direct = p.required
+                                && (!p.ty.nullable || matches!(p.ty.kind, TypeKind::Any));
+                            if is_direct {
+                                c.line(format!(
+                                    "let body: Option<Vec<u8>> = Some(serde_json::to_vec(&{}).map_err(ApiError::Serde)?);",
+                                    p.name
+                                ));
+                            } else {
+                                c.line(format!(
+                                    "let body: Option<Vec<u8>> = match {}.as_ref() {{",
+                                    p.name
+                                ));
+                                c.indent();
+                                c.line("Some(_b) => Some(serde_json::to_vec(_b).map_err(ApiError::Serde)?),");
+                                c.line("None => None,");
+                                c.dedent();
+                                c.line("};");
+                            }
                         } else {
-                            c.line(format!("if let Some(ref _b) = {} {{", p.name));
-                            c.indent();
-                            c.line(
-                                "body = Some(serde_json::to_vec(_b).map_err(ApiError::Serde)?);",
-                            );
-                            c.dedent();
-                            c.line("}");
+                            c.line("let body: Option<Vec<u8>> = None;");
                         }
                     }
-                }
-                BodyKind::Binary => {
-                    if let Some(p) = params.iter().find(|p| matches!(p.slot, RsSlot::Body)) {
-                        let is_direct = p.required && !p.ty.nullable;
-                        if is_direct {
-                            c.line(format!("body = Some({});", p.name));
+                    BodyKind::Binary => {
+                        if let Some(p) = params.iter().find(|p| matches!(p.slot, RsSlot::Body)) {
+                            let is_direct = p.required && !p.ty.nullable;
+                            if is_direct {
+                                c.line(format!("let body: Option<Vec<u8>> = Some({});", p.name));
+                            } else {
+                                c.line(format!("let body: Option<Vec<u8>> = {};", p.name));
+                            }
                         } else {
-                            c.line(format!("body = {};", p.name));
+                            c.line("let body: Option<Vec<u8>> = None;");
                         }
                     }
-                }
-                BodyKind::Text => {
-                    if let Some(p) = params.iter().find(|p| matches!(p.slot, RsSlot::Body)) {
-                        let is_direct = p.required && !p.ty.nullable;
-                        if is_direct {
-                            c.line(format!("body = Some({}.into_bytes());", p.name));
+                    BodyKind::Text => {
+                        if let Some(p) = params.iter().find(|p| matches!(p.slot, RsSlot::Body)) {
+                            let is_direct = p.required && !p.ty.nullable;
+                            if is_direct {
+                                c.line(format!(
+                                    "let body: Option<Vec<u8>> = Some({}.into_bytes());",
+                                    p.name
+                                ));
+                            } else {
+                                c.line(format!(
+                                    "let body: Option<Vec<u8>> = {}.map(|s| s.into_bytes());",
+                                    p.name
+                                ));
+                            }
                         } else {
-                            c.line(format!("body = {}.map(|s| s.into_bytes());", p.name));
+                            c.line("let body: Option<Vec<u8>> = None;");
                         }
                     }
-                }
-                BodyKind::Multipart | BodyKind::FormUrlEncoded => {
-                    c.line("let mut form_pairs: Vec<String> = Vec::new();");
-                    for p in &params {
-                        let RsSlot::Form(f) = p.slot else { continue };
-                        let is_direct = p.required && !p.ty.nullable;
-                        if is_direct {
-                            let s = self.form_val_expr(&p.ty, &p.name);
-                            c.line(format!(
-                                "form_pairs.push(format!(\"{}={{}}\", urlencode(&{s})));",
-                                f.name
-                            ));
-                        } else {
-                            c.line(format!("if let Some(ref _v) = {} {{", p.name));
-                            c.indent();
-                            let s = self.form_val_expr(&p.ty, "_v");
-                            c.line(format!(
-                                "form_pairs.push(format!(\"{}={{}}\", urlencode(&{s})));",
-                                f.name
-                            ));
-                            c.dedent();
-                            c.line("}");
+                    BodyKind::Multipart | BodyKind::FormUrlEncoded => {
+                        c.line("let mut form_pairs: Vec<String> = Vec::new();");
+                        for p in &params {
+                            let RsSlot::Form(f) = p.slot else { continue };
+                            let is_direct = p.required && !p.ty.nullable;
+                            if is_direct {
+                                let s = self.form_val_expr(&p.ty, &p.name);
+                                c.line(format!(
+                                    "form_pairs.push(format!(\"{}={{}}\", urlencode(&{s})));",
+                                    f.name
+                                ));
+                            } else {
+                                c.line(format!("if let Some(ref _v) = {} {{", p.name));
+                                c.indent();
+                                let s = self.form_val_expr(&p.ty, "_v");
+                                c.line(format!(
+                                    "form_pairs.push(format!(\"{}={{}}\", urlencode(&{s})));",
+                                    f.name
+                                ));
+                                c.dedent();
+                                c.line("}");
+                            }
                         }
+                        c.line(
+                            "let body: Option<Vec<u8>> = Some(form_pairs.join(\"&\").into_bytes());",
+                        );
                     }
-                    c.line("body = Some(form_pairs.join(\"&\").into_bytes());");
                 }
             }
         }

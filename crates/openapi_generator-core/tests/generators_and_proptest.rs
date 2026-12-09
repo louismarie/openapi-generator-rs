@@ -18,7 +18,7 @@ fn load_fixture(name: &str) -> Value {
 }
 
 #[test]
-fn all_20_fixtures_generate_deterministically_for_all_five_targets() {
+fn all_24_fixtures_generate_deterministically_for_all_five_targets() {
     let fixtures = [
         "01_petstore_crud.yaml",
         "02_billing_invoicing.json",
@@ -40,6 +40,10 @@ fn all_20_fixtures_generate_deterministically_for_all_five_targets() {
         "18_webhooks_31.yaml",
         "19_deep_polymorphism.json",
         "20_formats_and_edge_cases.yaml",
+        "21_stripe_style_payments.yaml",
+        "22_github_style_rest.yaml",
+        "23_oauth2_and_cookie_auth.yaml",
+        "24_openapitools_batch_config/openapi.yaml",
     ];
     let opts = GeneratorOptions::default();
     for name in fixtures {
@@ -131,7 +135,7 @@ fn package_name_option_respected_for_python_and_go() {
     let doc = load_fixture("01_petstore_crud.yaml");
     let opts = GeneratorOptions {
         package_name: Some("pet_sdk".to_string()),
-        additional_properties: Default::default(),
+        ..GeneratorOptions::default()
     };
     let py = generate(&doc, Target::Python, &opts).unwrap();
     assert!(py.files.contains_key("pet_sdk/__init__.py"));
@@ -210,6 +214,7 @@ fn python_pydantic_v2_option_emits_basemodel_and_field_aliases() {
     let opts = GeneratorOptions {
         package_name: Some("billing_pyd".to_string()),
         additional_properties: props,
+        ..GeneratorOptions::default()
     };
     let sdk = generate(&doc, Target::Python, &opts).unwrap();
     let money = sdk.files.get("billing_pyd/models/money.py").unwrap();
@@ -440,5 +445,74 @@ proptest! {
             let b = generate(&spec, target, &opts).expect("valid spec must generate deterministically");
             prop_assert_eq!(a, b);
         }
+    }
+
+    #[test]
+    fn arbitrary_config_text_never_panics(input in "\\PC{0,256}") {
+        let _ = openapi_generator_core::parse_openapitools_config(&input, std::path::Path::new("."));
+        let _ = openapi_generator_core::parse_generator_config_str(&input, std::path::Path::new("."));
+    }
+}
+
+#[test]
+fn global_property_and_template_overrides_work_across_all_targets() {
+    let doc = load_fixture("01_petstore_crud.yaml");
+
+    // 1. --global-property models emits only models
+    let mut gp = std::collections::BTreeMap::new();
+    gp.insert("models".to_string(), String::new());
+    let opts_models = GeneratorOptions {
+        global_properties: gp,
+        ..GeneratorOptions::default()
+    };
+    let ts_models = generate(&doc, Target::TypescriptFetch, &opts_models).unwrap();
+    assert!(!ts_models.files.contains_key("runtime.ts"));
+    assert!(!ts_models.files.contains_key("apis/PetApi.ts"));
+    assert!(ts_models.files.contains_key("models/Pet.ts"));
+    assert!(ts_models.operations.is_empty());
+
+    // 2. --global-property models=Pet:Category filters to selected models
+    let mut gp_sel = std::collections::BTreeMap::new();
+    gp_sel.insert("models".to_string(), "Pet:Category".to_string());
+    let opts_sel = GeneratorOptions {
+        global_properties: gp_sel,
+        ..GeneratorOptions::default()
+    };
+    let ts_sel = generate(&doc, Target::TypescriptFetch, &opts_sel).unwrap();
+    assert!(ts_sel.files.contains_key("models/Pet.ts"));
+    assert!(ts_sel.files.contains_key("models/Category.ts"));
+    assert!(!ts_sel.files.contains_key("models/Order.ts"));
+
+    // 3. Template overrides inject header, model/api preamble, and custom README across all 5 targets
+    let overrides = openapi_generator_core::TemplateOverrides {
+        header: Some(
+            "Copyright (c) 2026 {{title}} Contributors\nSPDX-License-Identifier: MIT".to_string(),
+        ),
+        model_preamble: Some("// custom model preamble for {{target}}".to_string()),
+        api_preamble: Some("// custom api preamble for {{target}}".to_string()),
+        readme: Some(
+            "# Custom {{title}} ({{target}}) v{{version}} — {{modelCount}} models".to_string(),
+        ),
+        extra_files: std::collections::BTreeMap::from([(
+            "NOTICE.txt".to_string(),
+            "Generated for {{title}} ({{target}})".to_string(),
+        )]),
+    };
+    let opts_tpl = GeneratorOptions {
+        template_overrides: overrides,
+        ..GeneratorOptions::default()
+    };
+    for target in Target::ALL {
+        let sdk = generate(&doc, target, &opts_tpl).unwrap();
+        let readme = sdk.files.get("README.md").expect("README.md present");
+        assert!(readme.contains("# Custom Petstore CRUD"));
+        assert!(readme.contains(target.name()));
+        assert_eq!(
+            sdk.files.get("NOTICE.txt").map(String::as_str),
+            Some(format!("Generated for Petstore CRUD ({})", target.name()).as_str())
+        );
+        // Deterministic with overrides applied
+        let sdk2 = generate(&doc, target, &opts_tpl).unwrap();
+        assert_eq!(sdk, sdk2);
     }
 }

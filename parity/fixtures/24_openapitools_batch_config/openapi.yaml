@@ -1,0 +1,172 @@
+openapi: 3.1.0
+info:
+  title: Fulfillment Batch Platform API
+  version: 3.0.0
+  description: >
+    Multi-language SDK batch fixture paired with openapitools.json and custom template overrides.
+servers:
+  - url: https://fulfillment.example.com/api/v3
+security:
+  - bearerAuth: []
+paths:
+  /shipments:
+    get:
+      operationId: listShipments
+      tags: [Shipments]
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ShipmentStatus"
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Shipment list page
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShipmentPage"
+    post:
+      operationId: createShipment
+      tags: [Shipments]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateShipmentRequest"
+      responses:
+        "201":
+          description: Shipment created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shipment"
+  /shipments/{shipmentId}:
+    get:
+      operationId: getShipment
+      tags: [Shipments]
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Shipment details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Shipment"
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+    delete:
+      operationId: cancelShipment
+      tags: [Shipments]
+      parameters:
+        - name: shipmentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: Canceled
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    ShipmentStatus:
+      type: string
+      enum: [pending, packed, in_transit, delivered, canceled]
+    Parcel:
+      type: object
+      required: [sku, quantity, weight_grams]
+      properties:
+        sku:
+          type: string
+        quantity:
+          type: integer
+        weight_grams:
+          type: integer
+          format: int64
+    Shipment:
+      type: object
+      required: [id, tracking_number, status, parcels, total_cost, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        tracking_number:
+          type: string
+        status:
+          $ref: "#/components/schemas/ShipmentStatus"
+        parcels:
+          type: array
+          items:
+            $ref: "#/components/schemas/Parcel"
+        total_cost:
+          type: string
+          format: decimal
+        delivered_at:
+          type: [string, "null"]
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    CreateShipmentRequest:
+      type: object
+      required: [warehouse_id, parcels]
+      properties:
+        warehouse_id:
+          type: string
+        parcels:
+          type: array
+          items:
+            $ref: "#/components/schemas/Parcel"
+        priority:
+          type: boolean
+    ShipmentPage:
+      type: object
+      required: [items, has_more]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Shipment"
+        next_cursor:
+          type: [string, "null"]
+        has_more:
+          type: boolean
+    ProblemDetail:
+      type: object
+      required: [title, status]
+      properties:
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: [string, "null"]

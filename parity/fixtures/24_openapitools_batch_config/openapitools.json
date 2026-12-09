@@ -1,0 +1,44 @@
+{
+  "$schema": "node_modules/@openapitools/openapi-generator-cli/config.schema.json",
+  "spaces": 2,
+  "generator-cli": {
+    "version": "7.10.0",
+    "generators": {
+      "ts-fetch": {
+        "generatorName": "typescript-fetch",
+        "inputSpec": "./openapi.yaml",
+        "output": "../../tmp/batch-24/ts-fetch",
+        "templateDir": "./templates"
+      },
+      "ts-axios": {
+        "generatorName": "typescript-axios",
+        "inputSpec": "./openapi.yaml",
+        "output": "../../tmp/batch-24/ts-axios",
+        "templateDir": "./templates"
+      },
+      "python": {
+        "generatorName": "python",
+        "inputSpec": "./openapi.yaml",
+        "output": "../../tmp/batch-24/python",
+        "additionalProperties": {
+          "packageName": "fulfillment_sdk"
+        },
+        "templateDir": "./templates"
+      },
+      "go": {
+        "generatorName": "go",
+        "inputSpec": "./openapi.yaml",
+        "output": "../../tmp/batch-24/go",
+        "packageName": "fulfillment",
+        "templateDir": "./templates"
+      },
+      "rust": {
+        "generatorName": "rust",
+        "inputSpec": "./openapi.yaml",
+        "output": "../../tmp/batch-24/rust",
+        "packageName": "fulfillment_rs",
+        "templateDir": "./templates"
+      }
+    }
+  }
+}

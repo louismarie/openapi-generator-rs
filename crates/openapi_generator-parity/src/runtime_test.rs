@@ -1,5 +1,5 @@
-//! Live local mock HTTP server + end-to-end runtime execution parity tests for generated
-//! `typescript-fetch`, `typescript-axios`, and `python` SDKs.
+//! Live local mock HTTP server + end-to-end runtime execution parity tests for all 5 generated
+//! SDK targets: `typescript-fetch`, `typescript-axios`, `python`, `go`, and `rust`.
 //!
 //! Uses pure Rust `std::net::TcpListener` on `127.0.0.1:0` (zero external network traffic).
 
@@ -551,9 +551,13 @@ fn generate_fixture_sdk(
     write_sdk_files(dir, &sdk.files)
 }
 
-/// Run the full end-to-end live mock HTTP runtime execution suite for
-/// `typescript-fetch`, `typescript-axios`, and `python`.
-pub fn run_runtime_contract_suite(tsc_bin: Option<&Path>) -> Vec<RuntimeTestResult> {
+/// Run the full end-to-end live mock HTTP runtime execution suite across all 5 targets:
+/// `typescript-fetch`, `typescript-axios`, `python`, `go`, and `rust`.
+pub fn run_runtime_contract_suite(
+    tsc_bin: Option<&Path>,
+    local_go: bool,
+    docker_go_img: Option<&str>,
+) -> Vec<RuntimeTestResult> {
     let mut results = Vec::new();
     let server = match MockServer::start() {
         Ok(s) => s,
@@ -574,7 +578,7 @@ pub fn run_runtime_contract_suite(tsc_bin: Option<&Path>) -> Vec<RuntimeTestResu
     let _ = fs::remove_dir_all(&tmp_root);
     let _ = fs::create_dir_all(&tmp_root);
 
-    // 1. TypeScript-fetch live execution via Node
+    // 1 & 2. TypeScript-fetch + TypeScript-axios live execution via Node
     if let Some(tsc) = tsc_bin {
         results.push(run_ts_fetch_live(&server, &tmp_root, tsc));
         results.push(run_ts_axios_live(&server, &tmp_root, tsc));
@@ -589,8 +593,14 @@ pub fn run_runtime_contract_suite(tsc_bin: Option<&Path>) -> Vec<RuntimeTestResu
         });
     }
 
-    // 2. Python live execution via python3
+    // 3. Python live execution via python3
     results.push(run_python_live(&server, &tmp_root));
+
+    // 4. Go live execution via local `go test` or Docker `golang` with `--network host`
+    results.push(run_go_live(&server, &tmp_root, local_go, docker_go_img));
+
+    // 5. Rust live execution via offline `cargo test` with real TCP HTTP/1.1 transport
+    results.push(run_rust_live(&server, &tmp_root));
 
     results
 }
@@ -1048,7 +1058,7 @@ fn run_python_live(server: &MockServer, tmp_root: &Path) -> RuntimeTestResult {
     ] {
         let opts = GeneratorOptions {
             package_name: Some(pkg.to_string()),
-            additional_properties: BTreeMap::new(),
+            ..GeneratorOptions::default()
         };
         if let Err(e) = generate_fixture_sdk(rel, Target::Python, &opts, &base_dir.join(pkg)) {
             return RuntimeTestResult {
@@ -1281,6 +1291,768 @@ assert got_typed_422, "expected typed 422 ValidationError model"
             requests_verified: 0,
             elapsed_ms,
             detail: format!("failed to launch python3: {e}"),
+        },
+    }
+}
+
+fn run_go_live(
+    server: &MockServer,
+    tmp_root: &Path,
+    local_go: bool,
+    docker_go_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore+billing+auth".to_string();
+    if !local_go && docker_go_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: "go".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "neither local `go` nor Docker golang image available".to_string(),
+        };
+    }
+
+    let base_dir = tmp_root.join("go");
+    for (pkg, rel) in [
+        ("petstore", "fixtures/01_petstore_crud.yaml"),
+        ("billing", "fixtures/02_billing_invoicing.json"),
+        ("auth", "fixtures/09_security_schemes.json"),
+    ] {
+        let mut props = BTreeMap::new();
+        props.insert(
+            "moduleName".to_string(),
+            format!("example.com/runtime/{pkg}"),
+        );
+        let opts = GeneratorOptions {
+            package_name: Some(pkg.to_string()),
+            additional_properties: props,
+            ..GeneratorOptions::default()
+        };
+        if let Err(e) = generate_fixture_sdk(rel, Target::Go, &opts, &base_dir.join(pkg)) {
+            return RuntimeTestResult {
+                suite,
+                target: "go".to_string(),
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: e,
+            };
+        }
+    }
+
+    let go_mod = r#"module example.com/runtime
+
+go 1.21
+
+require (
+	example.com/runtime/petstore v0.0.0
+	example.com/runtime/billing v0.0.0
+	example.com/runtime/auth v0.0.0
+)
+
+replace (
+	example.com/runtime/petstore => ./petstore
+	example.com/runtime/billing => ./billing
+	example.com/runtime/auth => ./auth
+)
+"#;
+
+    let go_test = r#"package runtime_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"time"
+
+	"example.com/runtime/auth"
+	"example.com/runtime/billing"
+	"example.com/runtime/petstore"
+)
+
+func TestLiveHttpContracts(t *testing.T) {
+	baseURL := os.Getenv("MOCK_BASE_URL")
+	if baseURL == "" {
+		t.Fatal("MOCK_BASE_URL not set")
+	}
+	ctx := context.Background()
+
+	// ---- 1. Petstore CRUD ----
+	petCfg := petstore.NewConfiguration()
+	petCfg.Servers = []petstore.ServerConfiguration{{URL: baseURL}}
+	petClient := petstore.NewAPIClient(petCfg)
+
+	pets, resp, err := petClient.PetAPI.ListPets(ctx).
+		Limit(10).
+		Status([]petstore.PetStatus{petstore.PET_STATUS_AVAILABLE, petstore.PET_STATUS_PENDING}).
+		XRequestID("req-go-01").
+		Execute()
+	if err != nil {
+		t.Fatalf("ListPets failed: %v", err)
+	}
+	if resp.StatusCode != 200 || len(pets) != 1 || pets[0].Name != "Rex" {
+		t.Fatalf("unexpected ListPets result: status=%d pets=%+v", resp.StatusCode, pets)
+	}
+	if pets[0].GetBirthDate() != "2023-05-14" {
+		t.Fatalf("unexpected birthDate: %q", pets[0].GetBirthDate())
+	}
+
+	newPet := petstore.NewNewPet("Mochi")
+	newPet.SetPhotoUrls([]string{"https://img.example.com/mochi.jpg"})
+	newPet.SetStatus(petstore.PET_STATUS_AVAILABLE)
+	cat := petstore.NewCategory()
+	cat.SetId(2)
+	cat.SetName("Cats")
+	newPet.SetCategory(*cat)
+	created, resp, err := petClient.PetAPI.CreatePet(ctx).NewPet(*newPet).Execute()
+	if err != nil {
+		t.Fatalf("CreatePet failed: %v", err)
+	}
+	if resp.StatusCode != 201 || created.GetId() != 42 || created.Name != "Mochi" {
+		t.Fatalf("unexpected CreatePet result: status=%d pet=%+v", resp.StatusCode, created)
+	}
+
+	// Verify 404 GenericOpenAPIError
+	_, resp404, err404 := petClient.PetAPI.GetPetById(ctx, 999).Execute()
+	if err404 == nil {
+		t.Fatal("expected 404 error from GetPetById(999)")
+	}
+	var petErr *petstore.GenericOpenAPIError
+	if !errors.As(err404, &petErr) || petErr.StatusCode() != 404 || resp404.StatusCode != 404 {
+		t.Fatalf("expected GenericOpenAPIError(404), got %T (%v)", err404, err404)
+	}
+
+	shipDate := time.Date(2026, 6, 15, 10, 30, 0, 0, time.UTC)
+	orderReq := petstore.NewOrder()
+	orderReq.SetPetId(42)
+	orderReq.SetQuantity(2)
+	orderReq.SetShipDate(shipDate)
+	orderReq.SetComplete(false)
+	order, _, err := petClient.StoreAPI.PlaceOrder(ctx).Order(*orderReq).Execute()
+	if err != nil {
+		t.Fatalf("PlaceOrder failed: %v", err)
+	}
+	if !order.GetShipDate().Equal(shipDate) || !order.GetComplete() {
+		t.Fatalf("unexpected PlaceOrder result: %+v", order)
+	}
+
+	// ---- 2. Billing / Invoicing ----
+	billCfg := billing.NewConfiguration()
+	billCfg.Servers = []billing.ServerConfiguration{{URL: baseURL}}
+	billClient := billing.NewAPIClient(billCfg)
+
+	page, _, err := billClient.InvoicesAPI.ListInvoices(ctx).
+		PageSize(25).
+		Status(billing.INVOICE_STATUS_OPEN).
+		Execute()
+	if err != nil {
+		t.Fatalf("ListInvoices failed: %v", err)
+	}
+	if !page.PageInfo.HasMore || len(page.Data) != 1 || page.Data[0].Subtotal.AmountMinor != 14700 {
+		t.Fatalf("unexpected ListInvoices result: %+v", page)
+	}
+
+	finalized, _, err := billClient.InvoicesAPI.FinalizeInvoice(ctx, "inv-new-002").
+		IdempotencyKey("idem-go-99").
+		Execute()
+	if err != nil {
+		t.Fatalf("FinalizeInvoice failed: %v", err)
+	}
+	if finalized.Status != billing.INVOICE_STATUS_OPEN {
+		t.Fatalf("unexpected finalized status: %q", finalized.Status)
+	}
+
+	draft := billing.NewInvoiceDraft(billing.CURRENCY_EUR, "11111111-2222-3333-4444-555555555555", []billing.LineItem{})
+	draft.SetMemo("TRIGGER_422")
+	_, resp422, err422 := billClient.InvoicesAPI.CreateInvoice(ctx).InvoiceDraft(*draft).Execute()
+	if err422 == nil {
+		t.Fatal("expected 422 error from CreateInvoice")
+	}
+	var billErr *billing.GenericOpenAPIError
+	if !errors.As(err422, &billErr) || billErr.StatusCode() != 422 || resp422.StatusCode != 422 {
+		t.Fatalf("expected GenericOpenAPIError(422), got %T (%v)", err422, err422)
+	}
+
+	// ---- 3. Security Schemes (Bearer + APIKey header/query + Basic + text/plain) ----
+	authCfg := auth.NewConfiguration()
+	authCfg.Servers = []auth.ServerConfiguration{{URL: baseURL}}
+	authClient := auth.NewAPIClient(authCfg)
+
+	authCtx := context.WithValue(ctx, auth.ContextAccessToken, "jwt-secret-token")
+	authCtx = context.WithValue(authCtx, auth.ContextAPIKeys, map[string]auth.APIKey{
+		"apiKeyHeader": {Key: "hdr-key-999"},
+		"apiKeyQuery":  {Key: "qry-key-777"},
+	})
+	authCtx = context.WithValue(authCtx, auth.ContextBasicAuth, auth.BasicAuth{
+		UserName: "alice",
+		Password: "s3cr3t",
+	})
+
+	secrets, _, err := authClient.SecretsAPI.ListSecrets(authCtx).Execute()
+	if err != nil || len(secrets) != 1 || secrets[0].Key != "db_password" {
+		t.Fatalf("ListSecrets failed: secrets=%+v err=%v", secrets, err)
+	}
+
+	secIn := auth.NewSecretInput("stripe_key", "sk_live_x")
+	secIn.SetTtlSeconds(7200)
+	createdSec, respSec, err := authClient.SecretsAPI.CreateSecret(authCtx).SecretInput(*secIn).Execute()
+	if err != nil || respSec.StatusCode != 201 || createdSec.Key != "stripe_key" {
+		t.Fatalf("CreateSecret failed: sec=%+v err=%v", createdSec, err)
+	}
+
+	readSec, _, err := authClient.SecretsAPI.ReadSecret(authCtx, "stripe_key").Execute()
+	if err != nil || readSec.Version != 5 {
+		t.Fatalf("ReadSecret failed: sec=%+v err=%v", readSec, err)
+	}
+
+	tok, _, err := authClient.AuthAPI.IssueToken(authCtx).Execute()
+	if err != nil || tok.AccessToken != "tok_live_abc123" || tok.ExpiresIn != 3600 {
+		t.Fatalf("IssueToken failed: tok=%+v err=%v", tok, err)
+	}
+
+	health, _, err := authClient.SystemAPI.HealthCheck(ctx).Execute()
+	if err != nil || health != "healthy" {
+		t.Fatalf("HealthCheck failed: health=%q err=%v", health, err)
+	}
+}
+"#;
+
+    if let Err(e) = fs::write(base_dir.join("go.mod"), go_mod)
+        .and_then(|_| fs::write(base_dir.join("runtime_test.go"), go_test))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: "go".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e.to_string(),
+        };
+    }
+
+    let _ = server.take_recorded();
+    let out = if local_go {
+        Command::new("go")
+            .args(["test", "-v", "-count=1", "."])
+            .current_dir(&base_dir)
+            .env("MOCK_BASE_URL", server.base_url())
+            .output()
+    } else {
+        let img = docker_go_img.unwrap_or("golang:1.26-bookworm");
+        let abs_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
+        Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--network",
+                "host",
+                "-e",
+                &format!("MOCK_BASE_URL={}", server.base_url()),
+                "-e",
+                "GOCACHE=/tmp/go-build",
+                "-e",
+                "GOPATH=/tmp/go",
+                "-v",
+                &format!("{}:/work:ro", abs_dir.display()),
+                "-w",
+                "/work",
+                img,
+                "go",
+                "test",
+                "-v",
+                "-count=1",
+                ".",
+            ])
+            .output()
+    };
+
+    let recorded = server.take_recorded();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    match out {
+        Ok(o) if o.status.success() => {
+            match verify_recorded_requests(&recorded, "req-go-01", "idem-go-99") {
+                Ok(n) => RuntimeTestResult {
+                    suite,
+                    target: "go".to_string(),
+                    passed: true,
+                    requests_verified: n,
+                    elapsed_ms,
+                    detail: format!(
+                        "{n} live HTTP requests & net/http/JSON/auth/GenericOpenAPIError 404/422 verified"
+                    ),
+                },
+                Err(e) => RuntimeTestResult {
+                    suite,
+                    target: "go".to_string(),
+                    passed: false,
+                    requests_verified: recorded.len(),
+                    elapsed_ms,
+                    detail: format!("server-side assertion failed: {e}"),
+                },
+            }
+        }
+        Ok(o) => {
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+            let snippet: String = combined.lines().take(12).collect::<Vec<_>>().join(" | ");
+            RuntimeTestResult {
+                suite,
+                target: "go".to_string(),
+                passed: false,
+                requests_verified: recorded.len(),
+                elapsed_ms,
+                detail: format!("go test failed: {snippet}"),
+            }
+        }
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: "go".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("failed to launch go test: {e}"),
+        },
+    }
+}
+
+fn run_rust_live(server: &MockServer, tmp_root: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore+billing+auth+formats".to_string();
+    let base_dir = tmp_root.join("rust");
+
+    for (pkg, rel) in [
+        ("rt_petstore_sdk", "fixtures/01_petstore_crud.yaml"),
+        ("rt_billing_sdk", "fixtures/02_billing_invoicing.json"),
+        ("rt_auth_sdk", "fixtures/09_security_schemes.json"),
+        ("rt_formats_sdk", "fixtures/20_formats_and_edge_cases.yaml"),
+    ] {
+        let opts = GeneratorOptions {
+            package_name: Some(pkg.to_string()),
+            ..GeneratorOptions::default()
+        };
+        if let Err(e) = generate_fixture_sdk(rel, Target::Rust, &opts, &base_dir.join(pkg)) {
+            return RuntimeTestResult {
+                suite,
+                target: "rust".to_string(),
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: e,
+            };
+        }
+    }
+
+    let ws_toml = r#"[workspace]
+resolver = "2"
+members = [
+    "rt_petstore_sdk",
+    "rt_billing_sdk",
+    "rt_auth_sdk",
+    "rt_formats_sdk",
+    "runner",
+]
+"#;
+    let runner_toml = r#"[package]
+name = "rt_runner"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rt_petstore_sdk = { path = "../rt_petstore_sdk" }
+rt_billing_sdk = { path = "../rt_billing_sdk" }
+rt_auth_sdk = { path = "../rt_auth_sdk" }
+rt_formats_sdk = { path = "../rt_formats_sdk" }
+"#;
+
+    let runner_test = r#"use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+struct TcpTransport;
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn send_http(
+    method: &str,
+    url: &str,
+    query: &[(String, String)],
+    headers: &BTreeMap<String, String>,
+    body: Option<&[u8]>,
+) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), String> {
+    let without_scheme = url
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("unsupported URL scheme: {url}"))?;
+    let (host_port, raw_path) = match without_scheme.find('/') {
+        Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
+        None => (without_scheme, "/"),
+    };
+    let mut target = raw_path.to_string();
+    if !query.is_empty() {
+        target.push('?');
+        for (i, (k, v)) in query.iter().enumerate() {
+            if i > 0 {
+                target.push('&');
+            }
+            target.push_str(&pct_encode(k));
+            target.push('=');
+            target.push_str(&pct_encode(v));
+        }
+    }
+
+    let mut stream = TcpStream::connect(host_port).map_err(|e| format!("connect {host_port}: {e}"))?;
+    let mut req_buf = Vec::new();
+    req_buf.extend_from_slice(format!("{method} {target} HTTP/1.1\r\n").as_bytes());
+    req_buf.extend_from_slice(format!("Host: {host_port}\r\n").as_bytes());
+    req_buf.extend_from_slice(b"Connection: close\r\n");
+    for (k, v) in headers {
+        req_buf.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+    }
+    if let Some(bytes) = body {
+        req_buf.extend_from_slice(format!("Content-Length: {}\r\n", bytes.len()).as_bytes());
+    }
+    req_buf.extend_from_slice(b"\r\n");
+    if let Some(bytes) = body {
+        req_buf.extend_from_slice(bytes);
+    }
+    stream.write_all(&req_buf).map_err(|e| format!("write: {e}"))?;
+    stream.flush().map_err(|e| format!("flush: {e}"))?;
+
+    let mut raw_resp = Vec::new();
+    stream.read_to_end(&mut raw_resp).map_err(|e| format!("read: {e}"))?;
+
+    let split = raw_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response".to_string())?;
+    let head = String::from_utf8_lossy(&raw_resp[..split]);
+    let resp_body = raw_resp[split + 4..].to_vec();
+
+    let mut lines = head.lines();
+    let status_line = lines.next().ok_or_else(|| "missing status line".to_string())?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| format!("bad status line: {status_line}"))?
+        .parse()
+        .map_err(|e| format!("bad status code: {e}"))?;
+
+    let mut resp_headers = BTreeMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            resp_headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    Ok((status, resp_headers, resp_body))
+}
+
+macro_rules! impl_tcp_transport {
+    ($sdk:ident) => {
+        impl $sdk::apis::HttpTransport for TcpTransport {
+            fn send(
+                &self,
+                request: $sdk::apis::HttpRequest,
+            ) -> Result<$sdk::apis::HttpResponse, String> {
+                let (status, headers, body) = send_http(
+                    &request.method,
+                    &request.url,
+                    &request.query,
+                    &request.headers,
+                    request.body.as_deref(),
+                )?;
+                Ok($sdk::apis::HttpResponse {
+                    status,
+                    headers,
+                    body,
+                })
+            }
+        }
+    };
+}
+
+impl_tcp_transport!(rt_petstore_sdk);
+impl_tcp_transport!(rt_billing_sdk);
+impl_tcp_transport!(rt_auth_sdk);
+impl_tcp_transport!(rt_formats_sdk);
+
+#[test]
+fn live_http_contracts() {
+    let base_url = std::env::var("MOCK_BASE_URL").expect("MOCK_BASE_URL not set");
+    let transport = TcpTransport;
+
+    // ---- 1. Petstore CRUD ----
+    let pet_cfg = rt_petstore_sdk::apis::Configuration::new(&base_url);
+    let pet_api = rt_petstore_sdk::apis::PetApi::new(&pet_cfg, &transport);
+    let store_api = rt_petstore_sdk::apis::StoreApi::new(&pet_cfg, &transport);
+
+    let pets = pet_api
+        .list_pets(
+            Some(10),
+            Some(vec![
+                rt_petstore_sdk::models::PetStatus::Available,
+                rt_petstore_sdk::models::PetStatus::Pending,
+            ]),
+            Some("req-rs-01".to_string()),
+        )
+        .expect("list_pets failed");
+    assert_eq!(pets.len(), 1);
+    assert_eq!(pets[0].name, "Rex");
+    assert_eq!(pets[0].birth_date.as_deref(), Some("2023-05-14"));
+
+    let mut new_pet = rt_petstore_sdk::models::NewPet::new("Mochi".to_string());
+    new_pet.photo_urls = Some(vec!["https://img.example.com/mochi.jpg".to_string()]);
+    new_pet.status = Some(rt_petstore_sdk::models::PetStatus::Available);
+    let mut cat = rt_petstore_sdk::models::Category::new();
+    cat.id = Some(2);
+    cat.name = Some("Cats".to_string());
+    new_pet.category = Some(cat);
+    let created = pet_api.create_pet(new_pet).expect("create_pet failed");
+    assert_eq!(created.id, 42);
+    assert_eq!(created.name, "Mochi");
+
+    match pet_api.get_pet_by_id(999) {
+        Err(rt_petstore_sdk::apis::ApiError::ResponseError(resp)) => {
+            assert_eq!(resp.status, 404);
+        }
+        other => panic!("expected 404 ResponseError, got {other:?}"),
+    }
+
+    let mut order_req = rt_petstore_sdk::models::Order::new();
+    order_req.pet_id = Some(42);
+    order_req.quantity = Some(2);
+    order_req.ship_date = Some("2026-06-15T10:30:00.000Z".to_string());
+    order_req.complete = Some(false);
+    let order = store_api.place_order(order_req).expect("place_order failed");
+    assert_eq!(order.ship_date.as_deref(), Some("2026-06-15T10:30:00.000Z"));
+    assert_eq!(order.complete, Some(true));
+
+    // ---- 2. Billing / Invoicing ----
+    let bill_cfg = rt_billing_sdk::apis::Configuration::new(&base_url);
+    let inv_api = rt_billing_sdk::apis::InvoicesApi::new(&bill_cfg, &transport);
+
+    let page = inv_api
+        .list_invoices(
+            None,
+            Some(25),
+            Some(rt_billing_sdk::models::InvoiceStatus::Open),
+            None,
+        )
+        .expect("list_invoices failed");
+    assert!(page.page_info.has_more);
+    assert_eq!(page.data[0].subtotal.amount_minor, 14700);
+
+    let finalized = inv_api
+        .finalize_invoice("inv-new-002".to_string(), "idem-rs-99".to_string())
+        .expect("finalize_invoice failed");
+    assert_eq!(finalized.status, rt_billing_sdk::models::InvoiceStatus::Open);
+
+    let mut draft = rt_billing_sdk::models::InvoiceDraft::new(
+        rt_billing_sdk::models::Currency::EUR,
+        "11111111-2222-3333-4444-555555555555".to_string(),
+        vec![],
+    );
+    draft.memo = Some("TRIGGER_422".to_string());
+    match inv_api.create_invoice(draft) {
+        Err(rt_billing_sdk::apis::ApiError::ResponseError(resp)) => {
+            assert_eq!(resp.status, 422);
+        }
+        other => panic!("expected 422 ResponseError, got {other:?}"),
+    }
+
+    // ---- 3. Security Schemes ----
+    let mut auth_cfg = rt_auth_sdk::apis::Configuration::new(&base_url);
+    auth_cfg.bearer_access_token = Some("jwt-secret-token".to_string());
+    auth_cfg.api_keys.insert(
+        "apiKeyHeader".to_string(),
+        rt_auth_sdk::apis::ApiKey {
+            prefix: None,
+            key: "hdr-key-999".to_string(),
+        },
+    );
+    auth_cfg.api_keys.insert(
+        "apiKeyQuery".to_string(),
+        rt_auth_sdk::apis::ApiKey {
+            prefix: None,
+            key: "qry-key-777".to_string(),
+        },
+    );
+    auth_cfg.basic_auth = Some(("alice".to_string(), Some("s3cr3t".to_string())));
+
+    let secrets_api = rt_auth_sdk::apis::SecretsApi::new(&auth_cfg, &transport);
+    let auth_api = rt_auth_sdk::apis::AuthApi::new(&auth_cfg, &transport);
+    let sys_api = rt_auth_sdk::apis::SystemApi::new(&auth_cfg, &transport);
+
+    let secrets = secrets_api.list_secrets().expect("list_secrets failed");
+    assert_eq!(secrets[0].key, "db_password");
+
+    let mut sec_in = rt_auth_sdk::models::SecretInput::new(
+        "stripe_key".to_string(),
+        "sk_live_x".to_string(),
+    );
+    sec_in.ttl_seconds = Some(7200);
+    let created_sec = secrets_api
+        .create_secret(sec_in)
+        .expect("create_secret failed");
+    assert_eq!(created_sec.key, "stripe_key");
+
+    let read_sec = secrets_api
+        .read_secret("stripe_key".to_string())
+        .expect("read_secret failed");
+    assert_eq!(read_sec.version, 5);
+
+    let tok = auth_api.issue_token().expect("issue_token failed");
+    assert_eq!(tok.access_token, "tok_live_abc123");
+    assert_eq!(tok.expires_in, 3600);
+
+    let health = sys_api.health_check().expect("health_check failed");
+    assert_eq!(health, "healthy");
+
+    // ---- 4. Formats (Decimal + 422 JSON error entity) ----
+    let mut fmt_cfg = rt_formats_sdk::apis::Configuration::new(&base_url);
+    fmt_cfg.bearer_access_token = Some("jwt-secret-token".to_string());
+    fmt_cfg.api_keys.insert(
+        "apiKeyHeader".to_string(),
+        rt_formats_sdk::apis::ApiKey {
+            prefix: None,
+            key: "hdr-key-999".to_string(),
+        },
+    );
+    let transfers_api = rt_formats_sdk::apis::TransfersApi::new(&fmt_cfg, &transport);
+    let tr = transfers_api
+        .create_transfer(rt_formats_sdk::models::TransferRequest::new(
+            "1234.5678".to_string(),
+            "11111111-1111-1111-1111-111111111111".to_string(),
+            "22222222-2222-2222-2222-222222222222".to_string(),
+            "2026-05-01".to_string(),
+        ))
+        .expect("create_transfer failed");
+    assert_eq!(tr.amount, "1234.5678");
+    assert_eq!(tr.fee.as_deref(), Some("0.25"));
+    assert!(tr.settled_at.is_none());
+
+    match transfers_api.create_transfer(rt_formats_sdk::models::TransferRequest::new(
+        "-1.00".to_string(),
+        "11111111-1111-1111-1111-111111111111".to_string(),
+        "22222222-2222-2222-2222-222222222222".to_string(),
+        "2026-05-01".to_string(),
+    )) {
+        Err(rt_formats_sdk::apis::ApiError::ResponseError(resp)) => {
+            assert_eq!(resp.status, 422);
+            let entity = resp.entity.expect("expected JSON error entity");
+            assert_eq!(entity["code"].as_str(), Some("NEGATIVE_AMOUNT"));
+        }
+        other => panic!("expected 422 ResponseError, got {other:?}"),
+    }
+}
+"#;
+
+    let runner_dir = base_dir.join("runner");
+    if let Err(e) = fs::create_dir_all(runner_dir.join("src"))
+        .and_then(|_| fs::create_dir_all(runner_dir.join("tests")))
+        .and_then(|_| fs::write(base_dir.join("Cargo.toml"), ws_toml))
+        .and_then(|_| fs::write(runner_dir.join("Cargo.toml"), runner_toml))
+        .and_then(|_| fs::write(runner_dir.join("src/lib.rs"), ""))
+        .and_then(|_| fs::write(runner_dir.join("tests/live_http.rs"), runner_test))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: "rust".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e.to_string(),
+        };
+    }
+
+    let _ = fs::copy("Cargo.lock", base_dir.join("Cargo.lock"));
+    let target_dir = PathBuf::from("parity/tmp/rust-check-target");
+    let _ = fs::create_dir_all(&target_dir);
+    let abs_target = fs::canonicalize(&target_dir).unwrap_or(target_dir);
+
+    let _ = server.take_recorded();
+    let out = Command::new("cargo")
+        .args(["test", "-p", "rt_runner", "--offline", "--", "--nocapture"])
+        .current_dir(&base_dir)
+        .env("CARGO_TARGET_DIR", &abs_target)
+        .env("RUSTFLAGS", "-D warnings")
+        .env("MOCK_BASE_URL", server.base_url())
+        .output();
+
+    let recorded = server.take_recorded();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    match out {
+        Ok(o) if o.status.success() => {
+            match verify_recorded_requests(&recorded, "req-rs-01", "idem-rs-99") {
+                Ok(n) => RuntimeTestResult {
+                    suite,
+                    target: "rust".to_string(),
+                    passed: true,
+                    requests_verified: n,
+                    elapsed_ms,
+                    detail: format!(
+                        "{n} live HTTP requests & serde/HttpTransport/auth/ApiError 404/422 verified (-D warnings)"
+                    ),
+                },
+                Err(e) => RuntimeTestResult {
+                    suite,
+                    target: "rust".to_string(),
+                    passed: false,
+                    requests_verified: recorded.len(),
+                    elapsed_ms,
+                    detail: format!("server-side assertion failed: {e}"),
+                },
+            }
+        }
+        Ok(o) => {
+            let combined = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            );
+            let snippet: String = combined
+                .lines()
+                .filter(|l| l.contains("error") || l.contains("FAILED") || l.contains("panicked"))
+                .take(10)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            let msg = if snippet.is_empty() {
+                combined.lines().take(10).collect::<Vec<_>>().join(" | ")
+            } else {
+                snippet
+            };
+            RuntimeTestResult {
+                suite,
+                target: "rust".to_string(),
+                passed: false,
+                requests_verified: recorded.len(),
+                elapsed_ms,
+                detail: format!("cargo test failed: {msg}"),
+            }
+        }
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: "rust".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("failed to launch cargo test: {e}"),
         },
     }
 }

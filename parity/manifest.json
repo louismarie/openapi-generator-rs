@@ -123,6 +123,30 @@
       "category": "Formats & 422 Errors",
       "description": "uuid, decimal, date-time, binary, CSV query arrays, cookies, nullable collections & 422 errors",
       "fixture": "fixtures/20_formats_and_edge_cases.yaml"
+    },
+    {
+      "id": "21_stripe_style_payments",
+      "category": "Enterprise Payments",
+      "description": "Stripe-style cursor pagination, discriminated polymorphic events, expandable $ref unions, idempotency headers, cents & webhooks",
+      "fixture": "fixtures/21_stripe_style_payments.yaml"
+    },
+    {
+      "id": "22_github_style_rest",
+      "category": "Enterprise REST",
+      "description": "GitHub-style Link-header pagination, deeply nested repo/PR/issue graphs, exploded/CSV enum arrays, 204 & 304 responses",
+      "fixture": "fixtures/22_github_style_rest.yaml"
+    },
+    {
+      "id": "23_oauth2_and_cookie_auth",
+      "category": "OAuth2 & Cookies",
+      "description": "OAuth2 authorizationCode + clientCredentials flows, cookie API keys, and multi-security OR/AND combinations",
+      "fixture": "fixtures/23_oauth2_and_cookie_auth.yaml"
+    },
+    {
+      "id": "24_openapitools_batch_config",
+      "category": "openapitools.json Batch",
+      "description": "Multi-generator openapitools.json batch config with custom template overrides across all 5 languages",
+      "fixture": "fixtures/24_openapitools_batch_config/openapi.yaml"
     }
   ]
 }
