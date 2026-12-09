@@ -16,7 +16,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 echo "==> [3/5] cargo test --workspace (unit + CLI + proptest stability)"
 cargo test --workspace
 
-echo "==> [4/5] differential parity harness (16 fixtures x 3 targets + tsc/py_compile/go vet)"
+echo "==> [4/5] differential parity harness (20 fixtures x 5 targets + compilers + live mock HTTP runtime tests)"
 cargo run -p openapi_generator-parity -- verify --strict "$@"
 
 echo "==> [5/5] release binary check"

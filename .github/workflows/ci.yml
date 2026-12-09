@@ -34,7 +34,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit, CLI & property tests
         run: cargo test --workspace
-      - name: Parity harness gate (16 fixtures x 3 languages + tsc + py_compile + go vet)
+      - name: Parity harness gate (20 fixtures x 5 targets + tsc + py_compile + go vet + cargo check + live runtime mock tests)
         run: cargo run --locked -p openapi_generator-parity -- verify --strict
       - name: Release build check
         run: cargo build --release --workspace

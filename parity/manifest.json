@@ -2,7 +2,7 @@
   "repo": "openapi-generator-rs",
   "upstream": "OpenAPITools/openapi-generator (Java/JVM)",
   "oracle_cmd": "docker run --rm --network none openapitools/openapi-generator-cli generate -i /spec -g <target> -o /out",
-  "targets": ["typescript-fetch", "python", "go"],
+  "targets": ["typescript-fetch", "typescript-axios", "python", "go", "rust"],
   "cases": [
     {
       "id": "01_petstore_crud",
@@ -99,6 +99,30 @@
       "category": "Scale & Stress",
       "description": "80-endpoint / 120-schema stress spec for latency and peak-RSS benchmarking",
       "fixture": "fixtures/16_stress_80_endpoints.json"
+    },
+    {
+      "id": "17_multifile_refs",
+      "category": "Multi-File $ref",
+      "description": "Multi-file relative $ref resolution across schemas and paths with decimal/uuid/date-time",
+      "fixture": "fixtures/17_multifile_refs/openapi.yaml"
+    },
+    {
+      "id": "18_webhooks_31",
+      "category": "OpenAPI 3.1 Webhooks",
+      "description": "OpenAPI 3.1 webhooks-first platform with typed webhook payloads and type-array nullables",
+      "fixture": "fixtures/18_webhooks_31.yaml"
+    },
+    {
+      "id": "19_deep_polymorphism",
+      "category": "Deep Polymorphism",
+      "description": "4-level allOf inheritance, diamond composition, and oneOf/anyOf discriminated unions",
+      "fixture": "fixtures/19_deep_polymorphism.json"
+    },
+    {
+      "id": "20_formats_and_edge_cases",
+      "category": "Formats & 422 Errors",
+      "description": "uuid, decimal, date-time, binary, CSV query arrays, cookies, nullable collections & 422 errors",
+      "fixture": "fixtures/20_formats_and_edge_cases.yaml"
     }
   ]
 }

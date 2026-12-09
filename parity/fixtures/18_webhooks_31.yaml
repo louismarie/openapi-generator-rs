@@ -1,0 +1,214 @@
+openapi: 3.1.0
+info:
+  title: OpenAPI 3.1 Webhooks Platform
+  description: OpenAPI 3.1 webhooks-first API with typed webhook payloads, uuid/decimal/date-time/binary formats, and type-array nullability.
+  version: 2.0.0
+servers:
+  - url: https://hooks.example.com/v2
+paths:
+  /webhook-endpoints:
+    get:
+      operationId: listWebhookEndpoints
+      tags: [endpoints]
+      responses:
+        '200':
+          description: Registered webhook endpoints
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WebhookEndpoint'
+    post:
+      operationId: registerWebhookEndpoint
+      tags: [endpoints]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEndpointInput'
+      responses:
+        '201':
+          description: Endpoint created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+  /webhook-endpoints/{endpointId}:
+    delete:
+      operationId: deleteWebhookEndpoint
+      tags: [endpoints]
+      parameters:
+        - name: endpointId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Deleted
+webhooks:
+  orderCreated:
+    post:
+      operationId: onOrderCreated
+      tags: [webhooks]
+      summary: Emitted when a customer order is created
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderCreatedWebhook'
+      responses:
+        '200':
+          description: Webhook acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookAck'
+  paymentFailed:
+    post:
+      operationId: onPaymentFailed
+      tags: [webhooks]
+      summary: Emitted when a payment attempt fails
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentFailedWebhook'
+      responses:
+        '200':
+          description: Webhook acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookAck'
+  subscriptionRenewed:
+    post:
+      operationId: onSubscriptionRenewed
+      tags: [webhooks]
+      summary: Emitted when a recurring subscription renews
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubscriptionRenewedWebhook'
+      responses:
+        '200':
+          description: Webhook acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookAck'
+components:
+  schemas:
+    WebhookEventType:
+      type: string
+      enum: [order.created, payment.failed, subscription.renewed]
+    WebhookEndpointInput:
+      type: object
+      required: [url, events]
+      properties:
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookEventType'
+        secret:
+          type: [string, 'null']
+    WebhookEndpoint:
+      type: object
+      required: [id, url, events, enabled, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookEventType'
+        enabled:
+          type: boolean
+        createdAt:
+          type: string
+          format: date-time
+        lastFailureMessage:
+          type: [string, 'null']
+    OrderCreatedWebhook:
+      type: object
+      required: [eventId, orderId, totalAmount, currency, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+          format: uuid
+        totalAmount:
+          type: string
+          format: decimal
+        currency:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+    PaymentFailedWebhook:
+      type: object
+      required: [eventId, paymentId, amount, failureCode, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        paymentId:
+          type: string
+          format: uuid
+        amount:
+          type: string
+          format: decimal
+        failureCode:
+          type: string
+        retryAfterSeconds:
+          type: [integer, 'null']
+          format: int32
+        occurredAt:
+          type: string
+          format: date-time
+    SubscriptionRenewedWebhook:
+      type: object
+      required: [eventId, subscriptionId, planCode, billedAmount, renewedAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        subscriptionId:
+          type: string
+          format: uuid
+        planCode:
+          type: string
+        billedAmount:
+          type: string
+          format: decimal
+        renewedAt:
+          type: string
+          format: date-time
+        invoicePdf:
+          type: string
+          format: binary
+    WebhookAck:
+      type: object
+      required: [received]
+      properties:
+        received:
+          type: boolean
+        processedAt:
+          type: string
+          format: date-time

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import datetime as _datetime
+import decimal as _decimal
 import enum as _enum
 import typing as _t
 
@@ -26,12 +27,20 @@ def parse_date(value: _t.Any) -> _datetime.date:
     return _datetime.date.fromisoformat(str(value)[:10])
 
 
+def parse_decimal(value: _t.Any) -> _decimal.Decimal:
+    if isinstance(value, _decimal.Decimal):
+        return value
+    return _decimal.Decimal(str(value))
+
+
 def to_jsonable(value: _t.Any) -> _t.Any:
-    """Recursively convert generated models / enums / dates into JSON-compatible values."""
+    """Recursively convert generated models / enums / dates / decimals into JSON-compatible values."""
     if value is None or isinstance(value, (str, int, float, bool)):
         if isinstance(value, _enum.Enum):
             return value.value
         return value
+    if isinstance(value, _decimal.Decimal):
+        return str(value)
     if isinstance(value, _enum.Enum):
         return value.value
     to_dict = getattr(value, "to_dict", None)

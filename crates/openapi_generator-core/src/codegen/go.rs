@@ -269,7 +269,7 @@ impl<'a> Go<'a> {
         api_enums: &BTreeMap<String, (String, String, InlineEnum)>,
     ) -> String {
         match &t.kind {
-            TypeKind::String => "string".to_string(),
+            TypeKind::String | TypeKind::Uuid | TypeKind::Decimal => "string".to_string(),
             TypeKind::Integer => "int32".to_string(),
             TypeKind::Long => "int64".to_string(),
             TypeKind::Float => "float32".to_string(),
@@ -623,15 +623,17 @@ impl<'a> Go<'a> {
         c.blank();
         c.line("type GenericOpenAPIError struct {");
         c.indent();
-        c.line("body  []byte");
-        c.line("error string");
-        c.line("model interface{}");
+        c.line("body       []byte");
+        c.line("error      string");
+        c.line("model      interface{}");
+        c.line("statusCode int");
         c.dedent();
         c.line("}");
         c.blank();
         c.line("func (e GenericOpenAPIError) Error() string { return e.error }");
         c.line("func (e GenericOpenAPIError) Body() []byte { return e.body }");
         c.line("func (e GenericOpenAPIError) Model() interface{} { return e.model }");
+        c.line("func (e GenericOpenAPIError) StatusCode() int { return e.statusCode }");
         c.blank();
         c.line("func parameterValueToString(obj interface{}) string {");
         c.indent();
@@ -1291,6 +1293,18 @@ impl<'a> Go<'a> {
                 body.line("}");
                 body.blank();
             }
+
+            if *is_ptr {
+                let set_nil_name = format!("Set{fname}Nil");
+                if used_methods.insert(set_nil_name.clone()) {
+                    body.line(format!("func (o *{go_name}) {set_nil_name}() {{"));
+                    body.indent();
+                    body.line(format!("o.{fname} = nil"));
+                    body.dedent();
+                    body.line("}");
+                    body.blank();
+                }
+            }
         }
 
         // Custom JSON marshaling when additionalProperties is declared
@@ -1503,6 +1517,36 @@ impl<'a> Go<'a> {
         body.dedent();
         body.line("}");
         body.blank();
+
+        // Narrowing helpers: Is<Variant>() / As<Variant>()
+        let mut used_helpers = used_fields.clone();
+        for (fname, base, _) in &variant_fields {
+            let is_fn = format!("Is{fname}");
+            if used_helpers.insert(is_fn.clone()) {
+                body.line(format!("func (obj *{go_name}) {is_fn}() bool {{"));
+                body.indent();
+                body.line(format!("return obj != nil && obj.{fname} != nil"));
+                body.dedent();
+                body.line("}");
+                body.blank();
+            }
+            let as_fn = format!("As{fname}");
+            if used_helpers.insert(as_fn.clone()) {
+                body.line(format!(
+                    "func (obj *{go_name}) {as_fn}() (*{base}, bool) {{"
+                ));
+                body.indent();
+                body.line(format!("if obj == nil || obj.{fname} == nil {{"));
+                body.indent();
+                body.line("return nil, false");
+                body.dedent();
+                body.line("}");
+                body.line(format!("return obj.{fname}, true"));
+                body.dedent();
+                body.line("}");
+                body.blank();
+            }
+        }
     }
 
     fn api_enum_owners(
@@ -1977,8 +2021,9 @@ impl<'a> Go<'a> {
         body.indent();
         body.line("newErr := &GenericOpenAPIError{");
         body.indent();
-        body.line("body:  localVarBody,");
-        body.line("error: localVarHTTPResponse.Status,");
+        body.line("body:       localVarBody,");
+        body.line("error:      localVarHTTPResponse.Status,");
+        body.line("statusCode: localVarHTTPResponse.StatusCode,");
         body.dedent();
         body.line("}");
         let typed_errors: Vec<(&str, String)> = op

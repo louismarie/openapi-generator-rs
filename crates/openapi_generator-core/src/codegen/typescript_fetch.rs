@@ -46,10 +46,17 @@ const RUNTIME_EXPORTS: &[&str] = &[
     "ResponseTransformer",
     "TextApiResponse",
     "VoidApiResponse",
+    "AxiosApiError",
+    "AxiosInstance",
+    "AxiosRequestConfig",
+    "AxiosResponse",
+    "RawAxiosRequestConfig",
+    "RequestArgs",
+    "defaultAxiosInstance",
 ];
 
 pub fn generate(ir: &Ir, _opts: &GeneratorOptions) -> Result<GeneratedSdk> {
-    let ctx = Ts::new(ir);
+    let ctx = Ts::new(ir, "../runtime", false);
     let mut files = BTreeMap::new();
     let banner = ctx.banner();
 
@@ -161,11 +168,13 @@ pub fn model_symbol(ir_name: &str) -> String {
     }
 }
 
-struct Ts<'a> {
-    ir: &'a Ir,
-    names: BTreeMap<String, String>,
+pub(crate) struct Ts<'a> {
+    pub(crate) ir: &'a Ir,
+    pub(crate) runtime_module: &'static str,
+    pub(crate) kebab_filenames: bool,
+    pub(crate) names: BTreeMap<String, String>,
     /// inline enum name → (owner TS model name, enum)
-    enum_owner: BTreeMap<String, (String, InlineEnum)>,
+    pub(crate) enum_owner: BTreeMap<String, (String, InlineEnum)>,
 }
 
 enum Slot<'a> {
@@ -183,7 +192,7 @@ struct TsParam<'a> {
 }
 
 impl<'a> Ts<'a> {
-    fn new(ir: &'a Ir) -> Self {
+    pub(crate) fn new(ir: &'a Ir, runtime_module: &'static str, kebab_filenames: bool) -> Self {
         let mut used = BTreeSet::new();
         let mut names = BTreeMap::new();
         for n in ir.models.keys() {
@@ -199,12 +208,22 @@ impl<'a> Ts<'a> {
             .collect();
         Ts {
             ir,
+            runtime_module,
+            kebab_filenames,
             names,
             enum_owner,
         }
     }
 
-    fn banner(&self) -> String {
+    pub(crate) fn file_stem(&self, sym: &str) -> String {
+        if self.kebab_filenames {
+            crate::naming::snake_case(sym).replace('_', "-")
+        } else {
+            sym.to_string()
+        }
+    }
+
+    pub(crate) fn banner(&self) -> String {
         banner_lines(self.ir)
             .iter()
             .map(|l| {
@@ -218,7 +237,7 @@ impl<'a> Ts<'a> {
             .join("\n")
     }
 
-    fn header(&self, c: &mut Code) {
+    pub(crate) fn header(&self, c: &mut Code) {
         c.line("/* tslint:disable */");
         c.line("/* eslint-disable */");
         c.line("/**");
@@ -228,16 +247,16 @@ impl<'a> Ts<'a> {
         c.blank();
     }
 
-    fn model_name(&self, ir_name: &str) -> String {
+    pub(crate) fn model_name(&self, ir_name: &str) -> String {
         self.names
             .get(ir_name)
             .cloned()
             .unwrap_or_else(|| model_symbol(ir_name))
     }
 
-    fn ts_type(&self, t: &TypeRef) -> String {
+    pub(crate) fn ts_type(&self, t: &TypeRef) -> String {
         let base = match &t.kind {
-            TypeKind::String => "string".to_string(),
+            TypeKind::String | TypeKind::Uuid | TypeKind::Decimal => "string".to_string(),
             TypeKind::Integer
             | TypeKind::Long
             | TypeKind::Float
@@ -260,7 +279,7 @@ impl<'a> Ts<'a> {
         }
     }
 
-    fn needs_conv(&self, t: &TypeRef) -> bool {
+    pub(crate) fn needs_conv(&self, t: &TypeRef) -> bool {
         match &t.kind {
             TypeKind::Date | TypeKind::DateTime | TypeKind::Model(_) => true,
             TypeKind::Array(i) | TypeKind::Map(i) => self.needs_conv(i),
@@ -270,9 +289,11 @@ impl<'a> Ts<'a> {
 
     /// JSON → TS conversion expression.
     #[allow(clippy::wrong_self_convention)]
-    fn from_json(&self, t: &TypeRef, expr: &str, depth: usize) -> String {
+    pub(crate) fn from_json(&self, t: &TypeRef, expr: &str, depth: usize) -> String {
         let inner = match &t.kind {
-            TypeKind::Date | TypeKind::DateTime => format!("(new Date({expr}))"),
+            TypeKind::Date | TypeKind::DateTime => {
+                format!("({expr} instanceof Date ? {expr} : new Date({expr}))")
+            }
             TypeKind::Model(n) => format!("{}FromJSON({expr})", self.model_name(n)),
             TypeKind::Array(i) if self.needs_conv(i) => {
                 let v = format!("item{depth}");
@@ -298,10 +319,16 @@ impl<'a> Ts<'a> {
     }
 
     /// TS → JSON conversion expression.
-    fn to_json(&self, t: &TypeRef, expr: &str, depth: usize) -> String {
+    pub(crate) fn to_json(&self, t: &TypeRef, expr: &str, depth: usize) -> String {
         let inner = match &t.kind {
-            TypeKind::Date => format!("{expr}.toISOString().substring(0, 10)"),
-            TypeKind::DateTime => format!("{expr}.toISOString()"),
+            TypeKind::Date => {
+                format!("(({expr} as any) instanceof Date ? ({expr} as Date).toISOString().substring(0, 10) : {expr})")
+            }
+            TypeKind::DateTime => {
+                format!(
+                    "(({expr} as any) instanceof Date ? ({expr} as Date).toISOString() : {expr})"
+                )
+            }
             TypeKind::Model(n) => format!("{}ToJSON({expr})", self.model_name(n)),
             TypeKind::Array(i) if self.needs_conv(i) => {
                 let v = format!("item{depth}");
@@ -326,7 +353,7 @@ impl<'a> Ts<'a> {
         }
     }
 
-    fn uses_map_values(&self, t: &TypeRef) -> bool {
+    pub(crate) fn uses_map_values(&self, t: &TypeRef) -> bool {
         match &t.kind {
             TypeKind::Map(i) => self.needs_conv(i) || self.uses_map_values(i),
             TypeKind::Array(i) => self.uses_map_values(i),
@@ -334,18 +361,26 @@ impl<'a> Ts<'a> {
         }
     }
 
-    fn model_file(&self, ts_name: &str, model: &Model) -> String {
+    pub(crate) fn model_file(&self, ts_name: &str, model: &Model) -> String {
         match &model.kind {
             ModelKind::Object(o) => self.object_file(ts_name, model, o),
             ModelKind::Enum(e) => self.enum_file(ts_name, model, e),
             ModelKind::Union(u) => match u.kind {
-                // upstream typescript-fetch renders anyOf as a merged interface
+                // Discriminated anyOf renders as a discriminated union with narrowing helpers;
+                // undiscriminated anyOf renders as a merged interface like upstream typescript-fetch.
                 UnionKind::AnyOf => {
-                    let merged = self.merge_variants(u);
-                    if merged.properties.is_empty() {
+                    if u.discriminator
+                        .as_ref()
+                        .is_some_and(|d| !d.mapping.is_empty())
+                    {
                         self.union_file(ts_name, model, u)
                     } else {
-                        self.object_file(ts_name, model, &merged)
+                        let merged = self.merge_variants(u);
+                        if merged.properties.is_empty() {
+                            self.union_file(ts_name, model, u)
+                        } else {
+                            self.object_file(ts_name, model, &merged)
+                        }
                     }
                 }
                 UnionKind::OneOf => self.union_file(ts_name, model, u),
@@ -385,7 +420,8 @@ impl<'a> Ts<'a> {
             if ts == self_name {
                 continue;
             }
-            c.line(format!("import type {{ {ts} }} from './{ts}';"));
+            let stem = self.file_stem(&ts);
+            c.line(format!("import type {{ {ts} }} from './{stem}';"));
             let mut syms = vec![
                 format!("{ts}FromJSON"),
                 format!("{ts}FromJSONTyped"),
@@ -400,11 +436,17 @@ impl<'a> Ts<'a> {
                 c.line(format!("{s},"));
             }
             c.dedent();
-            c.line(format!("}} from './{ts}';"));
+            c.line(format!("}} from './{stem}';"));
         }
     }
 
-    fn enum_decl(&self, c: &mut Code, name: &str, e: &EnumModel, description: Option<&str>) {
+    pub(crate) fn enum_decl(
+        &self,
+        c: &mut Code,
+        name: &str,
+        e: &EnumModel,
+        description: Option<&str>,
+    ) {
         c.line("/**");
         if let Some(d) = description {
             c.line(format!(" * {}", comment_text(d)));
@@ -511,7 +553,10 @@ impl<'a> Ts<'a> {
             t.inline_enums(&mut enums);
         }
         if uses_map {
-            c.line("import { mapValues } from '../runtime';");
+            c.line(format!(
+                "import {{ mapValues }} from '{}';",
+                self.runtime_module
+            ));
         }
         // inline enums owned by other models
         let mut foreign: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -531,8 +576,9 @@ impl<'a> Ts<'a> {
         }
         for (owner, names) in &foreign {
             let list: Vec<&str> = names.iter().map(String::as_str).collect();
+            let owner_stem = self.file_stem(owner);
             c.line(format!(
-                "import {{ {} }} from './{owner}';",
+                "import {{ {} }} from './{owner_stem}';",
                 list.join(", ")
             ));
         }
@@ -602,6 +648,7 @@ impl<'a> Ts<'a> {
             "export function instanceOf{ts_name}(value: object): value is {ts_name} {{"
         ));
         c.indent();
+        c.line("if (value == null || typeof value !== 'object') return false;");
         for (name, p) in &props {
             if p.required {
                 let k = ts_string(name);
@@ -724,7 +771,10 @@ impl<'a> Ts<'a> {
             .map(str::to_string)
             .collect();
         if uses_map {
-            c.line("import { mapValues } from '../runtime';");
+            c.line(format!(
+                "import {{ mapValues }} from '{}';",
+                self.runtime_module
+            ));
         }
         self.import_models(&mut c, &refs, ts_name, &object_variants);
         c.blank();
@@ -752,6 +802,48 @@ impl<'a> Ts<'a> {
                     })
                     .collect();
                 c.line(format!("export type {ts_name} = {};", parts.join(" | ")));
+                c.blank();
+                // Discriminated union narrowing type-guard helpers
+                let prop_ident = ts_property_name(&d.property);
+                let mut used_guards = BTreeSet::new();
+                for (value, m) in &d.mapping {
+                    let variant_ts = self.model_name(m);
+                    let suffix = {
+                        let p = pascal_case(value);
+                        if p.is_empty() {
+                            variant_ts.clone()
+                        } else {
+                            p
+                        }
+                    };
+                    let guard_name = dedupe(&format!("is{ts_name}{suffix}"), &mut used_guards);
+                    c.line(format!(
+                        "export function {guard_name}(value: {ts_name}): value is ({{ {key}: {} }} & {variant_ts}) {{",
+                        ts_string(value)
+                    ));
+                    c.indent();
+                    c.line(format!(
+                        "return value != null && (value as any)[{}] === {};",
+                        ts_string(&prop_ident),
+                        ts_string(value)
+                    ));
+                    c.dedent();
+                    c.line("}");
+                    c.blank();
+                }
+                c.line(format!(
+                    "export function instanceOf{ts_name}(value: unknown): value is {ts_name} {{"
+                ));
+                c.indent();
+                c.line("if (value == null || typeof value !== 'object') return false;");
+                let vals: Vec<String> = d.mapping.iter().map(|(v, _)| ts_string(v)).collect();
+                c.line(format!(
+                    "return [{}].includes((value as any)[{}]);",
+                    vals.join(", "),
+                    ts_string(&prop_ident)
+                ));
+                c.dedent();
+                c.line("}");
             }
             None => {
                 let mut parts: Vec<String> = u.variants.iter().map(|v| self.ts_type(v)).collect();
@@ -868,7 +960,7 @@ impl<'a> Ts<'a> {
 
     /// Inline enums used by operation parameters that no model declares: the first API class
     /// (sorted) that uses one declares it, the others import it.
-    fn api_enum_owners(
+    pub(crate) fn api_enum_owners(
         &self,
         groups: &BTreeMap<String, Vec<&Operation>>,
         api_names: &BTreeMap<String, String>,
@@ -941,7 +1033,7 @@ impl<'a> Ts<'a> {
         out
     }
 
-    fn return_type(&self, op: &Operation) -> String {
+    pub(crate) fn return_type(&self, op: &Operation) -> String {
         match &op.success {
             Some(s) => match s.kind {
                 ResponseKind::Json => {
@@ -1258,24 +1350,29 @@ impl<'a> Ts<'a> {
                 }
                 SecurityScheme::ApiKey { name, location } => {
                     c.line("if (this.configuration && this.configuration.apiKey) {");
+                    c.indent();
+                    c.line(format!(
+                        "const apiKeyValue = await this.configuration.apiKey({}); // {} authentication",
+                        ts_string(name),
+                        comment_text(scheme_name)
+                    ));
+                    c.line("if (apiKeyValue) {");
+                    c.indent();
                     let target = match location {
                         ParamLocation::Query => "queryParameters",
                         _ => "headerParameters",
                     };
                     if *location == ParamLocation::Cookie {
                         c.line(format!(
-                            "    headerParameters['Cookie'] = (headerParameters['Cookie'] ? headerParameters['Cookie'] + '; ' : '') + {} + '=' + await this.configuration.apiKey({}); // {scheme_name} authentication",
-                            ts_string(name),
+                            "headerParameters['Cookie'] = (headerParameters['Cookie'] ? headerParameters['Cookie'] + '; ' : '') + {} + '=' + apiKeyValue;",
                             ts_string(name)
                         ));
                     } else {
-                        c.line(format!(
-                            "    {target}[{}] = await this.configuration.apiKey({}); // {} authentication",
-                            ts_string(name),
-                            ts_string(name),
-                            comment_text(scheme_name)
-                        ));
+                        c.line(format!("{target}[{}] = apiKeyValue;", ts_string(name)));
                     }
+                    c.dedent();
+                    c.line("}");
+                    c.dedent();
                     c.line("}");
                 }
             }

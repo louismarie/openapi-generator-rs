@@ -3,13 +3,15 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 //! # openapi_generator-core
 //!
-//! Pure Rust OpenAPI 3.0 / 3.1 engine: YAML/JSON loading, JSON-Pointer `$ref` resolution with
-//! cycle detection, a language-neutral IR, validation, and three production SDK generators
-//! (`typescript-fetch`, `python`, `go`).
+//! Pure Rust OpenAPI 3.0 / 3.1 engine: YAML/JSON loading, multi-file and JSON-Pointer `$ref`
+//! resolution with cycle detection and path-traversal sandboxing, a language-neutral IR,
+//! validation, and five production SDK generators (`typescript-fetch`, `typescript-axios`,
+//! `python`, `go`, `rust`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
 
+pub mod bundle;
 pub mod codegen;
 pub mod error;
 pub mod ir;
@@ -19,6 +21,7 @@ pub mod naming;
 pub mod pointer;
 pub mod validate;
 
+pub use bundle::{load_spec_from_path, LoadOptions};
 pub use error::{GeneratorError, Result};
 pub use ir::Ir;
 pub use loader::parse_spec;
@@ -28,23 +31,34 @@ pub use validate::{validate, ValidationReport};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 /// Supported generator targets (names match upstream `-g` values).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Target {
     TypescriptFetch,
+    TypescriptAxios,
     Python,
     Go,
+    Rust,
 }
 
 impl Target {
-    pub const ALL: [Target; 3] = [Target::TypescriptFetch, Target::Python, Target::Go];
+    pub const ALL: [Target; 5] = [
+        Target::TypescriptFetch,
+        Target::TypescriptAxios,
+        Target::Python,
+        Target::Go,
+        Target::Rust,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Target::TypescriptFetch => "typescript-fetch",
+            Target::TypescriptAxios => "typescript-axios",
             Target::Python => "python",
             Target::Go => "go",
+            Target::Rust => "rust",
         }
     }
 
@@ -53,18 +67,26 @@ impl Target {
             Target::TypescriptFetch => {
                 "TypeScript client using the Fetch API (interfaces, FromJSON/ToJSON, typed APIs)"
             }
+            Target::TypescriptAxios => {
+                "TypeScript client with Axios-compatible typed APIs (Promise<{ data: T }>, FromJSON/ToJSON)"
+            }
             Target::Python => {
-                "Python 3 client with @dataclass models and a zero-dependency urllib transport"
+                "Python 3 client with @dataclass or Pydantic v2 models and a stdlib urllib transport"
             }
             Target::Go => "Go client with typed structs, enum constants and a net/http transport",
+            Target::Rust => {
+                "Rust client with serde models, typed API structs and reqwest-compatible transport"
+            }
         }
     }
 
     pub fn from_name(name: &str) -> Result<Target> {
         match name.trim().to_ascii_lowercase().as_str() {
             "typescript-fetch" | "ts-fetch" | "typescript" => Ok(Target::TypescriptFetch),
+            "typescript-axios" | "ts-axios" | "axios" => Ok(Target::TypescriptAxios),
             "python" | "py" => Ok(Target::Python),
             "go" | "golang" => Ok(Target::Go),
+            "rust" | "rs" => Ok(Target::Rust),
             other => Err(GeneratorError::UnknownGenerator(other.to_string())),
         }
     }
@@ -105,8 +127,10 @@ pub struct GeneratedSdk {
 pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     let mut sdk = match target {
         Target::TypescriptFetch => codegen::typescript_fetch::generate(ir, opts),
+        Target::TypescriptAxios => codegen::typescript_axios::generate(ir, opts),
         Target::Python => codegen::python::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
+        Target::Rust => codegen::rust_client::generate(ir, opts),
     }?;
     sdk.warnings.extend(ir.warnings.iter().cloned());
     Ok(sdk)
@@ -126,6 +150,23 @@ pub fn generate_from_str(
 ) -> Result<GeneratedSdk> {
     let doc = parse_spec(text)?;
     generate(&doc, target, opts)
+}
+
+/// Generate an SDK from an OpenAPI file on disk, resolving relative multi-file `$ref`s.
+pub fn generate_from_path(
+    path: &Path,
+    target: Target,
+    opts: &GeneratorOptions,
+    load_opts: &LoadOptions,
+) -> Result<GeneratedSdk> {
+    let doc = load_spec_from_path(path, load_opts)?;
+    generate(&doc, target, opts)
+}
+
+/// Validate an OpenAPI file on disk, resolving relative multi-file `$ref`s.
+pub fn validate_path(path: &Path, load_opts: &LoadOptions) -> Result<ValidationReport> {
+    let doc = load_spec_from_path(path, load_opts)?;
+    Ok(validate(&doc))
 }
 
 /// Backwards-compatible helper used by early versions of the parity harness.

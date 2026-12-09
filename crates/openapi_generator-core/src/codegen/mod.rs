@@ -2,6 +2,8 @@
 
 pub mod go;
 pub mod python;
+pub mod rust_client;
+pub mod typescript_axios;
 pub mod typescript_fetch;
 
 use crate::ir::{InlineEnum, Ir, ModelKind};

@@ -484,18 +484,17 @@ impl<'a> Lower<'a> {
             return Ok(());
         }
         if let Some(r) = str_field(schema, "$ref") {
-            if !visited.insert(r.to_string()) {
-                return Ok(());
-            }
-            let target = resolve_pointer(self.root, r)?;
-            if let Some(comp) = schema_component_name(r) {
-                if let Some(parent) = self.component_model.get(&comp).cloned() {
-                    if !top && !acc.parents.contains(&parent) {
-                        acc.parents.push(parent);
+            if visited.insert(r.to_string()) {
+                let target = resolve_pointer(self.root, r)?;
+                if let Some(comp) = schema_component_name(r) {
+                    if let Some(parent) = self.component_model.get(&comp).cloned() {
+                        if !top && !acc.parents.contains(&parent) {
+                            acc.parents.push(parent);
+                        }
                     }
                 }
+                self.collect_props(model_name, target, acc, visited, depth + 1, false)?;
             }
-            return self.collect_props(model_name, target, acc, visited, depth + 1, false);
         }
         if let Some(parts) = schema.get("allOf").and_then(Value::as_array) {
             for part in parts {
@@ -634,6 +633,8 @@ impl<'a> Lower<'a> {
             "string" => match format {
                 "date" => TypeKind::Date,
                 "date-time" => TypeKind::DateTime,
+                "uuid" => TypeKind::Uuid,
+                "decimal" => TypeKind::Decimal,
                 "binary" => TypeKind::Binary,
                 _ => TypeKind::String,
             },

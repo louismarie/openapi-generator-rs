@@ -26,9 +26,31 @@ const PY_MODEL_RESERVED: &[&str] = &[
     "True",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PyLibrary {
+    Stdlib,
+    PydanticV2,
+}
+
+impl PyLibrary {
+    fn from_opts(opts: &GeneratorOptions) -> Self {
+        match opts
+            .get("library")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("pydantic-v2") | Some("pydantic_v2") | Some("pydantic") | Some("pydantic2") => {
+                PyLibrary::PydanticV2
+            }
+            _ => PyLibrary::Stdlib,
+        }
+    }
+}
+
 pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     let pkg = package_name(opts);
-    let ctx = Py::new(ir, &pkg);
+    let lib = PyLibrary::from_opts(opts);
+    let ctx = Py::new(ir, &pkg, lib);
     let mut files = BTreeMap::new();
     let banner = ctx.banner();
 
@@ -241,6 +263,7 @@ struct PyParam<'a> {
 struct Py<'a> {
     ir: &'a Ir,
     pkg: String,
+    lib: PyLibrary,
     /// IR model name -> Python class name
     names: BTreeMap<String, String>,
     /// IR model name -> Python module name (without `.py`)
@@ -250,7 +273,7 @@ struct Py<'a> {
 }
 
 impl<'a> Py<'a> {
-    fn new(ir: &'a Ir, pkg: &str) -> Self {
+    fn new(ir: &'a Ir, pkg: &str, lib: PyLibrary) -> Self {
         let mut used_cls = BTreeSet::new();
         let mut used_mod = BTreeSet::new();
         let mut names = BTreeMap::new();
@@ -265,6 +288,7 @@ impl<'a> Py<'a> {
         Py {
             ir,
             pkg: pkg.to_string(),
+            lib,
             names,
             modules,
             enum_owner,
@@ -301,7 +325,8 @@ impl<'a> Py<'a> {
 
     fn py_type(&self, t: &TypeRef) -> String {
         let base = match &t.kind {
-            TypeKind::String => "str".to_string(),
+            TypeKind::String | TypeKind::Uuid => "str".to_string(),
+            TypeKind::Decimal => "_decimal.Decimal".to_string(),
             TypeKind::Integer | TypeKind::Long => "int".to_string(),
             TypeKind::Float | TypeKind::Double | TypeKind::Number => "float".to_string(),
             TypeKind::Boolean => "bool".to_string(),
@@ -484,6 +509,7 @@ impl<'a> Py<'a> {
         let inner = match &t.kind {
             TypeKind::Date => format!("_serde.parse_date({expr})"),
             TypeKind::DateTime => format!("_serde.parse_datetime({expr})"),
+            TypeKind::Decimal => format!("_serde.parse_decimal({expr})"),
             TypeKind::Model(n) => format!("{}.from_dict({expr})", self.model_name(n)),
             TypeKind::Enum(e) => format!("{}.from_dict({expr})", e.name),
             TypeKind::Array(i) if self.needs_decode(i) => {
@@ -509,7 +535,11 @@ impl<'a> Py<'a> {
 
     fn needs_decode(&self, t: &TypeRef) -> bool {
         match &t.kind {
-            TypeKind::Date | TypeKind::DateTime | TypeKind::Model(_) | TypeKind::Enum(_) => true,
+            TypeKind::Date
+            | TypeKind::DateTime
+            | TypeKind::Decimal
+            | TypeKind::Model(_)
+            | TypeKind::Enum(_) => true,
             TypeKind::Array(i) | TypeKind::Map(i) => self.needs_decode(i),
             _ => false,
         }
@@ -547,12 +577,16 @@ impl<'a> Py<'a> {
     }
 
     fn object_file(&self, cls: &str, model: &Model, o: &ObjectModel) -> String {
+        if self.lib == PyLibrary::PydanticV2 {
+            return self.object_file_pydantic(cls, model, o);
+        }
         let mut c = Code::new("    ");
         self.header(&mut c);
         c.line("from __future__ import annotations");
         c.blank();
         c.line("import dataclasses as _dc");
         c.line("import datetime as _datetime");
+        c.line("import decimal as _decimal");
         c.line("import enum as _enum");
         c.line("import json as _json");
         c.line("import typing as _t");
@@ -770,16 +804,183 @@ impl<'a> Py<'a> {
         c.finish()
     }
 
+    fn object_file_pydantic(&self, cls: &str, model: &Model, o: &ObjectModel) -> String {
+        let mut c = Code::new("    ");
+        self.header(&mut c);
+        c.line("from __future__ import annotations");
+        c.blank();
+        c.line("import datetime as _datetime");
+        c.line("import decimal as _decimal");
+        c.line("import enum as _enum");
+        c.line("import json as _json");
+        c.line("import typing as _t");
+        c.blank();
+        c.line("from pydantic import BaseModel, ConfigDict, Field");
+
+        let mut used_fields = BTreeSet::new();
+        let named_props: Vec<(String, &Property)> = o
+            .properties
+            .iter()
+            .map(|p| {
+                let mut f = py_identifier(&p.name);
+                if matches!(
+                    f.as_str(),
+                    "from_dict"
+                        | "to_dict"
+                        | "to_json"
+                        | "from_json"
+                        | "model_config"
+                        | "model_dump"
+                        | "model_validate"
+                        | "additional_properties"
+                ) {
+                    f = format!("var_{f}");
+                }
+                (dedupe(&f, &mut used_fields), p)
+            })
+            .collect();
+
+        let mut all_types: Vec<&TypeRef> = named_props.iter().map(|(_, p)| &p.ty).collect();
+        if let Some(ap) = &o.additional_properties {
+            all_types.push(ap);
+        }
+        let (model_refs, foreign_enums) =
+            self.collect_model_imports_for_types(&all_types, Some(&model.name));
+
+        let mut own_enums: BTreeMap<String, &InlineEnum> = BTreeMap::new();
+        for t in &all_types {
+            let mut found = Vec::new();
+            t.inline_enums(&mut found);
+            for e in found {
+                match self.enum_owner.get(&e.name) {
+                    Some((owner, _)) if owner != &model.name => {}
+                    _ => {
+                        own_enums.insert(e.name.clone(), e);
+                    }
+                }
+            }
+        }
+
+        if !model_refs.is_empty() || !foreign_enums.is_empty() {
+            c.blank();
+            c.line("if _t.TYPE_CHECKING:");
+            c.indent();
+            for r in &model_refs {
+                c.line(format!(
+                    "from {}.models.{} import {}",
+                    self.pkg,
+                    self.model_module(r),
+                    self.model_name(r)
+                ));
+            }
+            for (owner, names) in &foreign_enums {
+                let list: Vec<&str> = names.iter().map(String::as_str).collect();
+                c.line(format!(
+                    "from {}.models.{} import {}",
+                    self.pkg,
+                    self.model_module(owner),
+                    list.join(", ")
+                ));
+            }
+            c.dedent();
+        }
+        c.blank();
+
+        for (ename, e) in &own_enums {
+            self.enum_decl(&mut c, ename, &e.values, None);
+        }
+
+        c.line(format!("class {cls}(BaseModel):"));
+        c.indent();
+        if let Some(d) = &model.description {
+            c.line(format!("\"\"\"{}\"\"\"", comment_text(d)));
+            c.blank();
+        }
+        let extra_cfg = if o.additional_properties.is_some() {
+            ", extra=\"allow\""
+        } else {
+            ""
+        };
+        c.line(format!(
+            "model_config = ConfigDict(populate_by_name=True, protected_namespaces=(){extra_cfg})"
+        ));
+        c.blank();
+
+        for (fname, p) in &named_props {
+            let ty = self.py_type(&p.ty);
+            let field_ty = if p.required || ty.starts_with("_t.Optional[") || ty == "_t.Any" {
+                ty
+            } else {
+                format!("_t.Optional[{ty}]")
+            };
+            let needs_alias = fname != &p.name;
+            let mut args = Vec::new();
+            if !p.required {
+                args.push("default=None".to_string());
+            }
+            if needs_alias {
+                args.push(format!("alias={}", dq_string(&p.name)));
+            }
+            if args.is_empty() {
+                c.line(format!("{fname}: {field_ty}"));
+            } else {
+                c.line(format!("{fname}: {field_ty} = Field({})", args.join(", ")));
+            }
+        }
+        if named_props.is_empty() {
+            c.line("pass");
+        }
+        c.blank();
+
+        c.line("@classmethod");
+        c.line(format!("def from_dict(cls, obj: _t.Any) -> {cls}:"));
+        c.indent();
+        c.line("if isinstance(obj, cls):");
+        c.indent();
+        c.line("return obj");
+        c.dedent();
+        c.line("return cls.model_validate(obj)");
+        c.dedent();
+        c.blank();
+
+        c.line("def to_dict(self) -> _t.Dict[str, _t.Any]:");
+        c.indent();
+        c.line("return self.model_dump(by_alias=True, exclude_none=True, mode=\"json\")");
+        c.dedent();
+        c.blank();
+
+        c.line("def to_json(self) -> str:");
+        c.indent();
+        c.line("return self.model_dump_json(by_alias=True, exclude_none=True)");
+        c.dedent();
+        c.blank();
+
+        c.line("@classmethod");
+        c.line(format!("def from_json(cls, json_str: str) -> {cls}:"));
+        c.indent();
+        c.line("return cls.model_validate_json(json_str)");
+        c.dedent();
+
+        c.dedent();
+        c.finish()
+    }
+
     fn union_file(&self, cls: &str, model: &Model, u: &UnionModel) -> String {
         let mut c = Code::new("    ");
         self.header(&mut c);
         c.line("from __future__ import annotations");
         c.blank();
-        c.line("import dataclasses as _dc");
+        if self.lib == PyLibrary::Stdlib {
+            c.line("import dataclasses as _dc");
+        }
         c.line("import datetime as _datetime");
+        c.line("import decimal as _decimal");
         c.line("import json as _json");
         c.line("import typing as _t");
         c.blank();
+        if self.lib == PyLibrary::PydanticV2 {
+            c.line("from pydantic import BaseModel, ConfigDict");
+        }
         c.line(format!("from {} import serde as _serde", self.pkg));
 
         let variant_refs: Vec<&TypeRef> = u.variants.iter().collect();
@@ -825,15 +1026,70 @@ impl<'a> Py<'a> {
             many => format!("_t.Optional[_t.Union[{}]]", many.join(", ")),
         };
 
-        c.line("@_dc.dataclass");
-        c.line(format!("class {cls}:"));
-        c.indent();
-        if let Some(d) = &model.description {
-            c.line(format!("\"\"\"{}\"\"\"", comment_text(d)));
+        if self.lib == PyLibrary::PydanticV2 {
+            c.line(format!("class {cls}(BaseModel):"));
+            c.indent();
+            if let Some(d) = &model.description {
+                c.line(format!("\"\"\"{}\"\"\"", comment_text(d)));
+                c.blank();
+            }
+            c.line("model_config = ConfigDict(populate_by_name=True, protected_namespaces=())");
             c.blank();
+        } else {
+            c.line("@_dc.dataclass");
+            c.line(format!("class {cls}:"));
+            c.indent();
+            if let Some(d) = &model.description {
+                c.line(format!("\"\"\"{}\"\"\"", comment_text(d)));
+                c.blank();
+            }
         }
         c.line(format!("actual_instance: {actual_ty} = None"));
         c.blank();
+
+        // Discriminated / typed union narrowing helpers
+        let mut emitted_helpers = BTreeSet::new();
+        let mut helper_targets: Vec<(String, String)> = Vec::new();
+        if let Some(d) = u.discriminator.as_ref().filter(|d| !d.mapping.is_empty()) {
+            for (disc_val, m) in &d.mapping {
+                let s = snake_case(disc_val);
+                let suffix = if s.is_empty() { snake_case(m) } else { s };
+                if emitted_helpers.insert(suffix.clone()) {
+                    helper_targets.push((suffix, m.clone()));
+                }
+            }
+        } else {
+            for v in &u.variants {
+                if let Some(m) = v.model_name() {
+                    let suffix = snake_case(m);
+                    if emitted_helpers.insert(suffix.clone()) {
+                        helper_targets.push((suffix, m.to_string()));
+                    }
+                }
+            }
+        }
+        for (suffix, m) in &helper_targets {
+            let mcls = self.model_name(m);
+            let mmod = self.model_module(m);
+            c.line(format!("def is_{suffix}(self) -> bool:"));
+            c.indent();
+            if m != &model.name {
+                c.line(format!("from {}.models.{mmod} import {mcls}", self.pkg));
+            }
+            c.line(format!("return isinstance(self.actual_instance, {mcls})"));
+            c.dedent();
+            c.blank();
+            c.line(format!("def as_{suffix}(self) -> _t.Optional[{mcls}]:"));
+            c.indent();
+            if m != &model.name {
+                c.line(format!("from {}.models.{mmod} import {mcls}", self.pkg));
+            }
+            c.line(format!(
+                "return self.actual_instance if isinstance(self.actual_instance, {mcls}) else None"
+            ));
+            c.dedent();
+            c.blank();
+        }
 
         c.line("@classmethod");
         c.line(format!("def from_dict(cls, obj: _t.Any) -> {cls}:"));
@@ -1030,6 +1286,7 @@ impl<'a> Py<'a> {
         c.line("from __future__ import annotations");
         c.blank();
         c.line("import datetime as _datetime");
+        c.line("import decimal as _decimal");
         c.line("import enum as _enum");
         c.line("import typing as _t");
         c.blank();
@@ -1302,8 +1559,13 @@ impl<'a> Py<'a> {
     }
 
     fn pyproject(&self) -> String {
+        let deps = if self.lib == PyLibrary::PydanticV2 {
+            "dependencies = [\"pydantic>=2.0,<3.0\"]\n"
+        } else {
+            ""
+        };
         format!(
-            "[build-system]\nrequires = [\"setuptools>=61.0\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = {}\nversion = {}\ndescription = {}\nrequires-python = \">=3.8\"\n",
+            "[build-system]\nrequires = [\"setuptools>=61.0\"]\nbuild-backend = \"setuptools.build_meta\"\n\n[project]\nname = {}\nversion = {}\ndescription = {}\nrequires-python = \">=3.8\"\n{deps}",
             dq_string(&self.pkg),
             dq_string(&self.ir.version),
             dq_string(&self.ir.title),

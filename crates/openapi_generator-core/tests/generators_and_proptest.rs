@@ -1,6 +1,6 @@
 use openapi_generator_core::{
-    build_ir, generate, generate_from_str, parse_spec, validate, GeneratorError, GeneratorOptions,
-    Target,
+    build_ir, generate, generate_from_str, load_spec_from_path, parse_spec, validate,
+    GeneratorError, GeneratorOptions, LoadOptions, Target,
 };
 use proptest::prelude::*;
 use serde_json::{json, Map, Value};
@@ -13,12 +13,12 @@ fn fixture_path(name: &str) -> PathBuf {
 }
 
 fn load_fixture(name: &str) -> Value {
-    let text = std::fs::read_to_string(fixture_path(name)).expect("fixture should exist");
-    parse_spec(&text).expect("fixture should parse")
+    load_spec_from_path(&fixture_path(name), &LoadOptions::default())
+        .expect("fixture should load and bundle")
 }
 
 #[test]
-fn all_16_fixtures_generate_deterministically_for_all_targets() {
+fn all_20_fixtures_generate_deterministically_for_all_five_targets() {
     let fixtures = [
         "01_petstore_crud.yaml",
         "02_billing_invoicing.json",
@@ -36,6 +36,10 @@ fn all_16_fixtures_generate_deterministically_for_all_targets() {
         "14_ecommerce_inline_models.json",
         "15_events_webhooks_31.yaml",
         "16_stress_80_endpoints.json",
+        "17_multifile_refs/openapi.yaml",
+        "18_webhooks_31.yaml",
+        "19_deep_polymorphism.json",
+        "20_formats_and_edge_cases.yaml",
     ];
     let opts = GeneratorOptions::default();
     for name in fixtures {
@@ -185,12 +189,83 @@ fn target_parsing_and_errors() {
         Target::from_name("typescript-fetch").unwrap(),
         Target::TypescriptFetch
     );
+    assert_eq!(
+        Target::from_name("typescript-axios").unwrap(),
+        Target::TypescriptAxios
+    );
     assert_eq!(Target::from_name("python").unwrap(), Target::Python);
     assert_eq!(Target::from_name("go").unwrap(), Target::Go);
+    assert_eq!(Target::from_name("rust").unwrap(), Target::Rust);
     assert!(matches!(
         Target::from_name("cobol"),
         Err(GeneratorError::UnknownGenerator(_))
     ));
+}
+
+#[test]
+fn python_pydantic_v2_option_emits_basemodel_and_field_aliases() {
+    let doc = load_fixture("02_billing_invoicing.json");
+    let mut props = std::collections::BTreeMap::new();
+    props.insert("library".to_string(), "pydantic-v2".to_string());
+    let opts = GeneratorOptions {
+        package_name: Some("billing_pyd".to_string()),
+        additional_properties: props,
+    };
+    let sdk = generate(&doc, Target::Python, &opts).unwrap();
+    let money = sdk.files.get("billing_pyd/models/money.py").unwrap();
+    assert!(money.contains("class Money(BaseModel):"));
+    assert!(money.contains("alias=\"amountMinor\""));
+    assert!(money.contains("model_dump(by_alias=True"));
+    assert!(money.contains("model_validate(obj)"));
+    let pyproject = sdk.files.get("pyproject.toml").unwrap();
+    assert!(pyproject.contains("pydantic>=2.0"));
+}
+
+#[test]
+fn discriminated_union_narrowing_helpers_in_all_five_targets() {
+    let doc = load_fixture("19_deep_polymorphism.json");
+    let opts = GeneratorOptions::default();
+
+    let tsf = generate(&doc, Target::TypescriptFetch, &opts).unwrap();
+    let tsf_doc = tsf.files.get("models/DocumentPayload.ts").unwrap();
+    assert!(tsf_doc.contains("export function isDocumentPayloadCreditNote("));
+    assert!(tsf_doc.contains("export function instanceOfDocumentPayload("));
+    let tsf_notif = tsf.files.get("models/NotificationTarget.ts").unwrap();
+    assert!(tsf_notif.contains("export function isNotificationTargetEmail("));
+
+    let tsa = generate(&doc, Target::TypescriptAxios, &opts).unwrap();
+    let tsa_api = tsa.files.get("apis/ledger-api.ts").unwrap();
+    assert!(tsa_api.contains("Promise<AxiosResponse<"));
+    let tsa_doc = tsa.files.get("models/document-payload.ts").unwrap();
+    assert!(tsa_doc.contains("export function isDocumentPayloadCreditNote("));
+
+    let py = generate(&doc, Target::Python, &opts).unwrap();
+    let py_doc = py
+        .files
+        .get("openapi_client/models/document_payload.py")
+        .unwrap();
+    assert!(py_doc.contains("def is_credit_note(self) -> bool:"));
+    assert!(py_doc.contains("def as_credit_note(self)"));
+
+    let go = generate(&doc, Target::Go, &opts).unwrap();
+    let go_doc = go.files.get("model_document_payload.go").unwrap();
+    assert!(go_doc.contains("func (obj *DocumentPayload) IsCreditNote() bool"));
+    assert!(go_doc.contains("func (obj *DocumentPayload) AsCreditNote() (*CreditNote, bool)"));
+
+    let rs = generate(&doc, Target::Rust, &opts).unwrap();
+    let rs_lib = rs.files.get("src/lib.rs").unwrap();
+    assert!(rs_lib.contains("#![forbid(unsafe_code)]"));
+    let rs_doc = rs.files.get("src/models/document_payload.rs").unwrap();
+    assert!(rs_doc.contains("pub fn is_credit_note(&self) -> bool"));
+    assert!(rs_doc.contains("pub fn as_credit_note(&self) -> Option<&crate::models::CreditNote>"));
+}
+
+#[test]
+fn rust_client_boxes_recursive_models() {
+    let doc = load_fixture("07_recursive_refs.yaml");
+    let rs = generate(&doc, Target::Rust, &GeneratorOptions::default()).unwrap();
+    let cat = rs.files.get("src/models/category.rs").unwrap();
+    assert!(cat.contains("Option<Box<crate::models::Category>>"));
 }
 
 #[test]
@@ -235,6 +310,9 @@ fn arb_schema_leaf() -> impl Strategy<Value = Value> {
         Just(json!({"type": "string"})),
         Just(json!({"type": "string", "format": "date"})),
         Just(json!({"type": "string", "format": "date-time"})),
+        Just(json!({"type": "string", "format": "uuid"})),
+        Just(json!({"type": "string", "format": "decimal"})),
+        Just(json!({"type": "string", "format": "binary"})),
         Just(json!({"type": "string", "nullable": true})),
         Just(json!({"type": ["string", "null"]})),
         Just(json!({"type": "integer", "format": "int32"})),

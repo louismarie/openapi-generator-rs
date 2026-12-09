@@ -1,0 +1,40 @@
+components:
+  schemas:
+    Currency:
+      type: string
+      description: ISO 4217 currency code
+      enum: [EUR, USD, GBP, JPY]
+    Money:
+      type: object
+      description: Precision-preserving monetary amount
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          format: decimal
+          description: Decimal string representation (e.g. "129.95")
+        currency:
+          $ref: '#/components/schemas/Currency'
+    PaginationMeta:
+      type: object
+      required: [total, hasMore]
+      properties:
+        total:
+          type: integer
+          format: int64
+        hasMore:
+          type: boolean
+        nextCursor:
+          type: string
+          nullable: true
+    ProblemDetail:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string
+          format: uuid

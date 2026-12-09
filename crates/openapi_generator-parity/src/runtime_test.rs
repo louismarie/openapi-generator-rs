@@ -1,0 +1,1379 @@
+//! Live local mock HTTP server + end-to-end runtime execution parity tests for generated
+//! `typescript-fetch`, `typescript-axios`, and `python` SDKs.
+//!
+//! Uses pure Rust `std::net::TcpListener` on `127.0.0.1:0` (zero external network traffic).
+
+use openapi_generator_core::{
+    build_ir, generate_ir, load_spec_from_path, GeneratorOptions, LoadOptions, Target,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RuntimeTestResult {
+    pub suite: String,
+    pub target: String,
+    pub passed: bool,
+    pub requests_verified: usize,
+    pub elapsed_ms: f64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RecordedRequest {
+    pub method: String,
+    pub path: String,
+    pub query: String,
+    pub headers: BTreeMap<String, String>,
+    pub body: String,
+}
+
+struct MockServer {
+    port: u16,
+    recorded: Arc<Mutex<Vec<RecordedRequest>>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl MockServer {
+    fn start() -> Result<Self, String> {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|e| format!("bind mock server: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("local_addr: {e}"))?
+            .port();
+        listener
+            .set_nonblocking(true)
+            .map_err(|e| format!("set_nonblocking: {e}"))?;
+
+        let recorded: Arc<Mutex<Vec<RecordedRequest>>> = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let rec_clone = Arc::clone(&recorded);
+        let stop_clone = Arc::clone(&stop);
+
+        let handle = thread::spawn(move || {
+            while !stop_clone.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        handle_connection(stream, &rec_clone);
+                    }
+                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            port,
+            recorded,
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    fn base_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+
+    fn take_recorded(&self) -> Vec<RecordedRequest> {
+        let mut guard = self.recorded.lock().unwrap_or_else(|e| e.into_inner());
+        let out = guard.clone();
+        guard.clear();
+        out
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(("127.0.0.1", self.port));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn handle_connection(mut stream: TcpStream, recorded: &Arc<Mutex<Vec<RecordedRequest>>>) {
+    let Ok(cloned) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(cloned);
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        return;
+    }
+    let method = parts[0].to_ascii_uppercase();
+    let raw_target = parts[1];
+    let (path, query) = match raw_target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (raw_target.to_string(), String::new()),
+    };
+
+    let mut headers = BTreeMap::new();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+
+    let body = if headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        read_chunked_body(&mut reader)
+    } else if let Some(len) = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        let mut buf = vec![0u8; len];
+        let _ = reader.read_exact(&mut buf);
+        String::from_utf8_lossy(&buf).to_string()
+    } else {
+        String::new()
+    };
+
+    let req = RecordedRequest {
+        method,
+        path,
+        query,
+        headers,
+        body,
+    };
+    let (status, reason, content_type, resp_body) = route_mock_request(&req);
+    {
+        let mut guard = recorded.lock().unwrap_or_else(|e| e.into_inner());
+        guard.push(req);
+    }
+
+    let resp_bytes = resp_body.as_bytes();
+    let header_block = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        resp_bytes.len()
+    );
+    let _ = stream.write_all(header_block.as_bytes());
+    let _ = stream.write_all(resp_bytes);
+    let _ = stream.flush();
+}
+
+fn read_chunked_body(reader: &mut BufReader<TcpStream>) -> String {
+    let mut out = Vec::new();
+    loop {
+        let mut size_line = String::new();
+        if reader.read_line(&mut size_line).unwrap_or(0) == 0 {
+            break;
+        }
+        let hex = size_line.trim().split(';').next().unwrap_or("0");
+        let Ok(size) = usize::from_str_radix(hex, 16) else {
+            break;
+        };
+        if size == 0 {
+            break;
+        }
+        let mut chunk = vec![0u8; size];
+        if reader.read_exact(&mut chunk).is_err() {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+        let mut crlf = [0u8; 2];
+        let _ = reader.read_exact(&mut crlf);
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn route_mock_request(req: &RecordedRequest) -> (u16, &'static str, &'static str, String) {
+    match (req.method.as_str(), req.path.as_str()) {
+        // ---- 01_petstore_crud ----
+        ("GET", "/pets") => {
+            let body = json!([
+                {
+                    "id": 1,
+                    "name": "Rex",
+                    "category": { "id": 10, "name": "Dogs" },
+                    "photoUrls": ["https://img.example.com/rex.jpg"],
+                    "tags": [{ "id": 1, "name": "friendly" }],
+                    "status": "available",
+                    "birthDate": "2023-05-14",
+                    "weightKg": 18.5
+                }
+            ]);
+            (200, "OK", "application/json", body.to_string())
+        }
+        ("POST", "/pets") => {
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let name = parsed["name"].as_str().unwrap_or("Unnamed");
+            let status = parsed["status"].as_str().unwrap_or("available");
+            let photo_urls = parsed
+                .get("photoUrls")
+                .cloned()
+                .unwrap_or_else(|| json!(["https://img.example.com/new.jpg"]));
+            let body = json!({
+                "id": 42,
+                "name": name,
+                "category": parsed.get("category").cloned().unwrap_or_else(|| json!({"id": 2, "name": "Cats"})),
+                "photoUrls": photo_urls,
+                "tags": parsed.get("tags").cloned().unwrap_or_else(|| json!([])),
+                "status": status,
+                "birthDate": "2024-02-01",
+                "weightKg": 4.25
+            });
+            (201, "Created", "application/json", body.to_string())
+        }
+        ("GET", "/pets/42") => {
+            let body = json!({
+                "id": 42,
+                "name": "Mochi",
+                "photoUrls": ["https://img.example.com/mochi.jpg"],
+                "status": "available",
+                "birthDate": "2024-02-01",
+                "weightKg": 4.25
+            });
+            (200, "OK", "application/json", body.to_string())
+        }
+        ("GET", "/pets/999") => (
+            404,
+            "Not Found",
+            "application/json",
+            json!({"error": "pet_not_found", "message": "Pet 999 does not exist"}).to_string(),
+        ),
+        ("POST", "/store/orders") => {
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let ship_date = parsed["shipDate"]
+                .as_str()
+                .unwrap_or("2026-06-15T10:30:00.000Z");
+            let body = json!({
+                "id": 77,
+                "petId": parsed["petId"].as_i64().unwrap_or(42),
+                "quantity": parsed["quantity"].as_i64().unwrap_or(1),
+                "shipDate": ship_date,
+                "status": "placed",
+                "complete": true
+            });
+            (200, "OK", "application/json", body.to_string())
+        }
+
+        // ---- 02_billing_invoicing ----
+        ("GET", "/invoices") => {
+            let body = json!({
+                "data": [sample_invoice("inv-001", "open")],
+                "pageInfo": {
+                    "nextCursor": "cur_page_2",
+                    "hasMore": true,
+                    "totalCount": 12
+                }
+            });
+            (200, "OK", "application/json", body.to_string())
+        }
+        ("POST", "/invoices") => {
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            if parsed["memo"].as_str() == Some("TRIGGER_422") {
+                return (
+                    422,
+                    "Unprocessable Entity",
+                    "application/json",
+                    json!({
+                        "code": "VALIDATION_ERROR",
+                        "message": "Invalid invoice draft"
+                    })
+                    .to_string(),
+                );
+            }
+            (
+                201,
+                "Created",
+                "application/json",
+                sample_invoice("inv-new-002", "draft").to_string(),
+            )
+        }
+        ("POST", p) if p.starts_with("/invoices/") && p.ends_with("/finalize") => {
+            if !req.headers.contains_key("idempotency-key") {
+                return (
+                    422,
+                    "Unprocessable Entity",
+                    "application/json",
+                    json!({"error": "missing_idempotency_key"}).to_string(),
+                );
+            }
+            (
+                200,
+                "OK",
+                "application/json",
+                sample_invoice("inv-new-002", "open").to_string(),
+            )
+        }
+
+        // ---- 09_security_schemes ----
+        ("GET", "/secrets") => {
+            if req.headers.get("authorization").map(String::as_str)
+                != Some("Bearer jwt-secret-token")
+            {
+                return (
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    json!({"error": "missing_bearer"}).to_string(),
+                );
+            }
+            let body = json!([
+                {
+                    "key": "db_password",
+                    "version": 3,
+                    "rotatedAt": "2026-01-10T12:00:00.000Z"
+                }
+            ]);
+            (200, "OK", "application/json", body.to_string())
+        }
+        ("POST", "/secrets") => {
+            let has_bearer = req.headers.get("authorization").map(String::as_str)
+                == Some("Bearer jwt-secret-token");
+            let has_key = req.headers.get("x-api-key").map(String::as_str) == Some("hdr-key-999");
+            if !has_bearer || !has_key {
+                return (
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    json!({"error": "missing_auth"}).to_string(),
+                );
+            }
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            let body = json!({
+                "key": parsed["key"].as_str().unwrap_or("k"),
+                "version": 1,
+                "rotatedAt": "2026-03-01T09:15:30.000Z"
+            });
+            (201, "Created", "application/json", body.to_string())
+        }
+        ("GET", p) if p.starts_with("/secrets/") => {
+            if !req.query.contains("api_key=qry-key-777") {
+                return (
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    json!({"error": "missing_query_api_key"}).to_string(),
+                );
+            }
+            let key = p.trim_start_matches("/secrets/");
+            let body = json!({
+                "key": key,
+                "version": 5,
+                "rotatedAt": "2026-03-02T14:00:00.000Z"
+            });
+            (200, "OK", "application/json", body.to_string())
+        }
+        ("POST", "/auth/token") => {
+            // Basic base64("alice:s3cr3t") == "YWxpY2U6czNjcjN0"
+            if req.headers.get("authorization").map(String::as_str)
+                != Some("Basic YWxpY2U6czNjcjN0")
+            {
+                return (
+                    401,
+                    "Unauthorized",
+                    "application/json",
+                    json!({"error": "bad_basic_auth"}).to_string(),
+                );
+            }
+            let body = json!({
+                "access_token": "tok_live_abc123",
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "refresh_token": "ref_live_xyz789"
+            });
+            (200, "OK", "application/json", body.to_string())
+        }
+        ("GET", "/health") => (200, "OK", "text/plain", "healthy".to_string()),
+
+        // ---- 20_formats_and_edge_cases (Decimal + 422 typed ValidationError) ----
+        ("POST", "/transfers") => {
+            let parsed: Value = serde_json::from_str(&req.body).unwrap_or(Value::Null);
+            if parsed["amount"].as_str() == Some("-1.00") {
+                return (
+                    422,
+                    "Unprocessable Entity",
+                    "application/json",
+                    json!({
+                        "code": "NEGATIVE_AMOUNT",
+                        "message": "Transfer amount must be positive",
+                        "issues": [
+                            { "field": "amount", "reason": "must be > 0" }
+                        ]
+                    })
+                    .to_string(),
+                );
+            }
+            let body = json!({
+                "id": "550e8400-e29b-41d4-a716-446655440000",
+                "amount": parsed["amount"].as_str().unwrap_or("1234.5678"),
+                "fee": "0.25",
+                "valueDate": parsed["valueDate"].as_str().unwrap_or("2026-05-01"),
+                "createdAt": "2026-05-01T11:22:33.000Z",
+                "settledAt": null,
+                "tags": ["sepa", "instant"],
+                "auditMap": {
+                    "init": { "actor": "system", "at": "2026-05-01T11:22:33.000Z" }
+                }
+            });
+            (201, "Created", "application/json", body.to_string())
+        }
+
+        _ => (
+            404,
+            "Not Found",
+            "application/json",
+            json!({"error": "unhandled_route", "method": req.method, "path": req.path}).to_string(),
+        ),
+    }
+}
+
+fn sample_invoice(id: &str, status: &str) -> Value {
+    json!({
+        "id": id,
+        "number": "INV-2026-0042",
+        "status": status,
+        "customer": {
+            "id": "11111111-2222-3333-4444-555555555555",
+            "name": "Acme Industrial",
+            "email": "billing@acme.example",
+            "billingAddress": {
+                "line1": "42 Rue de la Paix",
+                "city": "Paris",
+                "postalCode": "75002",
+                "country": "FR"
+            },
+            "createdAt": "2025-11-01T08:15:00.000Z"
+        },
+        "lineItems": [
+            {
+                "id": "li-1",
+                "description": "Cloud Platform Seat",
+                "quantity": 3,
+                "unitPrice": { "amountMinor": 4900, "currency": "EUR" },
+                "amount": { "amountMinor": 14700, "currency": "EUR" }
+            }
+        ],
+        "subtotal": { "amountMinor": 14700, "currency": "EUR" },
+        "taxTotal": { "amountMinor": 2940, "currency": "EUR" },
+        "total": { "amountMinor": 17640, "currency": "EUR" },
+        "issuedAt": "2026-04-01T09:00:00.000Z",
+        "dueDate": "2026-05-01"
+    })
+}
+
+fn write_sdk_files(dir: &Path, files: &BTreeMap<String, String>) -> Result<(), String> {
+    if dir.exists() {
+        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    for (rel, content) in files {
+        let p = dir.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(&p, content).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn compile_ts_to_cjs(src_dir: &Path, out_dir: &Path, tsc_bin: &Path) -> Result<(), String> {
+    fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let abs_out = fs::canonicalize(out_dir).map_err(|e| e.to_string())?;
+    let tsconfig = json!({
+        "compilerOptions": {
+            "target": "ES2022",
+            "module": "CommonJS",
+            "lib": ["ES2022", "DOM"],
+            "strict": true,
+            "esModuleInterop": true,
+            "skipLibCheck": true,
+            "outDir": abs_out.to_string_lossy()
+        },
+        "include": ["**/*.ts"]
+    });
+    let cfg_path = src_dir.join("tsconfig.runtime.json");
+    fs::write(
+        &cfg_path,
+        serde_json::to_string_pretty(&tsconfig).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+
+    let out = Command::new(tsc_bin)
+        .arg("-p")
+        .arg(&cfg_path)
+        .output()
+        .map_err(|e| format!("failed to run tsc for runtime test: {e}"))?;
+    if !out.status.success() {
+        let combined = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        return Err(format!("tsc compile failed: {}", combined.trim()));
+    }
+    Ok(())
+}
+
+fn generate_fixture_sdk(
+    fixture_rel: &str,
+    target: Target,
+    opts: &GeneratorOptions,
+    dir: &Path,
+) -> Result<(), String> {
+    let path = PathBuf::from("parity").join(fixture_rel);
+    let doc = load_spec_from_path(&path, &LoadOptions::default()).map_err(|e| e.to_string())?;
+    let ir = build_ir(&doc).map_err(|e| e.to_string())?;
+    let sdk = generate_ir(&ir, target, opts).map_err(|e| e.to_string())?;
+    write_sdk_files(dir, &sdk.files)
+}
+
+/// Run the full end-to-end live mock HTTP runtime execution suite for
+/// `typescript-fetch`, `typescript-axios`, and `python`.
+pub fn run_runtime_contract_suite(tsc_bin: Option<&Path>) -> Vec<RuntimeTestResult> {
+    let mut results = Vec::new();
+    let server = match MockServer::start() {
+        Ok(s) => s,
+        Err(e) => {
+            results.push(RuntimeTestResult {
+                suite: "mock-server".to_string(),
+                target: "all".to_string(),
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: 0.0,
+                detail: e,
+            });
+            return results;
+        }
+    };
+
+    let tmp_root = PathBuf::from("parity/tmp/runtime");
+    let _ = fs::remove_dir_all(&tmp_root);
+    let _ = fs::create_dir_all(&tmp_root);
+
+    // 1. TypeScript-fetch live execution via Node
+    if let Some(tsc) = tsc_bin {
+        results.push(run_ts_fetch_live(&server, &tmp_root, tsc));
+        results.push(run_ts_axios_live(&server, &tmp_root, tsc));
+    } else {
+        results.push(RuntimeTestResult {
+            suite: "petstore+billing+auth".to_string(),
+            target: "typescript-fetch".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "tsc not available for runtime JS compilation".to_string(),
+        });
+    }
+
+    // 2. Python live execution via python3
+    results.push(run_python_live(&server, &tmp_root));
+
+    results
+}
+
+fn run_ts_fetch_live(server: &MockServer, tmp_root: &Path, tsc: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let opts = GeneratorOptions::default();
+    let base_dir = tmp_root.join("ts-fetch");
+    for (name, rel) in [
+        ("petstore", "fixtures/01_petstore_crud.yaml"),
+        ("billing", "fixtures/02_billing_invoicing.json"),
+        ("auth", "fixtures/09_security_schemes.json"),
+    ] {
+        let src = base_dir.join(format!("{name}-src"));
+        let dist = base_dir.join(format!("{name}-dist"));
+        if let Err(e) = generate_fixture_sdk(rel, Target::TypescriptFetch, &opts, &src)
+            .and_then(|_| compile_ts_to_cjs(&src, &dist, tsc))
+        {
+            return RuntimeTestResult {
+                suite: "petstore+billing+auth".to_string(),
+                target: "typescript-fetch".to_string(),
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: e,
+            };
+        }
+    }
+
+    let driver = r#"
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const baseUrl = process.argv[2];
+const root = process.argv[3];
+
+async function main() {
+  // ---- 1. Petstore CRUD ----
+  const petstore = require(path.join(root, 'petstore-dist'));
+  const petCfg = new petstore.Configuration({ basePath: baseUrl });
+  const petApi = new petstore.PetApi(petCfg);
+  const storeApi = new petstore.StoreApi(petCfg);
+
+  const pets = await petApi.listPets({
+    limit: 10,
+    status: [petstore.PetStatus.Available, petstore.PetStatus.Pending],
+    xRequestID: 'req-ts-fetch-01',
+  });
+  assert.equal(pets.length, 1);
+  assert.equal(pets[0].name, 'Rex');
+  assert.ok(pets[0].birthDate instanceof Date, 'birthDate must deserialize to Date');
+  assert.equal(pets[0].birthDate.toISOString().slice(0, 10), '2023-05-14');
+
+  const created = await petApi.createPet({
+    newPet: {
+      name: 'Mochi',
+      photoUrls: ['https://img.example.com/mochi.jpg'],
+      status: petstore.PetStatus.Available,
+      category: { id: 2, name: 'Cats' },
+    },
+  });
+  assert.equal(created.id, 42);
+  assert.equal(created.name, 'Mochi');
+  assert.ok(created.birthDate instanceof Date);
+
+  // Verify FromJSON/ToJSON round-trip
+  const wirePet = petstore.PetToJSON(created);
+  assert.equal(wirePet.name, 'Mochi');
+  assert.equal(wirePet.birthDate, '2024-02-01');
+  assert.equal(wirePet.id, undefined, 'readOnly id omitted in ToJSON');
+
+  // Verify 404 ResponseError
+  let got404 = false;
+  try {
+    await petApi.getPetById({ petId: 999 });
+  } catch (err) {
+    assert.ok(err instanceof petstore.ResponseError);
+    assert.equal(err.response.status, 404);
+    got404 = true;
+  }
+  assert.ok(got404, 'expected 404 ResponseError');
+
+  const shipDate = new Date('2026-06-15T10:30:00.000Z');
+  const order = await storeApi.placeOrder({
+    order: { petId: 42, quantity: 2, shipDate, complete: false },
+  });
+  assert.ok(order.shipDate instanceof Date);
+  assert.equal(order.shipDate.toISOString(), '2026-06-15T10:30:00.000Z');
+
+  // ---- 2. Billing / Invoicing ----
+  const billing = require(path.join(root, 'billing-dist'));
+  const billCfg = new billing.Configuration({ basePath: baseUrl });
+  const invApi = new billing.InvoicesApi(billCfg);
+
+  const page = await invApi.listInvoices({ pageSize: 25, status: billing.InvoiceStatus.Open });
+  assert.equal(page.pageInfo.hasMore, true);
+  assert.equal(page.data[0].subtotal.amountMinor, 14700);
+  assert.ok(page.data[0].issuedAt instanceof Date);
+  assert.ok(page.data[0].customer.createdAt instanceof Date);
+
+  const finalized = await invApi.finalizeInvoice({
+    invoiceId: 'inv-new-002',
+    idempotencyKey: 'idem-ts-fetch-99',
+  });
+  assert.equal(finalized.status, billing.InvoiceStatus.Open);
+
+  // 422 error handling
+  let got422 = false;
+  try {
+    await invApi.createInvoice({
+      invoiceDraft: {
+        customerId: '11111111-2222-3333-4444-555555555555',
+        currency: billing.Currency.Eur,
+        lineItems: [],
+        memo: 'TRIGGER_422',
+      },
+    });
+  } catch (err) {
+    assert.ok(err instanceof billing.ResponseError);
+    assert.equal(err.response.status, 422);
+    got422 = true;
+  }
+  assert.ok(got422, 'expected 422 ResponseError');
+
+  // ---- 3. Auth Schemes + snake_case <-> camelCase wire round-trip ----
+  const auth = require(path.join(root, 'auth-dist'));
+  const authCfg = new auth.Configuration({
+    basePath: baseUrl,
+    accessToken: 'jwt-secret-token',
+    apiKey: (name) => (name === 'X-API-Key' ? 'hdr-key-999' : 'qry-key-777'),
+    username: 'alice',
+    password: 's3cr3t',
+  });
+  const secretsApi = new auth.SecretsApi(authCfg);
+  const authApi = new auth.AuthApi(authCfg);
+  const sysApi = new auth.SystemApi(authCfg);
+
+  const secrets = await secretsApi.listSecrets();
+  assert.equal(secrets[0].key, 'db_password');
+  assert.ok(secrets[0].rotatedAt instanceof Date);
+
+  const newSecret = await secretsApi.createSecret({
+    secretInput: { key: 'stripe_key', value: 'sk_live_x', ttlSeconds: 7200 },
+  });
+  assert.equal(newSecret.key, 'stripe_key');
+
+  const readSec = await secretsApi.readSecret({ key: 'stripe_key' });
+  assert.equal(readSec.version, 5);
+
+  const tok = await authApi.issueToken();
+  assert.equal(tok.accessToken, 'tok_live_abc123');
+  assert.equal(tok.expiresIn, 3600);
+  const tokWire = auth.TokenResponseToJSON(tok);
+  assert.equal(tokWire.access_token, 'tok_live_abc123');
+  assert.equal(tokWire.expires_in, 3600);
+
+  const health = await sysApi.healthCheck();
+  assert.equal(health, 'healthy');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"#;
+
+    let driver_path = base_dir.join("driver.cjs");
+    if let Err(e) = fs::write(&driver_path, driver) {
+        return RuntimeTestResult {
+            suite: "petstore+billing+auth".to_string(),
+            target: "typescript-fetch".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e.to_string(),
+        };
+    }
+
+    let _ = server.take_recorded();
+    let abs_base = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
+    let out = Command::new("node")
+        .arg(&driver_path)
+        .arg(server.base_url())
+        .arg(&abs_base)
+        .output();
+
+    let recorded = server.take_recorded();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    match out {
+        Ok(o) if o.status.success() => {
+            match verify_recorded_requests(&recorded, "req-ts-fetch-01", "idem-ts-fetch-99") {
+                Ok(n) => RuntimeTestResult {
+                    suite: "petstore+billing+auth".to_string(),
+                    target: "typescript-fetch".to_string(),
+                    passed: true,
+                    requests_verified: n,
+                    elapsed_ms,
+                    detail: format!(
+                        "{n} live HTTP requests & FromJSON/ToJSON/auth/404/422 verified"
+                    ),
+                },
+                Err(e) => RuntimeTestResult {
+                    suite: "petstore+billing+auth".to_string(),
+                    target: "typescript-fetch".to_string(),
+                    passed: false,
+                    requests_verified: recorded.len(),
+                    elapsed_ms,
+                    detail: format!("server-side assertion failed: {e}"),
+                },
+            }
+        }
+        Ok(o) => RuntimeTestResult {
+            suite: "petstore+billing+auth".to_string(),
+            target: "typescript-fetch".to_string(),
+            passed: false,
+            requests_verified: recorded.len(),
+            elapsed_ms,
+            detail: format!(
+                "node driver failed: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite: "petstore+billing+auth".to_string(),
+            target: "typescript-fetch".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("failed to launch node: {e}"),
+        },
+    }
+}
+
+fn run_ts_axios_live(server: &MockServer, tmp_root: &Path, tsc: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let opts = GeneratorOptions::default();
+    let base_dir = tmp_root.join("ts-axios");
+    for (name, rel) in [
+        ("petstore", "fixtures/01_petstore_crud.yaml"),
+        ("billing", "fixtures/02_billing_invoicing.json"),
+        ("auth", "fixtures/09_security_schemes.json"),
+    ] {
+        let src = base_dir.join(format!("{name}-src"));
+        let dist = base_dir.join(format!("{name}-dist"));
+        if let Err(e) = generate_fixture_sdk(rel, Target::TypescriptAxios, &opts, &src)
+            .and_then(|_| compile_ts_to_cjs(&src, &dist, tsc))
+        {
+            return RuntimeTestResult {
+                suite: "petstore+billing+auth".to_string(),
+                target: "typescript-axios".to_string(),
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: e,
+            };
+        }
+    }
+
+    let driver = r#"
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const baseUrl = process.argv[2];
+const root = process.argv[3];
+
+async function main() {
+  // ---- 1. Petstore CRUD ----
+  const petstore = require(path.join(root, 'petstore-dist'));
+  const petCfg = new petstore.Configuration({ basePath: baseUrl });
+  const petApi = new petstore.PetApi(petCfg);
+  const storeApi = new petstore.StoreApi(petCfg);
+
+  const petsResp = await petApi.listPets(
+    10,
+    [petstore.PetStatus.Available, petstore.PetStatus.Pending],
+    'req-ts-axios-01',
+  );
+  assert.equal(petsResp.status, 200);
+  assert.equal(petsResp.data.length, 1);
+  assert.equal(petsResp.data[0].name, 'Rex');
+  assert.ok(petsResp.data[0].birthDate instanceof Date);
+
+  const createdResp = await petApi.createPet({
+    name: 'Mochi',
+    photoUrls: ['https://img.example.com/mochi.jpg'],
+    status: petstore.PetStatus.Available,
+    category: { id: 2, name: 'Cats' },
+  });
+  assert.equal(createdResp.status, 201);
+  assert.equal(createdResp.data.id, 42);
+  assert.ok(createdResp.data.birthDate instanceof Date);
+
+  let got404 = false;
+  try {
+    await petApi.getPetById(999);
+  } catch (err) {
+    assert.ok(err instanceof petstore.AxiosApiError);
+    assert.equal(err.status, 404);
+    got404 = true;
+  }
+  assert.ok(got404, 'expected 404 AxiosApiError');
+
+  const shipDate = new Date('2026-06-15T10:30:00.000Z');
+  const orderResp = await storeApi.placeOrder({
+    petId: 42,
+    quantity: 2,
+    shipDate,
+    complete: false,
+  });
+  assert.ok(orderResp.data.shipDate instanceof Date);
+  assert.equal(orderResp.data.shipDate.toISOString(), '2026-06-15T10:30:00.000Z');
+
+  // ---- 2. Billing ----
+  const billing = require(path.join(root, 'billing-dist'));
+  const billCfg = new billing.Configuration({ basePath: baseUrl });
+  const invApi = new billing.InvoicesApi(billCfg);
+
+  const pageResp = await invApi.listInvoices(undefined, 25, billing.InvoiceStatus.Open);
+  assert.equal(pageResp.data.pageInfo.hasMore, true);
+  assert.ok(pageResp.data.data[0].issuedAt instanceof Date);
+
+  const finResp = await invApi.finalizeInvoice('inv-new-002', 'idem-ts-axios-99');
+  assert.equal(finResp.data.status, billing.InvoiceStatus.Open);
+
+  let got422 = false;
+  try {
+    await invApi.createInvoice({
+      customerId: '11111111-2222-3333-4444-555555555555',
+      currency: billing.Currency.Eur,
+      lineItems: [],
+      memo: 'TRIGGER_422',
+    });
+  } catch (err) {
+    assert.ok(err instanceof billing.AxiosApiError);
+    assert.equal(err.status, 422);
+    got422 = true;
+  }
+  assert.ok(got422, 'expected 422 AxiosApiError');
+
+  // ---- 3. Auth Schemes ----
+  const auth = require(path.join(root, 'auth-dist'));
+  const authCfg = new auth.Configuration({
+    basePath: baseUrl,
+    accessToken: 'jwt-secret-token',
+    apiKey: (name) => (name === 'X-API-Key' ? 'hdr-key-999' : 'qry-key-777'),
+    username: 'alice',
+    password: 's3cr3t',
+  });
+  const secretsApi = new auth.SecretsApi(authCfg);
+  const authApi = new auth.AuthApi(authCfg);
+  const sysApi = new auth.SystemApi(authCfg);
+
+  const secResp = await secretsApi.listSecrets();
+  assert.equal(secResp.data[0].key, 'db_password');
+
+  const newSec = await secretsApi.createSecret({
+    key: 'stripe_key',
+    value: 'sk_live_x',
+    ttlSeconds: 7200,
+  });
+  assert.equal(newSec.status, 201);
+
+  const readSec = await secretsApi.readSecret('stripe_key');
+  assert.equal(readSec.data.version, 5);
+
+  const tokResp = await authApi.issueToken();
+  assert.equal(tokResp.data.accessToken, 'tok_live_abc123');
+  assert.equal(tokResp.data.expiresIn, 3600);
+
+  const healthResp = await sysApi.healthCheck();
+  assert.equal(healthResp.data, 'healthy');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"#;
+
+    let driver_path = base_dir.join("driver.cjs");
+    if let Err(e) = fs::write(&driver_path, driver) {
+        return RuntimeTestResult {
+            suite: "petstore+billing+auth".to_string(),
+            target: "typescript-axios".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e.to_string(),
+        };
+    }
+
+    let _ = server.take_recorded();
+    let abs_base = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
+    let out = Command::new("node")
+        .arg(&driver_path)
+        .arg(server.base_url())
+        .arg(&abs_base)
+        .output();
+
+    let recorded = server.take_recorded();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    match out {
+        Ok(o) if o.status.success() => {
+            match verify_recorded_requests(&recorded, "req-ts-axios-01", "idem-ts-axios-99") {
+                Ok(n) => RuntimeTestResult {
+                    suite: "petstore+billing+auth".to_string(),
+                    target: "typescript-axios".to_string(),
+                    passed: true,
+                    requests_verified: n,
+                    elapsed_ms,
+                    detail: format!(
+                        "{n} live HTTP requests & AxiosResponse<T>/auth/404/422 verified"
+                    ),
+                },
+                Err(e) => RuntimeTestResult {
+                    suite: "petstore+billing+auth".to_string(),
+                    target: "typescript-axios".to_string(),
+                    passed: false,
+                    requests_verified: recorded.len(),
+                    elapsed_ms,
+                    detail: format!("server-side assertion failed: {e}"),
+                },
+            }
+        }
+        Ok(o) => RuntimeTestResult {
+            suite: "petstore+billing+auth".to_string(),
+            target: "typescript-axios".to_string(),
+            passed: false,
+            requests_verified: recorded.len(),
+            elapsed_ms,
+            detail: format!(
+                "node driver failed: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite: "petstore+billing+auth".to_string(),
+            target: "typescript-axios".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("failed to launch node: {e}"),
+        },
+    }
+}
+
+fn run_python_live(server: &MockServer, tmp_root: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let base_dir = tmp_root.join("python");
+    for (pkg, rel) in [
+        ("petstore_sdk", "fixtures/01_petstore_crud.yaml"),
+        ("billing_sdk", "fixtures/02_billing_invoicing.json"),
+        ("auth_sdk", "fixtures/09_security_schemes.json"),
+        ("formats_sdk", "fixtures/20_formats_and_edge_cases.yaml"),
+    ] {
+        let opts = GeneratorOptions {
+            package_name: Some(pkg.to_string()),
+            additional_properties: BTreeMap::new(),
+        };
+        if let Err(e) = generate_fixture_sdk(rel, Target::Python, &opts, &base_dir.join(pkg)) {
+            return RuntimeTestResult {
+                suite: "petstore+billing+auth+formats".to_string(),
+                target: "python".to_string(),
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: e,
+            };
+        }
+    }
+
+    let driver = r#"
+import datetime
+import decimal
+import os
+import sys
+
+base_url = sys.argv[1]
+root = sys.argv[2]
+
+for pkg in ("petstore_sdk", "billing_sdk", "auth_sdk", "formats_sdk"):
+    sys.path.insert(0, os.path.join(root, pkg))
+
+import petstore_sdk
+import billing_sdk
+import auth_sdk
+import formats_sdk
+
+# ---- 1. Petstore CRUD ----
+pet_client = petstore_sdk.ApiClient(petstore_sdk.Configuration(host=base_url))
+pet_api = petstore_sdk.PetApi(pet_client)
+store_api = petstore_sdk.StoreApi(pet_client)
+
+pets = pet_api.list_pets(
+    limit=10,
+    status=[petstore_sdk.PetStatus.AVAILABLE, petstore_sdk.PetStatus.PENDING],
+    x_request_id="req-py-01",
+)
+assert len(pets) == 1
+assert pets[0].name == "Rex"
+assert pets[0].birth_date == datetime.date(2023, 5, 14)
+
+created = pet_api.create_pet(
+    petstore_sdk.NewPet(
+        name="Mochi",
+        photo_urls=["https://img.example.com/mochi.jpg"],
+        status=petstore_sdk.PetStatus.AVAILABLE,
+        category=petstore_sdk.Category(id=2, name="Cats"),
+    )
+)
+assert created.id == 42
+assert created.birth_date == datetime.date(2024, 2, 1)
+wire = created.to_dict()
+assert wire["photoUrls"] == ["https://img.example.com/mochi.jpg"]
+assert wire["birthDate"] == "2024-02-01"
+assert petstore_sdk.Pet.from_dict(wire) == created
+
+got_404 = False
+try:
+    pet_api.get_pet_by_id(999)
+except petstore_sdk.ApiException as exc:
+    assert exc.status == 404
+    got_404 = True
+assert got_404, "expected 404 ApiException"
+
+ship_dt = datetime.datetime(2026, 6, 15, 10, 30, 0, tzinfo=datetime.timezone.utc)
+order = store_api.place_order(
+    petstore_sdk.Order(pet_id=42, quantity=2, ship_date=ship_dt, complete=False)
+)
+assert order.ship_date == ship_dt
+assert order.complete is True
+
+# ---- 2. Billing / Invoicing ----
+bill_client = billing_sdk.ApiClient(billing_sdk.Configuration(host=base_url))
+inv_api = billing_sdk.InvoicesApi(bill_client)
+
+page = inv_api.list_invoices(page_size=25, status=billing_sdk.InvoiceStatus.OPEN)
+assert page.page_info.has_more is True
+assert page.data[0].subtotal.amount_minor == 14700
+assert isinstance(page.data[0].issued_at, datetime.datetime)
+
+fin = inv_api.finalize_invoice("inv-new-002", "idem-py-99")
+assert fin.status == billing_sdk.InvoiceStatus.OPEN
+
+got_422 = False
+try:
+    inv_api.create_invoice(
+        billing_sdk.InvoiceDraft(
+            customer_id="11111111-2222-3333-4444-555555555555",
+            currency=billing_sdk.Currency.EUR,
+            line_items=[],
+            memo="TRIGGER_422",
+        )
+    )
+except billing_sdk.ApiException as exc:
+    assert exc.status == 422
+    got_422 = True
+assert got_422, "expected 422 ApiException"
+
+# ---- 3. Security Schemes + Auth Headers/Query/Basic ----
+auth_cfg = auth_sdk.Configuration(
+    host=base_url,
+    access_token="jwt-secret-token",
+    api_key={"apiKeyHeader": "hdr-key-999", "apiKeyQuery": "qry-key-777"},
+    username="alice",
+    password="s3cr3t",
+)
+auth_client = auth_sdk.ApiClient(auth_cfg)
+secrets_api = auth_sdk.SecretsApi(auth_client)
+auth_api = auth_sdk.AuthApi(auth_client)
+sys_api = auth_sdk.SystemApi(auth_client)
+
+secrets = secrets_api.list_secrets()
+assert secrets[0].key == "db_password"
+assert isinstance(secrets[0].rotated_at, datetime.datetime)
+
+created_sec = secrets_api.create_secret(
+    auth_sdk.SecretInput(key="stripe_key", value="sk_live_x", ttl_seconds=7200)
+)
+assert created_sec.key == "stripe_key"
+
+read_sec = secrets_api.read_secret("stripe_key")
+assert read_sec.version == 5
+
+tok = auth_api.issue_token()
+assert tok.access_token == "tok_live_abc123"
+assert tok.expires_in == 3600
+
+assert sys_api.health_check() == "healthy"
+
+# ---- 4. Decimal precision + Typed 422 Error Model ----
+fmt_cfg = formats_sdk.Configuration(
+    host=base_url,
+    access_token="jwt-secret-token",
+    api_key={"apiKeyHeader": "hdr-key-999"},
+)
+transfers_api = formats_sdk.TransfersApi(formats_sdk.ApiClient(fmt_cfg))
+tr = transfers_api.create_transfer(
+    formats_sdk.TransferRequest(
+        source_account_id="11111111-1111-1111-1111-111111111111",
+        target_account_id="22222222-2222-2222-2222-222222222222",
+        amount=decimal.Decimal("1234.5678"),
+        value_date=datetime.date(2026, 5, 1),
+    )
+)
+assert tr.amount == decimal.Decimal("1234.5678")
+assert tr.fee == decimal.Decimal("0.25")
+assert tr.settled_at is None
+
+got_typed_422 = False
+try:
+    transfers_api.create_transfer(
+        formats_sdk.TransferRequest(
+            source_account_id="11111111-1111-1111-1111-111111111111",
+            target_account_id="22222222-2222-2222-2222-222222222222",
+            amount=decimal.Decimal("-1.00"),
+            value_date=datetime.date(2026, 5, 1),
+        )
+    )
+except formats_sdk.ApiException as exc:
+    assert exc.status == 422
+    assert isinstance(exc.model, formats_sdk.ValidationError)
+    assert exc.model.code == "NEGATIVE_AMOUNT"
+    assert exc.model.issues[0].field == "amount"
+    got_typed_422 = True
+assert got_typed_422, "expected typed 422 ValidationError model"
+"#;
+
+    let driver_path = base_dir.join("driver.py");
+    if let Err(e) = fs::write(&driver_path, driver) {
+        return RuntimeTestResult {
+            suite: "petstore+billing+auth+formats".to_string(),
+            target: "python".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e.to_string(),
+        };
+    }
+
+    let _ = server.take_recorded();
+    let out = Command::new("python3")
+        .arg(&driver_path)
+        .arg(server.base_url())
+        .arg(&base_dir)
+        .output();
+
+    let recorded = server.take_recorded();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    match out {
+        Ok(o) if o.status.success() => {
+            match verify_recorded_requests(&recorded, "req-py-01", "idem-py-99") {
+                Ok(n) => RuntimeTestResult {
+                    suite: "petstore+billing+auth+formats".to_string(),
+                    target: "python".to_string(),
+                    passed: true,
+                    requests_verified: n,
+                    elapsed_ms,
+                    detail: format!(
+                        "{n} live HTTP requests & from_dict/to_dict/Decimal/auth/typed-422 verified"
+                    ),
+                },
+                Err(e) => RuntimeTestResult {
+                    suite: "petstore+billing+auth+formats".to_string(),
+                    target: "python".to_string(),
+                    passed: false,
+                    requests_verified: recorded.len(),
+                    elapsed_ms,
+                    detail: format!("server-side assertion failed: {e}"),
+                },
+            }
+        }
+        Ok(o) => RuntimeTestResult {
+            suite: "petstore+billing+auth+formats".to_string(),
+            target: "python".to_string(),
+            passed: false,
+            requests_verified: recorded.len(),
+            elapsed_ms,
+            detail: format!(
+                "python3 driver failed: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite: "petstore+billing+auth+formats".to_string(),
+            target: "python".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("failed to launch python3: {e}"),
+        },
+    }
+}
+
+fn verify_recorded_requests(
+    recorded: &[RecordedRequest],
+    expected_req_id: &str,
+    expected_idem_key: &str,
+) -> Result<usize, String> {
+    let find = |method: &str, path: &str| -> Option<&RecordedRequest> {
+        recorded
+            .iter()
+            .find(|r| r.method == method && r.path == path)
+    };
+
+    // 1. GET /pets query + header
+    let get_pets = find("GET", "/pets").ok_or("missing GET /pets")?;
+    if !get_pets.query.contains("limit=10")
+        || !get_pets.query.contains("status=available")
+        || !get_pets.query.contains("status=pending")
+    {
+        return Err(format!("GET /pets query mismatch: {}", get_pets.query));
+    }
+    if get_pets.headers.get("x-request-id").map(String::as_str) != Some(expected_req_id) {
+        return Err(format!(
+            "GET /pets X-Request-ID mismatch: {:?}",
+            get_pets.headers.get("x-request-id")
+        ));
+    }
+
+    // 2. POST /pets JSON wire body
+    let post_pets = find("POST", "/pets").ok_or("missing POST /pets")?;
+    let pet_json: Value = serde_json::from_str(&post_pets.body)
+        .map_err(|e| format!("POST /pets body not valid JSON: {e}"))?;
+    if pet_json["name"].as_str() != Some("Mochi")
+        || pet_json["photoUrls"][0].as_str() != Some("https://img.example.com/mochi.jpg")
+    {
+        return Err(format!("POST /pets body wire keys mismatch: {pet_json}"));
+    }
+
+    // 3. POST /store/orders Date ISO-8601 serialization
+    let post_order = find("POST", "/store/orders").ok_or("missing POST /store/orders")?;
+    let order_json: Value = serde_json::from_str(&post_order.body)
+        .map_err(|e| format!("POST /store/orders invalid JSON: {e}"))?;
+    let ship_date = order_json["shipDate"].as_str().unwrap_or("");
+    if !ship_date.starts_with("2026-06-15T10:30:00") {
+        return Err(format!("POST /store/orders shipDate mismatch: {ship_date}"));
+    }
+
+    // 4. POST /invoices/inv-new-002/finalize Idempotency-Key header
+    let finalize = find("POST", "/invoices/inv-new-002/finalize")
+        .ok_or("missing POST /invoices/inv-new-002/finalize")?;
+    if finalize.headers.get("idempotency-key").map(String::as_str) != Some(expected_idem_key) {
+        return Err(format!(
+            "finalize Idempotency-Key mismatch: {:?}",
+            finalize.headers.get("idempotency-key")
+        ));
+    }
+
+    // 5. Auth: Bearer + X-API-Key + query api_key + Basic
+    let post_sec = find("POST", "/secrets").ok_or("missing POST /secrets")?;
+    if post_sec.headers.get("authorization").map(String::as_str) != Some("Bearer jwt-secret-token")
+        || post_sec.headers.get("x-api-key").map(String::as_str) != Some("hdr-key-999")
+    {
+        return Err(format!(
+            "POST /secrets auth headers mismatch: {:?}",
+            post_sec.headers
+        ));
+    }
+    let sec_body: Value = serde_json::from_str(&post_sec.body)
+        .map_err(|e| format!("POST /secrets invalid JSON: {e}"))?;
+    if sec_body["ttlSeconds"].as_i64() != Some(7200) {
+        return Err(format!(
+            "POST /secrets wire key ttlSeconds mismatch: {sec_body}"
+        ));
+    }
+
+    let get_sec = find("GET", "/secrets/stripe_key").ok_or("missing GET /secrets/stripe_key")?;
+    if !get_sec.query.contains("api_key=qry-key-777") {
+        return Err(format!(
+            "GET /secrets/stripe_key query auth mismatch: {}",
+            get_sec.query
+        ));
+    }
+
+    let token_req = find("POST", "/auth/token").ok_or("missing POST /auth/token")?;
+    if token_req.headers.get("authorization").map(String::as_str) != Some("Basic YWxpY2U6czNjcjN0")
+    {
+        return Err(format!(
+            "POST /auth/token Basic auth mismatch: {:?}",
+            token_req.headers.get("authorization")
+        ));
+    }
+
+    Ok(recorded.len())
+}

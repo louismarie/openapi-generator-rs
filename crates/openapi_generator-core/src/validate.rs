@@ -157,6 +157,28 @@ pub fn validate(doc: &Value) -> ValidationReport {
             check_params(doc, item.get("parameters"), path, &mut r);
         }
     }
+    if let Some(webhooks) = root.get("webhooks").and_then(Value::as_object) {
+        for (name, item) in webhooks {
+            let item = match item.get("$ref").and_then(Value::as_str) {
+                Some(rf) => match resolve_pointer(doc, rf) {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                },
+                None => item,
+            };
+            for method in METHODS {
+                let Some(op) = item.get(*method) else {
+                    continue;
+                };
+                let label = format!("WEBHOOK {} {name}", method.to_ascii_uppercase());
+                if let Some(id) = op.get("operationId").and_then(Value::as_str) {
+                    *op_ids.entry(id.to_string()).or_default() += 1;
+                }
+                check_params(doc, op.get("parameters"), &label, &mut r);
+            }
+            check_params(doc, item.get("parameters"), name, &mut r);
+        }
+    }
     for (id, count) in op_ids {
         if count > 1 {
             r.errors.push(format!(

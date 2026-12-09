@@ -234,7 +234,7 @@ pub const PY_KEYWORDS: &[&str] = &[
 ];
 
 /// Names that would shadow generated-module internals in Python.
-pub const PY_RESERVED_EXTRA: &[&str] = &["self", "cls", "api_client", "data", "result"];
+pub const PY_RESERVED_EXTRA: &[&str] = &["self", "cls", "api_client"];
 
 pub const GO_KEYWORDS: &[&str] = &[
     "break",

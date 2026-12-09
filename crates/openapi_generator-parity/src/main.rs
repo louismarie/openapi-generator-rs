@@ -1,9 +1,13 @@
 #![forbid(unsafe_code)]
 
+mod runtime_test;
+
 use clap::{Parser, Subcommand};
 use openapi_generator_core::{
-    build_ir, generate_ir, parse_spec, validate, GeneratedSdk, GeneratorOptions, Target,
+    build_ir, generate_ir, load_spec_from_path, validate, GeneratedSdk, GeneratorOptions,
+    LoadOptions, Target,
 };
+use runtime_test::{run_runtime_contract_suite, RuntimeTestResult};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -25,6 +29,9 @@ enum SubCmd {
         strict: bool,
         #[arg(long)]
         live_oracle: bool,
+        /// Skip the live mock HTTP runtime contract tests.
+        #[arg(long)]
+        skip_runtime: bool,
     },
     Bench {
         /// Skip Docker JVM comparison even if Docker is installed.
@@ -82,6 +89,8 @@ struct OracleComparison {
     rust_ms: f64,
     jvm_ms: f64,
     speedup: f64,
+    rust_rss_mb: Option<f64>,
+    jvm_rss_mb: Option<f64>,
     rust_models: usize,
     jvm_models: usize,
     rust_apis: usize,
@@ -100,9 +109,12 @@ struct ParityReport {
     pass_rate_pct: f64,
     live_oracle: bool,
     tsc_version: Option<String>,
+    node_version: Option<String>,
     python_version: Option<String>,
     go_check_mode: String,
+    rustc_version: Option<String>,
     cases: Vec<CaseReport>,
+    runtime_tests: Vec<RuntimeTestResult>,
     oracle_comparisons: Vec<OracleComparison>,
 }
 
@@ -253,7 +265,7 @@ fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> std:
     Ok(())
 }
 
-fn check_python(dir: &Path) -> Result<(), String> {
+fn check_python(dir: &Path, ir: &openapi_generator_core::Ir) -> Result<(), String> {
     let mut py_files = Vec::new();
     collect_files_with_ext(dir, "py", &mut py_files).map_err(|e| e.to_string())?;
     py_files.sort();
@@ -270,7 +282,7 @@ fn check_python(dir: &Path) -> Result<(), String> {
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!("py_compile failed: {}", stderr.trim()));
     }
-    // Also verify runtime import (catches circular imports & dataclass field ordering issues).
+    // Verify runtime import (catches circular imports & dataclass field ordering issues).
     let import_script = "import sys; sys.path.insert(0, sys.argv[1]); import openapi_client";
     let imp = Command::new("python3")
         .arg("-c")
@@ -281,6 +293,31 @@ fn check_python(dir: &Path) -> Result<(), String> {
     if !imp.status.success() {
         let stderr = String::from_utf8_lossy(&imp.stderr);
         return Err(format!("python import failed: {}", stderr.trim()));
+    }
+
+    // Also verify `--additional-properties library=pydantic-v2` compiles cleanly with py_compile.
+    let mut pydantic_props = BTreeMap::new();
+    pydantic_props.insert("library".to_string(), "pydantic-v2".to_string());
+    let pydantic_opts = GeneratorOptions {
+        package_name: None,
+        additional_properties: pydantic_props,
+    };
+    let pydantic_sdk = generate_ir(ir, Target::Python, &pydantic_opts)
+        .map_err(|e| format!("pydantic-v2 codegen failed: {e}"))?;
+    let pydantic_dir = dir.with_file_name("python-pydantic-v2");
+    write_sdk(&pydantic_dir, &pydantic_sdk).map_err(|e| e.to_string())?;
+    let mut pydantic_files = Vec::new();
+    collect_files_with_ext(&pydantic_dir, "py", &mut pydantic_files).map_err(|e| e.to_string())?;
+    pydantic_files.sort();
+    let pout = Command::new("python3")
+        .arg("-m")
+        .arg("py_compile")
+        .args(&pydantic_files)
+        .output()
+        .map_err(|e| format!("failed to py_compile pydantic-v2: {e}"))?;
+    if !pout.status.success() {
+        let stderr = String::from_utf8_lossy(&pout.stderr);
+        return Err(format!("pydantic-v2 py_compile failed: {}", stderr.trim()));
     }
     Ok(())
 }
@@ -411,6 +448,89 @@ done
     results
 }
 
+/// Compile-check ALL generated Rust SDKs in a single offline Cargo workspace (zero network,
+/// compiles `serde` + `serde_json` once across all fixtures).
+fn check_rust_batch_workspace(
+    tmp_root: &Path,
+    case_ids: &[String],
+) -> BTreeMap<String, Result<(), String>> {
+    let mut results = BTreeMap::new();
+    let ws_members: Vec<String> = case_ids
+        .iter()
+        .map(|id| format!("    \"{id}/rust\","))
+        .collect();
+    let ws_toml = format!(
+        "[workspace]\nresolver = \"2\"\nmembers = [\n{}\n]\n",
+        ws_members.join("\n")
+    );
+    if let Err(e) = fs::write(tmp_root.join("Cargo.toml"), ws_toml) {
+        for id in case_ids {
+            results.insert(id.clone(), Err(format!("write workspace Cargo.toml: {e}")));
+        }
+        return results;
+    }
+    // Reuse root Cargo.lock so `serde` and `serde_json` resolve offline with zero network calls.
+    let _ = fs::copy("Cargo.lock", tmp_root.join("Cargo.lock"));
+    let target_dir = PathBuf::from("parity/tmp/rust-check-target");
+    let _ = fs::create_dir_all(&target_dir);
+    let abs_target = fs::canonicalize(&target_dir).unwrap_or(target_dir);
+
+    let out = Command::new("cargo")
+        .args(["check", "--workspace", "--offline"])
+        .current_dir(tmp_root)
+        .env("CARGO_TARGET_DIR", &abs_target)
+        .output();
+
+    match out {
+        Ok(o) if o.status.success() => {
+            for id in case_ids {
+                results.insert(id.clone(), Ok(()));
+            }
+        }
+        Ok(o) => {
+            // Fall back to per-crate checks to isolate which fixture(s) failed.
+            let ws_err = String::from_utf8_lossy(&o.stderr).to_string();
+            for id in case_ids {
+                let pkg = format!("sdk_{id}");
+                let one = Command::new("cargo")
+                    .args(["check", "-p", &pkg, "--offline"])
+                    .current_dir(tmp_root)
+                    .env("CARGO_TARGET_DIR", &abs_target)
+                    .output();
+                match one {
+                    Ok(res) if res.status.success() => {
+                        results.insert(id.clone(), Ok(()));
+                    }
+                    Ok(res) => {
+                        let stderr = String::from_utf8_lossy(&res.stderr);
+                        let snippet: String = stderr
+                            .lines()
+                            .filter(|l| l.contains("error") || l.contains("-->"))
+                            .take(8)
+                            .collect::<Vec<_>>()
+                            .join(" | ");
+                        let msg = if snippet.is_empty() {
+                            ws_err.lines().take(6).collect::<Vec<_>>().join(" | ")
+                        } else {
+                            snippet
+                        };
+                        results.insert(id.clone(), Err(format!("cargo check failed: {msg}")));
+                    }
+                    Err(e) => {
+                        results.insert(id.clone(), Err(format!("cargo check failed: {e}")));
+                    }
+                }
+            }
+        }
+        Err(e) => {
+            for id in case_ids {
+                results.insert(id.clone(), Err(format!("failed to invoke cargo: {e}")));
+            }
+        }
+    }
+    results
+}
+
 fn check_expect_contract(
     fixture_path: &Path,
     ir: &openapi_generator_core::Ir,
@@ -451,7 +571,7 @@ fn count_upstream_models_and_apis(
     let mut models = BTreeSet::new();
     let mut apis = BTreeSet::new();
     match target {
-        Target::TypescriptFetch => {
+        Target::TypescriptFetch | Target::TypescriptAxios => {
             if let Ok(rd) = fs::read_dir(out_dir.join("models")) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -516,6 +636,30 @@ fn count_upstream_models_and_apis(
                 }
             }
         }
+        Target::Rust => {
+            if let Ok(rd) = fs::read_dir(out_dir.join("src/models")) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".rs") {
+                            if stem != "mod" {
+                                models.insert(stem.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(rd) = fs::read_dir(out_dir.join("src/apis")) {
+                for e in rd.flatten() {
+                    if let Some(name) = e.file_name().to_str() {
+                        if let Some(stem) = name.strip_suffix(".rs") {
+                            if stem != "mod" && stem != "configuration" {
+                                apis.insert(stem.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     (models, apis)
 }
@@ -528,7 +672,7 @@ fn count_rust_models_and_apis(
     let mut apis = BTreeSet::new();
     for path in sdk.files.keys() {
         match target {
-            Target::TypescriptFetch => {
+            Target::TypescriptFetch | Target::TypescriptAxios => {
                 if let Some(stem) = path
                     .strip_prefix("models/")
                     .and_then(|s| s.strip_suffix(".ts"))
@@ -575,9 +719,63 @@ fn count_rust_models_and_apis(
                     apis.insert(stem.to_string());
                 }
             }
+            Target::Rust => {
+                if let Some(stem) = path
+                    .strip_prefix("src/models/")
+                    .and_then(|s| s.strip_suffix(".rs"))
+                {
+                    if stem != "mod" {
+                        models.insert(stem.to_string());
+                    }
+                } else if let Some(stem) = path
+                    .strip_prefix("src/apis/")
+                    .and_then(|s| s.strip_suffix(".rs"))
+                {
+                    if stem != "mod" && stem != "configuration" {
+                        apis.insert(stem.to_string());
+                    }
+                }
+            }
         }
     }
     (models, apis)
+}
+
+fn measure_rust_cli_rss_mb(spec_path: &Path, target: Target, out_dir: &Path) -> Option<f64> {
+    let bin = Path::new("./target/release/openapi-generator-rs");
+    let time_bin = Path::new("/usr/bin/time");
+    if !bin.is_file() || !time_bin.is_file() {
+        return read_self_vmhwm_mb();
+    }
+    let out = Command::new(time_bin)
+        .args(["-f", "RSS_KB=%M"])
+        .arg(bin)
+        .args(["generate", "-i"])
+        .arg(spec_path)
+        .args(["-g", target.name(), "-o"])
+        .arg(out_dir)
+        .output()
+        .ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    for line in stderr.lines() {
+        if let Some(kb) = line.trim().strip_prefix("RSS_KB=") {
+            if let Ok(v) = kb.parse::<f64>() {
+                return Some(v / 1024.0);
+            }
+        }
+    }
+    read_self_vmhwm_mb()
+}
+
+fn read_self_vmhwm_mb() -> Option<f64> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmHWM:") {
+            let kb: f64 = rest.split_whitespace().next()?.parse().ok()?;
+            return Some(kb / 1024.0);
+        }
+    }
+    None
 }
 
 fn run_single_live_oracle(
@@ -593,20 +791,20 @@ fn run_single_live_oracle(
         .and_then(|s| s.to_str())
         .ok_or("invalid fixture filename")?;
     let spec_path = fixtures_abs.join(fixture_file);
-    let spec_text = fs::read_to_string(&spec_path)?;
 
-    // Measure Rust end-to-end (parse + IR + codegen + disk write) for apples-to-apples comparison.
+    // Measure Rust end-to-end (load + parse + IR + codegen + disk write) for apples-to-apples comparison.
     let rust_out = PathBuf::from("parity/tmp/oracle-rust")
         .join(fixture_id)
         .join(target.name());
     let t_rust = Instant::now();
-    let doc = parse_spec(&spec_text)?;
+    let doc = load_spec_from_path(&spec_path, &LoadOptions::default())?;
     let ir = build_ir(&doc)?;
     let sdk = generate_ir(&ir, target, opts)?;
     write_sdk(&rust_out, &sdk)?;
     let rust_ms = t_rust.elapsed().as_secs_f64() * 1000.0;
+    let rust_rss_mb = measure_rust_cli_rss_mb(&spec_path, target, &rust_out);
 
-    // Measure upstream JVM Docker container (--network none).
+    // Measure upstream JVM Docker container (--network none) + exact cgroup memory.peak.
     let jvm_out = PathBuf::from("parity/tmp/oracle-jvm")
         .join(fixture_id)
         .join(target.name());
@@ -615,6 +813,16 @@ fn run_single_live_oracle(
     }
     fs::create_dir_all(&jvm_out)?;
     let jvm_out_abs = fs::canonicalize(&jvm_out)?;
+
+    let extra_props = if target == Target::TypescriptAxios {
+        " -p withSeparateModelsAndApi=true,modelPackage=models,apiPackage=apis"
+    } else {
+        ""
+    };
+    let shell_cmd = format!(
+        "/usr/local/bin/docker-entrypoint.sh generate -i /specs/{fixture_file} -g {} -o /out{extra_props}; RC=$?; echo \"PEAK_BYTES=$(cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo 0)\" >&2; exit $RC",
+        target.name()
+    );
 
     let t_jvm = Instant::now();
     let output = Command::new("docker")
@@ -629,21 +837,27 @@ fn run_single_live_oracle(
             &format!("{}:/specs:ro", fixtures_abs.display()),
             "-v",
             &format!("{}:/out", jvm_out_abs.display()),
+            "--entrypoint",
+            "sh",
             "openapitools/openapi-generator-cli:latest",
-            "generate",
-            "-i",
-            &format!("/specs/{fixture_file}"),
-            "-g",
-            target.name(),
-            "-o",
-            "/out",
+            "-c",
+            &shell_cmd,
         ])
         .output()?;
     let jvm_ms = t_jvm.elapsed().as_secs_f64() * 1000.0;
 
+    let stderr_str = String::from_utf8_lossy(&output.stderr);
+    let jvm_rss_mb = stderr_str.lines().find_map(|l| {
+        let bytes: f64 = l.trim().strip_prefix("PEAK_BYTES=")?.parse().ok()?;
+        if bytes > 0.0 {
+            Some(bytes / (1024.0 * 1024.0))
+        } else {
+            None
+        }
+    });
+
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let snippet: String = stderr.lines().take(5).collect::<Vec<_>>().join(" | ");
+        let snippet: String = stderr_str.lines().take(5).collect::<Vec<_>>().join(" | ");
         return Ok(OracleComparison {
             fixture_id: fixture_id.to_string(),
             target: target.name().to_string(),
@@ -651,6 +865,8 @@ fn run_single_live_oracle(
             rust_ms,
             jvm_ms,
             speedup: if rust_ms > 0.0 { jvm_ms / rust_ms } else { 0.0 },
+            rust_rss_mb,
+            jvm_rss_mb,
             rust_models: sdk.models.len(),
             jvm_models: 0,
             rust_apis: 0,
@@ -665,9 +881,13 @@ fn run_single_live_oracle(
     let apis_match = rust_apis == jvm_apis;
     let passed = models_match && apis_match;
     let speedup = if rust_ms > 0.0 { jvm_ms / rust_ms } else { 0.0 };
+    let rss_note = match (rust_rss_mb, jvm_rss_mb) {
+        (Some(r), Some(j)) => format!("; RSS {r:.1} MB vs {j:.0} MB"),
+        _ => String::new(),
+    };
     let detail = if passed {
         format!(
-            "exact model ({}) & API ({}) parity; {:.0}x faster ({:.2} ms vs {:.0} ms)",
+            "exact model ({}) & API ({}) parity; {:.0}x faster ({:.2} ms vs {:.0} ms{rss_note})",
             rust_models.len(),
             rust_apis.len(),
             speedup,
@@ -689,6 +909,8 @@ fn run_single_live_oracle(
         rust_ms,
         jvm_ms,
         speedup,
+        rust_rss_mb,
+        jvm_rss_mb,
         rust_models: rust_models.len(),
         jvm_models: jvm_models.len(),
         rust_apis: rust_apis.len(),
@@ -702,28 +924,36 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all 3 targets (`typescript-fetch`, `python`, `go`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all 5 targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
         report.passed_cases,
         report.total_cases
     ));
-    md.push_str("### Compiler Verification Gates\n\n");
+    md.push_str("### Compiler & Runtime Verification Gates\n\n");
     md.push_str(&format!(
-        "- **TypeScript (`tsc --noEmit --strict`):** {}\n",
+        "- **TypeScript (`typescript-fetch` + `typescript-axios`, `tsc --noEmit --strict`):** {}\n",
         report.tsc_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Python (`python3 -m py_compile` + package import):** {}\n",
+        "- **Node.js (live mock HTTP runtime execution):** {}\n",
+        report.node_version.as_deref().unwrap_or("unavailable")
+    ));
+    md.push_str(&format!(
+        "- **Python (`py_compile` + package import + `library=pydantic-v2` syntax + live runtime execution):** {}\n",
         report.python_version.as_deref().unwrap_or("unavailable")
     ));
-    md.push_str(&format!("- **Go:** {}\n\n", report.go_check_mode));
+    md.push_str(&format!("- **Go:** {}\n", report.go_check_mode));
+    md.push_str(&format!(
+        "- **Rust (`cargo check --workspace --offline`, `#![forbid(unsafe_code)]`):** {}\n\n",
+        report.rustc_version.as_deref().unwrap_or("unavailable")
+    ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `python` | `go` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `python` | `go` | `rust` |\n",
     );
-    md.push_str("|---|---|---|---:|---:|---|---|---|\n");
+    md.push_str("|---|---|---|---:|---:|---|---|---|---|---|\n");
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
             match c.targets.iter().find(|t| t.target == name) {
@@ -739,37 +969,67 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
             c.models,
             c.operations,
             cell("typescript-fetch"),
+            cell("typescript-axios"),
             cell("python"),
             cell("go"),
+            cell("rust"),
         ));
     }
 
+    if !report.runtime_tests.is_empty() {
+        md.push_str("\n## Live End-to-End Runtime SDK Contract Tests (Local Mock HTTP Server)\n\n");
+        md.push_str("Generated SDKs are compiled and executed against an in-process Rust `TcpListener` mock HTTP server verifying real URL/query/header/body wire serialization, `FromJSON`/`ToJSON` & `from_dict`/`to_dict` round-trips, `Date`/`Decimal` fidelity, auth injection (Bearer/Basic/API Key), and HTTP 401/404/422 typed errors.\n\n");
+        md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
+        md.push_str("|---|---|---|---:|---:|---|\n");
+        for rt in &report.runtime_tests {
+            md.push_str(&format!(
+                "| `{}` | `{}` | {} | {} | {:.0} | {} |\n",
+                rt.target,
+                rt.suite,
+                if rt.passed { "PASS" } else { "FAIL" },
+                rt.requests_verified,
+                rt.elapsed_ms,
+                rt.detail.replace('|', "\\|"),
+            ));
+        }
+    }
+
     if !report.oracle_comparisons.is_empty() {
-        md.push_str("\n## Live Docker Oracle Parity & Latency Comparison\n\n");
+        md.push_str("\n## Live Docker Oracle Parity, Latency & Peak RSS Comparison\n\n");
         md.push_str(
             "Measured side-by-side against `openapitools/openapi-generator-cli:latest` (`docker run --rm --network none`) on the same specs.\n\n",
         );
         md.push_str(
-            "| Fixture | Target | Parity | Rust (ms) | Upstream JVM (ms) | Speedup | Models (Rust / JVM) | APIs (Rust / JVM) |\n",
+            "| Fixture | Target | Parity | Rust (ms) | Upstream JVM (ms) | Speedup | Rust RSS (MB) | JVM Peak Mem (MB) | Models (Rust / JVM) | APIs (Rust / JVM) |\n",
         );
-        md.push_str("|---|---|---|---:|---:|---:|---:|---:|\n");
+        md.push_str("|---|---|---|---:|---:|---:|---:|---:|---:|---:|\n");
         for cmp in &report.oracle_comparisons {
             let status = if cmp.passed { "PASS" } else { "DIFF" };
+            let r_rss = cmp
+                .rust_rss_mb
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "—".to_string());
+            let j_rss = cmp
+                .jvm_rss_mb
+                .map(|v| format!("{v:.0}"))
+                .unwrap_or_else(|| "—".to_string());
             md.push_str(&format!(
-                "| `{}` | `{}` | {} | {:.2} | {:.0} | **{:.0}x** | {} / {} | {} / {} |\n",
+                "| `{}` | `{}` | {} | {:.2} | {:.0} | **{:.0}x** | {} | {} | {} / {} | {} / {} |\n",
                 cmp.fixture_id,
                 cmp.target,
                 status,
                 cmp.rust_ms,
                 cmp.jvm_ms,
                 cmp.speedup,
+                r_rss,
+                j_rss,
                 cmp.rust_models,
                 cmp.jvm_models,
                 cmp.rust_apis,
@@ -781,7 +1041,11 @@ fn render_parity_md(report: &ParityReport) -> String {
     md
 }
 
-fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn run_verify(
+    strict: bool,
+    live_oracle: bool,
+    skip_runtime: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let manifest_path = PathBuf::from("parity/manifest.json");
     let manifest: Manifest = serde_json::from_str(&fs::read_to_string(&manifest_path)?)?;
     let opts = GeneratorOptions::default();
@@ -790,14 +1054,15 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
     let tsc_version = tsc_bin
         .as_deref()
         .and_then(|b| tool_version(b, "--version"));
+    let node_version = tool_version(Path::new("node"), "--version");
     let python_version = tool_version(Path::new("python3"), "--version");
+    let rustc_version = tool_version(Path::new("rustc"), "--version");
     let local_go = has_go_on_path();
     let docker_go_img = if !local_go {
         detect_docker_go_image()
     } else {
         None
     };
-
     let go_check_mode = if local_go {
         let v = tool_version(Path::new("go"), "version").unwrap_or_else(|| "go".into());
         format!("`go build ./... && go vet ./...` ({v})")
@@ -815,11 +1080,11 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
 
     let mut cases = Vec::new();
     let mut go_case_ids = Vec::new();
+    let mut rust_case_ids = Vec::new();
 
     for c in &manifest.cases {
         let fixture_path = PathBuf::from("parity").join(&c.fixture);
-        let text = fs::read_to_string(&fixture_path)?;
-        let doc = parse_spec(&text)?;
+        let doc = load_spec_from_path(&fixture_path, &LoadOptions::default())?;
         let validation = validate(&doc);
         if !validation.is_valid() {
             cases.push(CaseReport {
@@ -851,17 +1116,25 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
 
         let mut target_results = Vec::new();
         for target in Target::ALL {
+            let target_opts = if target == Target::Rust {
+                GeneratorOptions {
+                    package_name: Some(format!("sdk_{}", c.id)),
+                    additional_properties: BTreeMap::new(),
+                }
+            } else {
+                opts.clone()
+            };
             let t0 = Instant::now();
-            let sdk1 = generate_ir(&ir, target, &opts)?;
+            let sdk1 = generate_ir(&ir, target, &target_opts)?;
             let elapsed_us = t0.elapsed().as_micros();
-            let sdk2 = generate_ir(&ir, target, &opts)?;
+            let sdk2 = generate_ir(&ir, target, &target_opts)?;
             let deterministic = sdk1 == sdk2;
 
             let out_dir = tmp_root.join(&c.id).join(target.name());
             write_sdk(&out_dir, &sdk1)?;
 
             let (compiler_ok, compiler_check, compiler_detail) = match target {
-                Target::TypescriptFetch => match tsc_bin.as_deref() {
+                Target::TypescriptFetch | Target::TypescriptAxios => match tsc_bin.as_deref() {
                     Some(bin) => match check_typescript(&out_dir, bin) {
                         Ok(()) => (true, "tsc ✓".to_string(), "ok".to_string()),
                         Err(e) => (false, "tsc ✗".to_string(), e),
@@ -872,8 +1145,12 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
                         "tsc not found (install in oracle/node_modules or PATH)".to_string(),
                     ),
                 },
-                Target::Python => match check_python(&out_dir) {
-                    Ok(()) => (true, "py_compile + import ✓".to_string(), "ok".to_string()),
+                Target::Python => match check_python(&out_dir, &ir) {
+                    Ok(()) => (
+                        true,
+                        "py_compile + import + pydantic ✓".to_string(),
+                        "ok".to_string(),
+                    ),
                     Err(e) => (false, "py_compile ✗".to_string(), e),
                 },
                 Target::Go => {
@@ -891,6 +1168,14 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
                             Err(e) => (false, "go ✗".to_string(), e),
                         }
                     }
+                }
+                Target::Rust => {
+                    rust_case_ids.push(c.id.clone());
+                    (
+                        true,
+                        "cargo check pending".to_string(),
+                        "pending".to_string(),
+                    )
                 }
             };
 
@@ -927,7 +1212,7 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
         });
     }
 
-    // Batch Docker Go build+vet check across all 16 fixtures when local `go` is absent.
+    // Batch Docker Go build+vet check across all fixtures when local `go` is absent.
     if !local_go {
         if let Some(ref img) = docker_go_img {
             if !go_case_ids.is_empty() {
@@ -958,6 +1243,52 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
         }
     }
 
+    // Batch offline `cargo check` across all generated Rust SDK crates!
+    if !rust_case_ids.is_empty() {
+        println!(
+            "Running batch `cargo check --workspace --offline` across {} generated Rust SDKs...",
+            rust_case_ids.len()
+        );
+        let rust_checks = check_rust_batch_workspace(&tmp_root, &rust_case_ids);
+        for case in &mut cases {
+            if let Some(rs_res) = case.targets.iter_mut().find(|t| t.target == "rust") {
+                if let Some(verdict) = rust_checks.get(&case.id) {
+                    match verdict {
+                        Ok(()) => {
+                            rs_res.compiler_check = "cargo check ✓".to_string();
+                            rs_res.detail = "ok".to_string();
+                        }
+                        Err(e) => {
+                            rs_res.passed = false;
+                            rs_res.compiler_check = "cargo check ✗".to_string();
+                            rs_res.detail = e.clone();
+                        }
+                    }
+                }
+            }
+            case.passed = case.targets.iter().all(|t| t.passed);
+        }
+    }
+
+    // Live mock HTTP server runtime contract tests
+    let runtime_tests = if skip_runtime {
+        Vec::new()
+    } else {
+        println!("Running live local mock HTTP server runtime contract tests (TS-fetch, TS-axios, Python)...");
+        let res = run_runtime_contract_suite(tsc_bin.as_deref());
+        for rt in &res {
+            println!(
+                "  -> [{}] {} ({}): {}",
+                if rt.passed { "PASS" } else { "FAIL" },
+                rt.target,
+                rt.suite,
+                rt.detail
+            );
+        }
+        res
+    };
+
+    // Live Docker Oracle comparison across all 5 targets on Petstore + 80-endpoint stress spec
     let mut oracle_comparisons = Vec::new();
     if live_oracle {
         if !has_oracle_docker_image() {
@@ -966,8 +1297,6 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
             );
         }
         let uid_gid = current_uid_gid();
-        // Compare Petstore + 80-endpoint stress spec across all 3 targets (TS, Python, Go)
-        // for both contract parity and real JVM vs Rust wall-clock latency & speedup!
         let live_targets: &[(&str, &str)] = &[
             ("01_petstore_crud", "fixtures/01_petstore_crud.yaml"),
             (
@@ -1013,9 +1342,12 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
         pass_rate_pct,
         live_oracle,
         tsc_version,
+        node_version,
         python_version,
         go_check_mode,
+        rustc_version,
         cases,
+        runtime_tests,
         oracle_comparisons,
     };
 
@@ -1026,16 +1358,19 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
     fs::write("PARITY.md", render_parity_md(&report))?;
 
     println!(
-        "Parity: {}/{} cells ({:.1}%), {}/{} fixtures passing",
+        "Parity: {}/{} cells ({:.1}%), {}/{} fixtures passing, {}/{} live runtime suites passing",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
         report.passed_cases,
-        report.total_cases
+        report.total_cases,
+        report.runtime_tests.iter().filter(|r| r.passed).count(),
+        report.runtime_tests.len(),
     );
 
+    let runtime_ok = report.runtime_tests.iter().all(|r| r.passed);
     let oracle_ok = report.oracle_comparisons.iter().all(|c| c.passed);
-    if strict && (passed_cells != total_cells || !oracle_ok) {
+    if strict && (passed_cells != total_cells || !runtime_ok || !oracle_ok) {
         for c in &report.cases {
             if !c.passed {
                 eprintln!("FAIL fixture `{}`: {}", c.id, c.detail);
@@ -1044,6 +1379,11 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
                         eprintln!("  - {}: {}", t.target, t.detail);
                     }
                 }
+            }
+        }
+        for rt in &report.runtime_tests {
+            if !rt.passed {
+                eprintln!("FAIL runtime `{}` ({}): {}", rt.target, rt.suite, rt.detail);
             }
         }
         for cmp in &report.oracle_comparisons {
@@ -1055,7 +1395,7 @@ fn run_verify(strict: bool, live_oracle: bool) -> Result<(), Box<dyn std::error:
             }
         }
         return Err(format!(
-            "parity gate failed: {passed_cells}/{total_cells} cells, oracle_ok={oracle_ok}"
+            "parity gate failed: {passed_cells}/{total_cells} cells, runtime_ok={runtime_ok}, oracle_ok={oracle_ok}"
         )
         .into());
     }
@@ -1066,20 +1406,20 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
     let manifest: Manifest = serde_json::from_str(&fs::read_to_string("parity/manifest.json")?)?;
     let opts = GeneratorOptions::default();
 
-    // Preload all 16 specs to measure pure in-memory corpus throughput.
+    // Preload all specs (including multi-file refs) to measure pure in-memory corpus throughput.
     let mut specs = Vec::new();
     for c in &manifest.cases {
-        let text = fs::read_to_string(PathBuf::from("parity").join(&c.fixture))?;
-        specs.push((c.id.clone(), c.fixture.clone(), text));
+        let path = PathBuf::from("parity").join(&c.fixture);
+        let doc = load_spec_from_path(&path, &LoadOptions::default())?;
+        specs.push((c.id.clone(), c.fixture.clone(), doc));
     }
 
-    let iters = 20usize;
+    let iters = 10usize;
     let t0 = Instant::now();
     let mut total_files = 0usize;
     for _ in 0..iters {
-        for (_, _, text) in &specs {
-            let doc = parse_spec(text)?;
-            let ir = build_ir(&doc)?;
+        for (_, _, doc) in &specs {
+            let ir = build_ir(doc)?;
             for target in Target::ALL {
                 let sdk = generate_ir(&ir, target, &opts)?;
                 total_files += sdk.files.len();
@@ -1088,13 +1428,15 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
     }
     let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
     println!(
-        "Corpus benchmark: {iters} iterations x 16 fixtures x 3 targets ({total_files} files) in {:.2} ms ({:.2} ms/corpus)",
+        "Corpus benchmark: {iters} iterations x {} fixtures x {} targets ({total_files} files) in {:.2} ms ({:.2} ms/corpus)",
+        specs.len(),
+        Target::ALL.len(),
         elapsed_ms,
         elapsed_ms / (iters as f64)
     );
 
     if !rust_only && has_oracle_docker_image() {
-        println!("\n==> Live JVM vs Rust end-to-end wall-clock benchmark (parse + IR + codegen + disk write)");
+        println!("\n==> Live JVM vs Rust end-to-end wall-clock & peak RSS benchmark (parse + IR + codegen + disk write)");
         let uid_gid = current_uid_gid();
         let targets: &[(&str, &str)] = &[
             ("01_petstore_crud", "fixtures/01_petstore_crud.yaml"),
@@ -1104,15 +1446,23 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
             ),
         ];
         println!(
-            "{:<24} {:<18} {:>10} {:>12} {:>10}",
-            "Fixture", "Target", "Rust (ms)", "JVM (ms)", "Speedup"
+            "{:<24} {:<18} {:>10} {:>10} {:>9} {:>12} {:>12}",
+            "Fixture", "Target", "Rust (ms)", "JVM (ms)", "Speedup", "Rust RSS MB", "JVM Mem MB"
         );
         for (fid, rel) in targets {
             for target in Target::ALL {
                 let cmp = run_single_live_oracle(fid, rel, target, &opts, &uid_gid)?;
+                let r_rss = cmp
+                    .rust_rss_mb
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_else(|| "—".to_string());
+                let j_rss = cmp
+                    .jvm_rss_mb
+                    .map(|v| format!("{v:.0}"))
+                    .unwrap_or_else(|| "—".to_string());
                 println!(
-                    "{:<24} {:<18} {:>10.2} {:>12.0} {:>9.0}x",
-                    cmp.fixture_id, cmp.target, cmp.rust_ms, cmp.jvm_ms, cmp.speedup
+                    "{:<24} {:<18} {:>10.2} {:>10.0} {:>8.0}x {:>12} {:>12}",
+                    cmp.fixture_id, cmp.target, cmp.rust_ms, cmp.jvm_ms, cmp.speedup, r_rss, j_rss
                 );
             }
         }
@@ -1126,7 +1476,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         SubCmd::Verify {
             strict,
             live_oracle,
-        } => run_verify(strict, live_oracle),
+            skip_runtime,
+        } => run_verify(strict, live_oracle, skip_runtime),
         SubCmd::Bench { rust_only } => run_bench(rust_only),
     }
 }

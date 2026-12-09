@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 use clap::{Parser, Subcommand};
-use openapi_generator_core::{generate_from_str, parse_spec, validate, GeneratorOptions, Target};
+use openapi_generator_core::{
+    generate, load_spec_from_path, parse_spec, validate, GeneratorOptions, LoadOptions, Target,
+};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -26,7 +28,7 @@ enum Command {
         #[arg(short = 'i', long = "input-spec")]
         input: PathBuf,
 
-        /// Generator to use (`typescript-fetch`, `python`, `go`).
+        /// Generator to use (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`).
         #[arg(short = 'g', long = "generator-name")]
         generator: String,
 
@@ -34,7 +36,7 @@ enum Command {
         #[arg(short = 'o', long = "output")]
         output: PathBuf,
 
-        /// Override the generated package name (Python / Go).
+        /// Override the generated package name (Python / Go / Rust).
         #[arg(long = "package-name")]
         package_name: Option<String>,
 
@@ -49,6 +51,10 @@ enum Command {
         /// Skip pre-generation spec validation.
         #[arg(long = "skip-validate-spec")]
         skip_validate: bool,
+
+        /// Allow relative `$ref` files outside the entry specification's directory.
+        #[arg(long = "allow-outside-root")]
+        allow_outside_root: bool,
 
         /// Run generation in memory and print emitted file paths without writing to disk.
         #[arg(long = "dry-run")]
@@ -67,6 +73,10 @@ enum Command {
         /// Path to the OpenAPI specification file (YAML or JSON).
         #[arg(short = 'i', long = "input-spec")]
         input: PathBuf,
+
+        /// Allow relative `$ref` files outside the entry specification's directory.
+        #[arg(long = "allow-outside-root")]
+        allow_outside_root: bool,
 
         /// Compatibility flag (prints recommendations/warnings).
         #[arg(long)]
@@ -145,15 +155,21 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Version => {
             println!(
-                "openapi-generator-rs {} (OpenAPI 3.0/3.1; targets: typescript-fetch, python, go)",
+                "openapi-generator-rs {} (OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, python, go, rust)",
                 env!("CARGO_PKG_VERSION")
             );
             Ok(ExitCode::SUCCESS)
         }
-        Command::Validate { input, recommend } => {
-            let text = fs::read_to_string(&input)
-                .map_err(|e| format!("failed to read `{}`: {e}", input.display()))?;
-            let doc = parse_spec(&text).map_err(|e| e.to_string())?;
+        Command::Validate {
+            input,
+            allow_outside_root,
+            recommend,
+        } => {
+            let load_opts = LoadOptions {
+                allow_outside_root,
+                ..LoadOptions::default()
+            };
+            let doc = load_spec_from_path(&input, &load_opts).map_err(|e| e.to_string())?;
             let report = validate(&doc);
             println!("Validating spec ({})", input.display());
             if !report.errors.is_empty() {
@@ -192,13 +208,16 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             additional_properties,
             config,
             skip_validate,
+            allow_outside_root,
             dry_run,
         } => {
             let target = Target::from_name(&generator).map_err(|e| e.to_string())?;
-            let text = fs::read_to_string(&input)
-                .map_err(|e| format!("failed to read `{}`: {e}", input.display()))?;
+            let load_opts = LoadOptions {
+                allow_outside_root,
+                ..LoadOptions::default()
+            };
+            let doc = load_spec_from_path(&input, &load_opts).map_err(|e| e.to_string())?;
             if !skip_validate {
-                let doc = parse_spec(&text).map_err(|e| e.to_string())?;
                 let report = validate(&doc);
                 if !report.is_valid() {
                     let mut msg = format!(
@@ -217,7 +236,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 package_name,
                 additional_properties: props,
             };
-            let sdk = generate_from_str(&text, target, &opts).map_err(|e| e.to_string())?;
+            let sdk = generate(&doc, target, &opts).map_err(|e| e.to_string())?;
 
             if dry_run {
                 for rel in sdk.files.keys() {

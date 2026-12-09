@@ -20,7 +20,10 @@ export interface ConfigurationParameters {
 }
 
 export class Configuration {
-    constructor(private configuration: ConfigurationParameters = {}) {}
+    private configuration: ConfigurationParameters;
+    constructor(configuration: ConfigurationParameters = {}) {
+        this.configuration = configuration;
+    }
 
     get basePath(): string {
         return this.configuration.basePath != null ? this.configuration.basePath : BASE_PATH;
@@ -79,8 +82,10 @@ export const DefaultConfig = new Configuration();
 export class BaseAPI {
     private static readonly jsonRegex = new RegExp('^(:?application\/json|[^;/ \t]+\/[^;/ \t]+[+]json)[ \t]*(;.*)?$', 'i');
     private middleware: Middleware[];
+    protected configuration: Configuration;
 
-    constructor(protected configuration: Configuration = DefaultConfig) {
+    constructor(configuration: Configuration = DefaultConfig) {
+        this.configuration = configuration;
         this.middleware = configuration.middleware;
     }
 
@@ -225,23 +230,29 @@ function isFormData(value: unknown): value is FormData {
 }
 
 export class ResponseError extends Error {
-    name: string = 'ResponseError';
-    constructor(public response: Response, msg?: string) {
+    override name: string = 'ResponseError';
+    public response: Response;
+    constructor(response: Response, msg?: string) {
         super(msg);
+        this.response = response;
     }
 }
 
 export class FetchError extends Error {
-    name: string = 'FetchError';
-    constructor(public cause: Error, msg?: string) {
+    override name: string = 'FetchError';
+    public override cause: Error;
+    constructor(cause: Error, msg?: string) {
         super(msg);
+        this.cause = cause;
     }
 }
 
 export class RequiredError extends Error {
-    name: string = 'RequiredError';
-    constructor(public field: string, msg?: string) {
+    override name: string = 'RequiredError';
+    public field: string;
+    constructor(field: string, msg?: string) {
         super(msg);
+        this.field = field;
     }
 }
 
@@ -364,7 +375,12 @@ export interface ResponseTransformer<T> {
 }
 
 export class JSONApiResponse<T> {
-    constructor(public raw: Response, private transformer: ResponseTransformer<T> = (jsonValue: any) => jsonValue) {}
+    public raw: Response;
+    private transformer: ResponseTransformer<T>;
+    constructor(raw: Response, transformer: ResponseTransformer<T> = (jsonValue: any) => jsonValue) {
+        this.raw = raw;
+        this.transformer = transformer;
+    }
 
     async value(): Promise<T> {
         return this.transformer(await this.raw.json());
@@ -372,7 +388,10 @@ export class JSONApiResponse<T> {
 }
 
 export class VoidApiResponse {
-    constructor(public raw: Response) {}
+    public raw: Response;
+    constructor(raw: Response) {
+        this.raw = raw;
+    }
 
     async value(): Promise<void> {
         return undefined;
@@ -380,7 +399,10 @@ export class VoidApiResponse {
 }
 
 export class BlobApiResponse {
-    constructor(public raw: Response) {}
+    public raw: Response;
+    constructor(raw: Response) {
+        this.raw = raw;
+    }
 
     async value(): Promise<Blob> {
         return await this.raw.blob();
@@ -388,7 +410,10 @@ export class BlobApiResponse {
 }
 
 export class TextApiResponse {
-    constructor(public raw: Response) {}
+    public raw: Response;
+    constructor(raw: Response) {
+        this.raw = raw;
+    }
 
     async value(): Promise<string> {
         return await this.raw.text();

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import enum as _enum
 import json
 import mimetypes
 import typing as _t
@@ -39,6 +40,8 @@ class ApiClient:
     def parameter_to_string(value: _t.Any) -> str:
         if isinstance(value, bool):
             return "true" if value else "false"
+        if isinstance(value, _enum.Enum):
+            return str(value.value)
         if hasattr(value, "isoformat"):
             return str(value.isoformat())
         if hasattr(value, "value") and not isinstance(value, (str, bytes, int, float)):

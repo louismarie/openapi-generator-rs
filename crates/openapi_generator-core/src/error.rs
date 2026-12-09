@@ -12,8 +12,10 @@ pub enum GeneratorError {
     UnsupportedVersion(String),
     #[error("unresolvable $ref `{0}`")]
     UnresolvedRef(String),
-    #[error("external $ref `{0}` is not supported (only same-document refs are resolved)")]
+    #[error("external $ref `{0}` is not supported (only same-document and relative file refs are resolved)")]
     ExternalRef(String),
+    #[error("path traversal outside spec root rejected for $ref `{0}`")]
+    PathTraversal(String),
     #[error("cyclic $ref chain detected: {0}")]
     RefCycle(String),
     #[error("unknown generator `{0}` (run `openapi-generator-rs list`)")]

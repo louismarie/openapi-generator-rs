@@ -197,6 +197,8 @@ pub enum TypeKind {
     Boolean,
     Date,
     DateTime,
+    Uuid,
+    Decimal,
     Binary,
     /// Untyped value.
     Any,

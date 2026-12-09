@@ -1,0 +1,212 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Deep Polymorphism & Multi-Level allOf API",
+    "description": "Tests 4-level allOf inheritance, diamond composition, and oneOf/anyOf discriminated unions with narrowing helpers.",
+    "version": "1.0.0"
+  },
+  "servers": [{ "url": "https://ledger.example.com/v1" }],
+  "paths": {
+    "/documents": {
+      "get": {
+        "operationId": "listDocuments",
+        "tags": ["ledger"],
+        "responses": {
+          "200": {
+            "description": "Polymorphic financial documents",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": { "$ref": "#/components/schemas/DocumentPayload" }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "submitDocument",
+        "tags": ["ledger"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DocumentPayload" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Accepted document",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DocumentPayload" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/notifications/test": {
+      "post": {
+        "operationId": "dispatchNotification",
+        "tags": ["notifications"],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NotificationTarget" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Queued"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BaseEntity": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "tenantId": { "type": "string" }
+        }
+      },
+      "TimestampedEntity": {
+        "allOf": [
+          { "$ref": "#/components/schemas/BaseEntity" },
+          {
+            "type": "object",
+            "required": ["createdAt"],
+            "properties": {
+              "createdAt": { "type": "string", "format": "date-time" },
+              "updatedAt": { "type": ["string", "null"], "format": "date-time" }
+            }
+          }
+        ]
+      },
+      "Auditable": {
+        "type": "object",
+        "properties": {
+          "createdBy": { "type": "string" },
+          "auditTrailId": { "type": "string", "format": "uuid" }
+        }
+      },
+      "FinancialDocument": {
+        "allOf": [
+          { "$ref": "#/components/schemas/TimestampedEntity" },
+          { "$ref": "#/components/schemas/Auditable" },
+          {
+            "type": "object",
+            "required": ["docType", "currency", "amount"],
+            "properties": {
+              "docType": { "type": "string" },
+              "currency": { "type": "string" },
+              "amount": { "type": "string", "format": "decimal" }
+            }
+          }
+        ]
+      },
+      "CreditNote": {
+        "allOf": [
+          { "$ref": "#/components/schemas/FinancialDocument" },
+          {
+            "type": "object",
+            "required": ["originalInvoiceId", "reason"],
+            "properties": {
+              "originalInvoiceId": { "type": "string", "format": "uuid" },
+              "reason": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "DebitNote": {
+        "allOf": [
+          { "$ref": "#/components/schemas/FinancialDocument" },
+          {
+            "type": "object",
+            "required": ["surchargeCode"],
+            "properties": {
+              "surchargeCode": { "type": "string" },
+              "dueDate": { "type": "string", "format": "date" }
+            }
+          }
+        ]
+      },
+      "Receipt": {
+        "allOf": [
+          { "$ref": "#/components/schemas/FinancialDocument" },
+          {
+            "type": "object",
+            "required": ["paidAt"],
+            "properties": {
+              "paidAt": { "type": "string", "format": "date-time" },
+              "paymentReference": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "DocumentPayload": {
+        "oneOf": [
+          { "$ref": "#/components/schemas/CreditNote" },
+          { "$ref": "#/components/schemas/DebitNote" },
+          { "$ref": "#/components/schemas/Receipt" }
+        ],
+        "discriminator": {
+          "propertyName": "docType",
+          "mapping": {
+            "credit_note": "#/components/schemas/CreditNote",
+            "debit_note": "#/components/schemas/DebitNote",
+            "receipt": "#/components/schemas/Receipt"
+          }
+        }
+      },
+      "EmailTarget": {
+        "type": "object",
+        "required": ["channel", "to"],
+        "properties": {
+          "channel": { "type": "string" },
+          "to": { "type": "string", "format": "email" },
+          "subject": { "type": "string" }
+        }
+      },
+      "SmsTarget": {
+        "type": "object",
+        "required": ["channel", "phoneNumber"],
+        "properties": {
+          "channel": { "type": "string" },
+          "phoneNumber": { "type": "string" }
+        }
+      },
+      "WebhookTarget": {
+        "type": "object",
+        "required": ["channel", "endpointUrl"],
+        "properties": {
+          "channel": { "type": "string" },
+          "endpointUrl": { "type": "string", "format": "uri" }
+        }
+      },
+      "NotificationTarget": {
+        "anyOf": [
+          { "$ref": "#/components/schemas/EmailTarget" },
+          { "$ref": "#/components/schemas/SmsTarget" },
+          { "$ref": "#/components/schemas/WebhookTarget" }
+        ],
+        "discriminator": {
+          "propertyName": "channel",
+          "mapping": {
+            "email": "#/components/schemas/EmailTarget",
+            "sms": "#/components/schemas/SmsTarget",
+            "webhook": "#/components/schemas/WebhookTarget"
+          }
+        }
+      }
+    }
+  }
+}

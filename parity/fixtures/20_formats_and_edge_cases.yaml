@@ -1,0 +1,182 @@
+openapi: 3.1.0
+info:
+  title: Formats, Nullables & Validation Errors API
+  description: Exercises uuid, decimal, date-time, date, binary, nullable collections, CSV query arrays, cookies, and 422 validation errors.
+  version: 1.2.0
+servers:
+  - url: https://finance.example.com/api
+security:
+  - bearerAuth: []
+paths:
+  /transfers:
+    get:
+      operationId: searchTransfers
+      tags: [transfers]
+      parameters:
+        - name: tags
+          in: query
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: session_id
+          in: cookie
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matching transfers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Transfer'
+    post:
+      operationId: createTransfer
+      tags: [transfers]
+      security:
+        - bearerAuth: []
+        - apiKeyHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransferRequest'
+      responses:
+        '201':
+          description: Transfer created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Transfer'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+  /transfers/{transferId}/receipt:
+    get:
+      operationId: downloadTransferReceipt
+      tags: [transfers]
+      parameters:
+        - name: transferId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Binary PDF receipt
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Transfer not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Client-Key
+  schemas:
+    TransferRequest:
+      type: object
+      required: [sourceAccountId, targetAccountId, amount, valueDate]
+      properties:
+        sourceAccountId:
+          type: string
+          format: uuid
+        targetAccountId:
+          type: string
+          format: uuid
+        amount:
+          type: string
+          format: decimal
+        valueDate:
+          type: string
+          format: date
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        memo:
+          type: [string, 'null']
+    Transfer:
+      type: object
+      required: [id, amount, valueDate, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        amount:
+          type: string
+          format: decimal
+        fee:
+          type: [string, 'null']
+          format: decimal
+        valueDate:
+          type: string
+          format: date
+        createdAt:
+          type: string
+          format: date-time
+        settledAt:
+          type: [string, 'null']
+          format: date-time
+        tags:
+          type: [array, 'null']
+          items:
+            type: string
+        auditMap:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/AuditEntry'
+    AuditEntry:
+      type: object
+      required: [actor, at]
+      properties:
+        actor:
+          type: string
+        at:
+          type: string
+          format: date-time
+    FieldIssue:
+      type: object
+      required: [field, reason]
+      properties:
+        field:
+          type: string
+        reason:
+          type: string
+    ValidationError:
+      type: object
+      required: [code, message, issues]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        issues:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldIssue'

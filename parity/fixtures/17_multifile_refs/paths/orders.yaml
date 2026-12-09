@@ -1,0 +1,49 @@
+get:
+  operationId: listOrders
+  tags: [orders]
+  summary: List orders with pagination
+  parameters:
+    - name: status
+      in: query
+      schema:
+        $ref: '../schemas/order.yaml#/components/schemas/OrderStatus'
+    - name: cursor
+      in: query
+      schema:
+        type: string
+  responses:
+    '200':
+      description: Paginated orders
+      content:
+        application/json:
+          schema:
+            $ref: '../schemas/order.yaml#/components/schemas/OrderPage'
+    '400':
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: '../schemas/common.yaml#/components/schemas/ProblemDetail'
+post:
+  operationId: createOrder
+  tags: [orders]
+  summary: Create a new order
+  requestBody:
+    required: true
+    content:
+      application/json:
+        schema:
+          $ref: '../schemas/order.yaml#/components/schemas/CreateOrderInput'
+  responses:
+    '201':
+      description: Created order
+      content:
+        application/json:
+          schema:
+            $ref: '../schemas/order.yaml#/components/schemas/Order'
+    '422':
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '../schemas/common.yaml#/components/schemas/ProblemDetail'

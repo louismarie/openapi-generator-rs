@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_three_targets() {
+fn cli_list_outputs_all_five_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -20,8 +20,10 @@ fn cli_list_outputs_all_three_targets() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("typescript-fetch"));
+    assert!(text.contains("typescript-axios"));
     assert!(text.contains("python"));
     assert!(text.contains("go"));
+    assert!(text.contains("rust"));
 }
 
 #[test]
@@ -50,15 +52,17 @@ fn cli_validate_accepts_valid_and_rejects_invalid() {
 }
 
 #[test]
-fn cli_generate_writes_ts_python_and_go_sdks() {
+fn cli_generate_writes_all_five_target_sdks_and_multifile() {
     let base = std::env::temp_dir().join("openapi-generator-rs-cli-gen-test");
     let _ = std::fs::remove_dir_all(&base);
     let spec = fixture("01_petstore_crud.yaml");
 
     for (target, expected_file) in [
         ("typescript-fetch", "runtime.ts"),
+        ("typescript-axios", "common.ts"),
         ("python", "openapi_client/__init__.py"),
         ("go", "go.mod"),
+        ("rust", "Cargo.toml"),
     ] {
         let out_dir = base.join(target);
         let res = Command::new(bin())
@@ -83,5 +87,37 @@ fn cli_generate_writes_ts_python_and_go_sdks() {
             "expected {expected_file} for {target}"
         );
     }
+
+    // Multi-file spec validate + generate with pydantic-v2
+    let mf = fixture("17_multifile_refs/openapi.yaml");
+    let val = Command::new(bin())
+        .args(["validate", "-i", mf.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        val.status.success(),
+        "multifile validate failed: {}",
+        String::from_utf8_lossy(&val.stderr)
+    );
+
+    let pyd_dir = base.join("python-pydantic");
+    let pyd = Command::new(bin())
+        .args([
+            "generate",
+            "-i",
+            mf.to_str().unwrap(),
+            "-g",
+            "python",
+            "-p",
+            "library=pydantic-v2",
+            "-o",
+            pyd_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(pyd.status.success());
+    let money = std::fs::read_to_string(pyd_dir.join("openapi_client/models/money.py")).unwrap();
+    assert!(money.contains("BaseModel"));
+
     let _ = std::fs::remove_dir_all(&base);
 }
