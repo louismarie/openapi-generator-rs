@@ -19,9 +19,12 @@ pub(crate) const SERDE_PY: &str = include_str!("assets/serde.py");
 const PY_MODEL_RESERVED: &[&str] = &[
     "ApiClient",
     "ApiException",
+    "BaseModel",
+    "ConfigDict",
     "Configuration",
     "Enum",
     "False",
+    "Field",
     "None",
     "True",
 ];
@@ -97,9 +100,10 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     // apis
     let groups = ir.operations_by_tag();
     let mut used_api_mods = BTreeSet::new();
+    let mut used_api_cls: BTreeSet<String> = ctx.names.values().cloned().collect();
     let mut api_meta: BTreeMap<String, (String, String)> = BTreeMap::new();
     for tag in groups.keys() {
-        let cls = api_class_name(tag);
+        let cls = dedupe(&api_class_name(tag), &mut used_api_cls);
         let module = dedupe(&api_module_name(tag), &mut used_api_mods);
         api_meta.insert(tag.clone(), (cls, module));
     }
@@ -200,6 +204,8 @@ pub fn api_class_name(tag: &str) -> String {
     let p = pascal_case(tag);
     if p.is_empty() {
         "DefaultApi".to_string()
+    } else if starts_with_digit(&p) {
+        format!("Api{p}Api")
     } else {
         format!("{p}Api")
     }
@@ -228,7 +234,10 @@ pub fn method_name(operation_id: &str) -> String {
 }
 
 pub fn model_symbol(ir_name: &str) -> String {
-    if PY_MODEL_RESERVED.contains(&ir_name) || starts_with_digit(ir_name) {
+    if PY_MODEL_RESERVED.contains(&ir_name)
+        || PY_KEYWORDS.contains(&ir_name)
+        || starts_with_digit(ir_name)
+    {
         format!("Model{ir_name}")
     } else {
         ir_name.to_string()
@@ -981,6 +990,7 @@ impl<'a> Py<'a> {
         }
         c.line("import datetime as _datetime");
         c.line("import decimal as _decimal");
+        c.line("import enum as _enum");
         c.line("import json as _json");
         c.line("import typing as _t");
         c.blank();
@@ -992,6 +1002,19 @@ impl<'a> Py<'a> {
         let variant_refs: Vec<&TypeRef> = u.variants.iter().collect();
         let (mut model_refs, foreign_enums) =
             self.collect_model_imports_for_types(&variant_refs, Some(&model.name));
+        let mut own_enums: BTreeMap<String, &InlineEnum> = BTreeMap::new();
+        for t in &variant_refs {
+            let mut found = Vec::new();
+            t.inline_enums(&mut found);
+            for e in found {
+                match self.enum_owner.get(&e.name) {
+                    Some((owner, _)) if owner != &model.name => {}
+                    _ => {
+                        own_enums.insert(e.name.clone(), e);
+                    }
+                }
+            }
+        }
         if let Some(d) = &u.discriminator {
             for (_, m) in &d.mapping {
                 if m != &model.name {
@@ -1024,8 +1047,18 @@ impl<'a> Py<'a> {
         }
         c.blank();
 
-        let mut variant_types: Vec<String> = u.variants.iter().map(|v| self.py_type(v)).collect();
-        variant_types.dedup();
+        for (ename, e) in &own_enums {
+            self.enum_decl(&mut c, ename, &e.values, None);
+        }
+
+        let mut seen_vtypes = BTreeSet::new();
+        let mut variant_types: Vec<String> = Vec::new();
+        for v in &u.variants {
+            let vt = self.py_type(v);
+            if seen_vtypes.insert(vt.clone()) {
+                variant_types.push(vt);
+            }
+        }
         let actual_ty = match variant_types.as_slice() {
             [] => "_t.Any".to_string(),
             [single] => format!("_t.Optional[{single}]"),
@@ -1446,8 +1479,13 @@ impl<'a> Py<'a> {
                     }
                     ParamLocation::Query => {
                         query_entries.push(format!("({}, {})", dq_string(&raw.name), p.name));
-                        if matches!(p.ty.kind, TypeKind::Array(_)) && !raw.explode {
-                            collection_formats.push(format!("{}: \"csv\"", dq_string(&raw.name)));
+                        let coll = raw.collection_format();
+                        if matches!(p.ty.kind, TypeKind::Array(_)) && coll != "multi" {
+                            collection_formats.push(format!(
+                                "{}: {}",
+                                dq_string(&raw.name),
+                                dq_string(coll)
+                            ));
                         }
                     }
                     ParamLocation::Header => {

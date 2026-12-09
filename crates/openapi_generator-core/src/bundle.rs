@@ -159,6 +159,9 @@ impl Bundler {
         if is_remote_uri(file_part) {
             return Err(GeneratorError::ExternalRef(raw_ref.to_string()));
         }
+        if file_part.contains('\0') || file_part.contains('\\') {
+            return Err(GeneratorError::PathTraversal(raw_ref.to_string()));
+        }
         let candidate_path = Path::new(file_part);
         if candidate_path.is_absolute() && !self.opts.allow_outside_root {
             return Err(GeneratorError::PathTraversal(raw_ref.to_string()));
@@ -471,11 +474,19 @@ fn next_context(cur: Ctx, key: &str) -> Ctx {
 /// Lexically normalize `.` and `..` components without touching the filesystem.
 fn normalize_lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
+    let mut is_abs = false;
     for comp in path.components() {
         match comp {
+            Component::Prefix(_) | Component::RootDir => {
+                is_abs = true;
+                out.push(comp);
+            }
             Component::CurDir => {}
             Component::ParentDir => {
-                if !out.pop() {
+                let can_pop = matches!(out.components().next_back(), Some(Component::Normal(_)));
+                if can_pop {
+                    out.pop();
+                } else if !is_abs {
                     out.push(comp);
                 }
             }

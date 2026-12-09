@@ -1,0 +1,20 @@
+openapi: 3.1.0
+info:
+  title: Empty Paths Schema Library
+  description: OpenAPI 3.1 specification with empty paths ({}) and reusable component schemas only.
+  version: 1.0.0
+paths: {}
+components:
+  schemas:
+    HealthEvent:
+      type: object
+      required: [service, status]
+      properties:
+        service:
+          type: string
+        status:
+          type: string
+          enum: [healthy, degraded, down]
+        checkedAt:
+          type: string
+          format: date-time

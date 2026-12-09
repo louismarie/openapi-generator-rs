@@ -3,7 +3,7 @@
 //! serialization, discriminated union narrowing helpers, zero external runtime bloat) —
 //! verified under `tsc --noEmit --strict`.
 
-use super::typescript_fetch::{api_class_name, method_name, Ts};
+use super::typescript_fetch::{api_class_name, method_name, plan_api_names, Ts};
 use super::Code;
 use crate::error::Result;
 use crate::ir::*;
@@ -51,10 +51,7 @@ pub fn generate(ir: &Ir, _opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     api_index.line("/* tslint:disable */");
     api_index.line("/* eslint-disable */");
     let groups = ir.operations_by_tag();
-    let api_names: BTreeMap<String, String> = groups
-        .keys()
-        .map(|tag| (tag.clone(), api_class_name(tag)))
-        .collect();
+    let api_names = plan_api_names(&groups, &ts.names);
     let api_enum_owner = ts.api_enum_owners(&groups, &api_names);
 
     for (tag, ops) in &groups {
@@ -456,11 +453,12 @@ fn emit_operation(ts: &Ts, c: &mut Code, op: &Operation, method: &str) {
         let AxSlot::Param(raw) = p.slot else { continue };
         match raw.location {
             ParamLocation::Query => {
+                let coll = raw.collection_format();
                 let expr = match &p.ty.kind {
                     TypeKind::DateTime => format!("({} as any) instanceof Date ? ({} as Date).toISOString() : {}", p.name, p.name, p.name),
                     TypeKind::Date => format!("({} as any) instanceof Date ? ({} as Date).toISOString().substring(0, 10) : {}", p.name, p.name, p.name),
-                    TypeKind::Array(_) if !raw.explode => {
-                        format!("{}.join(COLLECTION_FORMATS.csv)", p.name)
+                    TypeKind::Array(_) if coll != "multi" => {
+                        format!("{}.join(COLLECTION_FORMATS[{}])", p.name, ts_string(coll))
                     }
                     _ => p.name.clone(),
                 };

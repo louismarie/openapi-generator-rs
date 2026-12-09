@@ -183,6 +183,36 @@
       "category": "Enterprise Scale (200 Ops)",
       "description": "200-endpoint / 250-schema enterprise API stress benchmark vs Docker JVM openapitools/openapi-generator-cli",
       "fixture": "fixtures/30_stress_200_endpoints.json"
+    },
+    {
+      "id": "31_adversarial_naming_and_keywords",
+      "category": "Adversarial Naming",
+      "description": "Leading digits, hyphens, spaces, dots, dollar signs, language keywords, stdlib shadowing, path-traversal names & union inline enums",
+      "fixture": "fixtures/31_adversarial_naming_and_keywords.yaml"
+    },
+    {
+      "id": "32_torture_cycles_nesting_and_composition",
+      "category": "Cycles & Composition",
+      "description": "3-node required/optional $ref cycles, self-recursive trees, 4-level inline objects, 2D nullable map arrays, diamond allOf & duplicate scalar oneOf",
+      "fixture": "fixtures/32_torture_cycles_nesting_and_composition.yaml"
+    },
+    {
+      "id": "33_empty_paths_models_only",
+      "category": "Empty Paths",
+      "description": "OpenAPI 3.1 models-only specification with empty paths: {} across all 10 targets",
+      "fixture": "fixtures/33_empty_paths_models_only.yaml"
+    },
+    {
+      "id": "34_empty_components_204_text",
+      "category": "Empty Components & 204/Text",
+      "description": "OpenAPI 3.0 specification with empty components: {}, 204 No Content, text/plain request/response & nullable top-level array",
+      "fixture": "fixtures/34_empty_components_204_text.yaml"
+    },
+    {
+      "id": "35_swagger2_torture_quirks",
+      "category": "Swagger 2.0 Quirks",
+      "description": "Swagger 2.0 basePath '/', collectionFormat multi|csv|pipes|ssv, formData file upload, 204 & text/plain responses",
+      "fixture": "fixtures/35_swagger2_torture_quirks.yaml"
     }
   ]
 }

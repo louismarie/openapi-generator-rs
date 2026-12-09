@@ -6,7 +6,7 @@
 //! call `configureTanStackQuery({ useQuery, useMutation })` with `@tanstack/react-query` v5
 //! at application bootstrap to bind the hooks to your React Query runtime.
 
-use super::typescript_fetch::{self, api_class_name, Ts};
+use super::typescript_fetch::{self, plan_api_names, Ts};
 use super::Code;
 use crate::error::Result;
 use crate::ir::Ir;
@@ -166,9 +166,19 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     );
 
     let groups = ir.operations_by_tag();
+    let api_names = plan_api_names(&groups, &ts.names);
+    let api_enum_owner = ts.api_enum_owners(&groups, &api_names);
+    let all_plans = ts.plan_all_api_operations(&groups, &api_names, &api_enum_owner);
     let mut used_exports: BTreeSet<String> = base.models.values().cloned().collect();
-    for tag in groups.keys() {
-        used_exports.insert(api_class_name(tag));
+    for cls in api_names.values() {
+        used_exports.insert(cls.clone());
+    }
+    for plans in all_plans.values() {
+        for (_, _, req) in plans {
+            if let Some((iface, _)) = req {
+                used_exports.insert(iface.clone());
+            }
+        }
     }
     used_exports.insert("queryKeys".to_string());
 
@@ -176,47 +186,63 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     let mut used_tag_keys = BTreeSet::new();
     let mut tag_entries: Vec<(String, String, String, String)> = Vec::new(); // (raw_tag, api_class, key_prop, key_const)
     for tag in groups.keys() {
-        let api_class = api_class_name(tag);
+        let api_class = api_names
+            .get(tag)
+            .cloned()
+            .unwrap_or_else(|| "DefaultApi".to_string());
         let key_prop = dedupe(&ts_property_name(tag), &mut used_tag_keys);
         let key_const_base = format!("{}QueryKeys", ts_property_name(&api_class));
         let key_const = dedupe(&key_const_base, &mut used_exports);
         tag_entries.push((tag.clone(), api_class, key_prop, key_const));
     }
 
-    // hooks/queryKeys.ts
+    // hooks/queryKeys.ts (alias Request interface imports when two tags share an interface name)
     let mut qk = Code::new("    ");
     ts.header(&mut qk);
+    let mut used_qk_types: BTreeSet<String> = BTreeSet::new();
+    let mut tag_iface_alias: BTreeMap<(String, String), String> = BTreeMap::new();
     for (tag, api_class, _, _) in &tag_entries {
-        let Some(ops) = groups.get(tag) else {
+        let Some(plans) = all_plans.get(tag) else {
             continue;
         };
-        let plans = ts.plan_api_operations(ops);
         let req_ifaces: BTreeSet<String> = plans
             .iter()
             .filter_map(|(_, _, req)| req.as_ref().map(|(iface, _)| iface.clone()))
             .collect();
         if !req_ifaces.is_empty() {
-            let list: Vec<&str> = req_ifaces.iter().map(String::as_str).collect();
+            let mut import_specs = Vec::new();
+            for iface in req_ifaces {
+                let local_alias = if used_qk_types.insert(iface.clone()) {
+                    iface.clone()
+                } else {
+                    dedupe(&format!("{api_class}_{iface}"), &mut used_qk_types)
+                };
+                if local_alias == iface {
+                    import_specs.push(iface.clone());
+                } else {
+                    import_specs.push(format!("{iface} as {local_alias}"));
+                }
+                tag_iface_alias.insert((tag.clone(), iface), local_alias);
+            }
             qk.line(format!(
                 "import type {{ {} }} from '../apis/{api_class}';",
-                list.join(", ")
+                import_specs.join(", ")
             ));
         }
     }
     qk.blank();
 
     for (tag, _api_class, _key_prop, key_const) in &tag_entries {
-        let Some(ops) = groups.get(tag) else {
+        let Some(plans) = all_plans.get(tag) else {
             continue;
         };
-        let plans = ts.plan_api_operations(ops);
         let tag_lit = ts_string(tag);
         qk.line(format!("export const {key_const} = {{"));
         qk.indent();
         qk.line(format!("all: [{tag_lit}] as const,"));
         let mut used_k = BTreeSet::new();
         used_k.insert("all".to_string());
-        for (_, method, req_info) in &plans {
+        for (_, method, req_info) in plans {
             let fn_key = dedupe(method, &mut used_k);
             let op_lit = ts_string(method);
             match req_info {
@@ -224,13 +250,21 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
                     qk.line(format!("{fn_key}: () => [{tag_lit}, {op_lit}] as const,"));
                 }
                 Some((iface, true)) => {
+                    let local = tag_iface_alias
+                        .get(&(tag.clone(), iface.clone()))
+                        .map(String::as_str)
+                        .unwrap_or(iface.as_str());
                     qk.line(format!(
-                        "{fn_key}: (params: {iface}) => [{tag_lit}, {op_lit}, params] as const,"
+                        "{fn_key}: (params: {local}) => [{tag_lit}, {op_lit}, params] as const,"
                     ));
                 }
                 Some((iface, false)) => {
+                    let local = tag_iface_alias
+                        .get(&(tag.clone(), iface.clone()))
+                        .map(String::as_str)
+                        .unwrap_or(iface.as_str());
                     qk.line(format!(
-                        "{fn_key}: (params?: {iface}) => [{tag_lit}, {op_lit}, params ?? null] as const,"
+                        "{fn_key}: (params?: {local}) => [{tag_lit}, {op_lit}, params ?? null] as const,"
                     ));
                 }
             }
@@ -258,17 +292,16 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
 
     let mut operations = BTreeMap::new();
     for (tag, api_class, _key_prop, key_const) in &tag_entries {
-        let Some(ops) = groups.get(tag) else {
+        let Some(plans) = all_plans.get(tag) else {
             continue;
         };
-        let plans = ts.plan_api_operations(ops);
         let mut c = Code::new("    ");
         ts.header(&mut c);
 
         let mut req_ifaces: BTreeSet<String> = BTreeSet::new();
         let mut has_query = false;
         let mut has_mutation = false;
-        for (op, _, req_info) in &plans {
+        for (op, _, req_info) in plans {
             if is_query_method(&op.method) {
                 has_query = true;
             } else {
@@ -313,7 +346,7 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
         let mut used_key_fns = BTreeSet::new();
         used_key_fns.insert("all".to_string());
 
-        for (op, method, req_info) in &plans {
+        for (op, method, req_info) in plans {
             let key_fn = dedupe(method, &mut used_key_fns);
             let pascal_op = {
                 let p = pascal_case(method);

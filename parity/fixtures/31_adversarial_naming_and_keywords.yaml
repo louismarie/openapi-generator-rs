@@ -1,0 +1,277 @@
+openapi: 3.1.0
+info:
+  title: Adversarial Naming, Keywords & Path-Confinement Torture
+  description: >-
+    Exercises leading-digit identifiers, hyphens, spaces, dots, dollar signs,
+    language keywords, Go/Python/Rust/Java/PHP/TS built-in shadowing, colliding
+    tags and operationIds, path-traversal-like schema/operation names, union
+    inline enums, and required nullable untyped parameters across all 10 targets.
+  version: 1.0.0
+paths:
+  /2fa/{req}/{a}/{2fa_code}:
+    post:
+      operationId: 2faVerify
+      tags: ["2fa"]
+      summary: Verify 2FA with hostile param and tag names
+      parameters:
+        - name: req
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: a
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: 2fa_code
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: x-rate-limit
+          in: header
+          schema:
+            type: integer
+            format: int32
+        - name: string
+          in: query
+          schema:
+            type: string
+        - name: svc
+          in: query
+          schema:
+            type: string
+        - name: raw_body
+          in: query
+          schema:
+            type: string
+        - name: parsed
+          in: query
+          schema:
+            type: string
+        - name: class
+          in: query
+          schema:
+            type: string
+        - name: arguments
+          in: query
+          schema:
+            type: string
+        - name: eval
+          in: query
+          schema:
+            type: string
+        - name: any_payload
+          in: query
+          required: true
+          schema:
+            nullable: true
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/2faToken'
+      responses:
+        '200':
+          description: Verified hostile payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostileFields'
+  /items/dash:
+    get:
+      operationId: get-item
+      tags: ["2fa-auth"]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Dash op item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/..~1..~1pwn'
+  /items/underscore:
+    get:
+      operationId: get_item
+      tags: ["2fa_auth"]
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Underscore op item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BaseModel'
+  /escape:
+    post:
+      operationId: ../../escapeOp
+      tags: ["../../pwn-tag"]
+      responses:
+        '200':
+          description: Escaped op result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UnionWithInlineEnum'
+        '400':
+          description: Acronym error model
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPError'
+  /same-tag-collision/a:
+    get:
+      operationId: default
+      tags: ["2fa"]
+      parameters:
+        - name: default
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Default keyword op
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostileFields'
+  /same-tag-collision/b:
+    get:
+      operationId: class
+      tags: ["2fa"]
+      parameters:
+        - name: self
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Class keyword op
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HostileFields'
+components:
+  schemas:
+    '../../pwn':
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+        note:
+          type: string
+    2faToken:
+      type: object
+      required: [2fa_enabled, code]
+      properties:
+        2fa_enabled:
+          type: boolean
+        code:
+          type: string
+    BaseModel:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+        field:
+          type: string
+    HTTPError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: integer
+          format: int32
+        message:
+          type: string
+    HostileFields:
+      type: object
+      required:
+        - 2fa_enabled
+        - x-rate-limit
+        - $schema
+        - type
+        - class
+        - async
+        - match
+        - ref
+        - self
+        - package
+        - interface
+        - default
+        - first name
+        - user.email
+        - string
+        - error
+        - time
+        - json
+        - arguments
+        - eval
+      properties:
+        2fa_enabled:
+          type: boolean
+        x-rate-limit:
+          type: integer
+          format: int32
+        $schema:
+          type: string
+        type:
+          type: string
+        class:
+          type: string
+        async:
+          type: boolean
+        match:
+          type: string
+        ref:
+          type: string
+        self:
+          type: string
+        package:
+          type: string
+        interface:
+          type: string
+        default:
+          type: string
+        first name:
+          type: string
+        user.email:
+          type: string
+        string:
+          type: string
+        error:
+          type: string
+        time:
+          type: string
+          format: date-time
+        json:
+          type: string
+        arguments:
+          type: string
+        eval:
+          type: string
+        marshal_json:
+          type: string
+        additional_properties:
+          type: string
+      additionalProperties:
+        type: string
+    UnionWithInlineEnum:
+      oneOf:
+        - $ref: '#/components/schemas/2faToken'
+        - type: string
+          enum: [active, pending, class, default, 2fa]

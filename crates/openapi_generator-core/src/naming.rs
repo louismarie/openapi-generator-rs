@@ -136,6 +136,7 @@ pub fn comment_text(s: &str) -> String {
 /// a `_` prefix).
 pub const TS_RESERVED: &[&str] = &[
     "abstract",
+    "arguments",
     "await",
     "boolean",
     "break",
@@ -153,6 +154,7 @@ pub const TS_RESERVED: &[&str] = &[
     "double",
     "else",
     "enum",
+    "eval",
     "export",
     "extends",
     "false",
@@ -312,13 +314,78 @@ pub fn go_exported(json_name: &str) -> String {
     name
 }
 
+/// Predeclared Go identifiers and standard library packages imported by generated Go code
+/// that would shadow types or package references if used as parameter/local names.
+pub const GO_LOCAL_RESERVED: &[&str] = &[
+    "any",
+    "append",
+    "base64",
+    "bool",
+    "byte",
+    "bytes",
+    "cap",
+    "clear",
+    "close",
+    "comparable",
+    "complex",
+    "complex128",
+    "complex64",
+    "context",
+    "copy",
+    "delete",
+    "error",
+    "errors",
+    "false",
+    "float32",
+    "float64",
+    "fmt",
+    "http",
+    "imag",
+    "int",
+    "int16",
+    "int32",
+    "int64",
+    "int8",
+    "io",
+    "iota",
+    "json",
+    "len",
+    "make",
+    "max",
+    "min",
+    "multipart",
+    "new",
+    "nil",
+    "panic",
+    "print",
+    "println",
+    "real",
+    "recover",
+    "reflect",
+    "rune",
+    "string",
+    "strings",
+    "time",
+    "true",
+    "uint",
+    "uint16",
+    "uint32",
+    "uint64",
+    "uint8",
+    "uintptr",
+    "url",
+];
+
 /// Go unexported identifier (for locals / parameters), keyword-safe.
 pub fn go_local(json_name: &str) -> String {
     let mut name = camel_case(json_name);
     if name.is_empty() {
         name = "empty".to_string();
     }
-    if starts_with_digit(&name) || GO_KEYWORDS.contains(&name.as_str()) {
+    if starts_with_digit(&name)
+        || GO_KEYWORDS.contains(&name.as_str())
+        || GO_LOCAL_RESERVED.contains(&name.as_str())
+    {
         name = format!("var{}", upper_first(&name));
     }
     name

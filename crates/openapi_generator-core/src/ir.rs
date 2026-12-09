@@ -246,8 +246,37 @@ pub struct Parameter {
     pub ty: TypeRef,
     pub description: Option<String>,
     pub deprecated: bool,
-    /// `explode` for arrays (form style default true → repeated keys; false → CSV).
+    /// `explode` for arrays (form style default true → repeated keys; false → delimited).
     pub explode: bool,
+    /// OpenAPI 3 `style` (`form`, `pipeDelimited`, `spaceDelimited`, `tabDelimited`, `simple`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+}
+
+impl Parameter {
+    /// Effective array serialization format name (`multi`, `csv`, `pipes`, `ssv`, `tsv`).
+    pub fn collection_format(&self) -> &'static str {
+        if self.explode {
+            return "multi";
+        }
+        match self.style.as_deref() {
+            Some("pipeDelimited") | Some("pipes") => "pipes",
+            Some("spaceDelimited") | Some("ssv") => "ssv",
+            Some("tabDelimited") | Some("tsv") => "tsv",
+            _ => "csv",
+        }
+    }
+
+    /// Delimiter for non-exploded array query/header parameters (`None` when exploded / `multi`).
+    pub fn delimiter(&self) -> Option<&'static str> {
+        match self.collection_format() {
+            "pipes" => Some("|"),
+            "ssv" => Some(" "),
+            "tsv" => Some("\t"),
+            "csv" => Some(","),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

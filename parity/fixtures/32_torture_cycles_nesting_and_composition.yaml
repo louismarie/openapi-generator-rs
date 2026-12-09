@@ -1,0 +1,243 @@
+openapi: 3.1.0
+info:
+  title: Cycles, Deep Nesting, Diamond allOf & Polymorphic oneOf Torture
+  description: >-
+    Exercises 3-node required and optional circular $ref chains (A -> B -> C -> A),
+    self-recursive trees, 4-level anonymous inline objects,
+    Array<Array<Record<string, Model | null>>>, allOf diamond inheritance with
+    conflicting required fields and readOnly/writeOnly overrides, duplicate scalar
+    oneOf variants, and missing/mixed discriminators.
+  version: 1.0.0
+paths:
+  /cycles:
+    get:
+      operationId: getCycleGraph
+      tags: [cycles]
+      responses:
+        '200':
+          description: Cycle entry point
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CycleA'
+  /tree:
+    get:
+      operationId: getTree
+      tags: [cycles]
+      responses:
+        '200':
+          description: Recursive tree
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TreeNode'
+  /nested:
+    post:
+      operationId: submitDeepMatrix
+      tags: [nesting]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeepContainer'
+      responses:
+        '200':
+          description: Echoed deep matrix
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: array
+                  items:
+                    type: object
+                    additionalProperties:
+                      oneOf:
+                        - $ref: '#/components/schemas/LeafItem'
+                        - type: 'null'
+  /diamond:
+    post:
+      operationId: createDiamond
+      tags: [composition]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiamondLeaf'
+      responses:
+        '200':
+          description: Created diamond entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiamondLeaf'
+  /unions:
+    post:
+      operationId: evaluateUnions
+      tags: [composition]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DuplicateScalarUnion'
+      responses:
+        '200':
+          description: Mixed union response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MixedDiscUnion'
+components:
+  schemas:
+    CycleA:
+      type: object
+      required: [id, nextB]
+      properties:
+        id:
+          type: string
+        nextB:
+          $ref: '#/components/schemas/CycleB'
+        optionalC:
+          $ref: '#/components/schemas/CycleC'
+    CycleB:
+      type: object
+      required: [id, nextC]
+      properties:
+        id:
+          type: string
+        nextC:
+          $ref: '#/components/schemas/CycleC'
+    CycleC:
+      type: object
+      required: [id, backToA]
+      properties:
+        id:
+          type: string
+        backToA:
+          $ref: '#/components/schemas/CycleA'
+    TreeNode:
+      type: object
+      required: [id, children]
+      properties:
+        id:
+          type: string
+        parent:
+          $ref: '#/components/schemas/TreeNode'
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/TreeNode'
+    LeafItem:
+      type: object
+      required: [key, count]
+      properties:
+        key:
+          type: string
+        count:
+          type: integer
+          format: int64
+    DeepContainer:
+      type: object
+      required: [matrix, level1]
+      properties:
+        matrix:
+          type: array
+          items:
+            type: array
+            items:
+              type: object
+              additionalProperties:
+                oneOf:
+                  - $ref: '#/components/schemas/LeafItem'
+                  - type: 'null'
+        level1:
+          type: object
+          required: [level2]
+          properties:
+            label:
+              type: string
+            level2:
+              type: object
+              required: [level3]
+              properties:
+                code:
+                  type: integer
+                  format: int32
+                level3:
+                  type: object
+                  required: [level4]
+                  properties:
+                    level4:
+                      type: object
+                      required: [terminal]
+                      properties:
+                        terminal:
+                          type: string
+    DiamondRoot:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          readOnly: true
+          description: Immutable root identifier
+        secret:
+          type: string
+          writeOnly: true
+        shared:
+          type: string
+    DiamondLeft:
+      allOf:
+        - $ref: '#/components/schemas/DiamondRoot'
+        - type: object
+          required: [shared, leftValue]
+          properties:
+            leftValue:
+              type: string
+    DiamondRight:
+      allOf:
+        - $ref: '#/components/schemas/DiamondRoot'
+        - type: object
+          required: [secret, rightValue]
+          properties:
+            id:
+              description: Refined ID description without repeating type
+            rightValue:
+              type: integer
+              format: int32
+    DiamondLeaf:
+      allOf:
+        - $ref: '#/components/schemas/DiamondLeft'
+        - $ref: '#/components/schemas/DiamondRight'
+        - type: object
+          properties:
+            extra:
+              type: boolean
+    DuplicateScalarUnion:
+      oneOf:
+        - type: string
+        - type: string
+          format: uuid
+        - type: string
+          format: date
+        - type: integer
+          format: int32
+        - type: integer
+          format: int64
+    AlphaVariant:
+      type: object
+      required: [kind, alpha]
+      properties:
+        kind:
+          type: string
+        alpha:
+          type: string
+    MixedDiscUnion:
+      oneOf:
+        - $ref: '#/components/schemas/AlphaVariant'
+        - type: string
+      discriminator:
+        propertyName: kind

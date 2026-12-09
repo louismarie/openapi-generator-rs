@@ -247,14 +247,7 @@ fn write_sdk(dir: &Path, sdk: &GeneratedSdk) -> Result<(), Box<dyn std::error::E
     if dir.exists() {
         fs::remove_dir_all(dir)?;
     }
-    fs::create_dir_all(dir)?;
-    for (rel, content) in &sdk.files {
-        let path = dir.join(rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&path, content)?;
-    }
+    sdk.write_to_dir(dir)?;
     Ok(())
 }
 

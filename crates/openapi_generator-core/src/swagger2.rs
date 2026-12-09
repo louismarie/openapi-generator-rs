@@ -478,7 +478,7 @@ fn apply_collection_format(param_out: &mut Map<String, Value>, loc: &str, cf: &s
         "ssv" => (Some("spaceDelimited"), false),
         "pipes" => (Some("pipeDelimited"), false),
         "multi" => (Some("form"), true),
-        "tsv" => (Some("form"), false),
+        "tsv" => (Some("tabDelimited"), false),
         _ => (None, false),
     };
     if let Some(s) = style {
@@ -692,7 +692,13 @@ fn build_form_request_body(form_params: &[&Value], consumes: &[String]) -> Optio
         let Some(name) = obj.get("name").and_then(Value::as_str) else {
             continue;
         };
-        if obj.get("type").and_then(Value::as_str) == Some("file") {
+        if obj.get("type").and_then(Value::as_str) == Some("file")
+            || obj
+                .get("items")
+                .and_then(|i| i.get("type"))
+                .and_then(Value::as_str)
+                == Some("file")
+        {
             has_file = true;
         }
         let mut prop_schema = Map::new();

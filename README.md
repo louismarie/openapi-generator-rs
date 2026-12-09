@@ -29,23 +29,26 @@ Clone and work on https://github.com/louismarie/openapi-generator-rs.
 
 ## Measured Parity & Performance
 
-- **Corpus Matrix Score:** **210 / 210 cells (100.0%)** — **30 / 30 Swagger 2.0 + OpenAPI 3.0 & 3.1 fixtures** (including transparent Swagger 2.0 specs, Kubernetes CRDs with `x-kubernetes-preserve-unknown-fields` & merge/json patches, GraphQL REST bridge with NDJSON/SSE streaming, Stripe-style payments, GitHub-style REST, OAuth2 + cookie multi-security, multi-file `$ref` specs, OpenAPI 3.1 webhooks, 4-level `allOf` + discriminator polymorphism, `openapitools.json` batch generation, and a 200-endpoint / 250-schema enterprise stress spec) passing across all **7 verified targets** (**5 client SDKs + 2 server stub generators**: `typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`).
-- **Real Compiler Verification on Every Fixture (30 / 30 PASS per target):**
-  - `typescript-fetch`: `tsc --noEmit --strict` — **30 / 30 PASS**
-  - `typescript-axios`: `tsc --noEmit --strict` — **30 / 30 PASS**
-  - `python`: `python3 -m py_compile` + live `import openapi_client` + `-p library=pydantic-v2` syntax check — **30 / 30 PASS**
-  - `go`: `go build ./... && go vet ./...` (Go 1.26) — **30 / 30 PASS**
-  - `rust`: `cargo check --workspace --offline` under `RUSTFLAGS="-D warnings"` (`#![forbid(unsafe_code)]`, zero warnings) — **30 / 30 PASS**
-  - `rust-axum`: `cargo check --workspace --offline` under `RUSTFLAGS="-D warnings"` (`#![forbid(unsafe_code)]`, typed traits + extractors + router) — **30 / 30 PASS**
-  - `python-fastapi`: `python3 -m py_compile` + AST & live import-graph verification (`APIRouter`, `Base<Tag>Api`, Pydantic v2 models) — **30 / 30 PASS**
-- **Live Docker Oracle Parity (Models + APIs + Operations + Fields):** Exact parity verified against `openapitools/openapi-generator-cli:latest` (`--network none`) across **all 7 targets (21 / 21 PASS)**:
+- **Corpus Matrix Score:** **350 / 350 cells (100.0%)** — **35 / 35 Swagger 2.0 + OpenAPI 3.0 & 3.1 fixtures** (including transparent Swagger 2.0 specs, Kubernetes CRDs with `x-kubernetes-preserve-unknown-fields` & merge/json patches, GraphQL REST bridge with NDJSON/SSE streaming, Stripe-style payments, GitHub-style REST, OAuth2 + cookie multi-security, multi-file `$ref` specs, OpenAPI 3.1 webhooks, 4-level `allOf` + discriminator polymorphism, `openapitools.json` batch generation, a 200-endpoint / 250-schema enterprise stress spec, **and 5 adversarial torture fixtures** covering hostile keywords/leading-digit identifiers, path-traversal confinement, circular `$ref` chains & diamond `allOf`, empty `paths`/`components` + `204`/`text/plain`, and Swagger 2.0 `basePath: "/"` / `collectionFormat` quirks) passing across all **10 verified targets** (**8 client SDKs + 2 server stub generators**: `typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`).
+- **Real Compiler Verification on Every Fixture (35 / 35 PASS per target):**
+  - `typescript-fetch`: `tsc --noEmit --strict` — **35 / 35 PASS**
+  - `typescript-axios`: `tsc --noEmit --strict` — **35 / 35 PASS**
+  - `typescript-tanstack-query`: `tsc --noEmit --strict` (TanStack Query v5 hooks + query key factories) — **35 / 35 PASS**
+  - `python`: `python3 -m py_compile` + live `import openapi_client` + `-p library=pydantic-v2` syntax check — **35 / 35 PASS**
+  - `go`: `go build ./... && go vet ./...` (Go 1.26) — **35 / 35 PASS**
+  - `rust`: `cargo check --workspace --offline` under `RUSTFLAGS="-D warnings"` (`#![forbid(unsafe_code)]`, zero warnings) — **35 / 35 PASS**
+  - `rust-axum`: `cargo check --workspace --offline` under `RUSTFLAGS="-D warnings"` (`#![forbid(unsafe_code)]`, typed traits + extractors + router) — **35 / 35 PASS**
+  - `python-fastapi`: `python3 -m py_compile` + AST & live import-graph verification (`APIRouter`, `Base<Tag>Api`, Pydantic v2 models) — **35 / 35 PASS**
+  - `java`: `javac` (Java 21) — **35 / 35 PASS**
+  - `php`: `php -l` (PHP 8.3) — **35 / 35 PASS**
+- **Live Docker Oracle Parity (Models + APIs + Operations + Fields):** Exact parity verified against `openapitools/openapi-generator-cli:latest` (`--network none`) across **all 9 upstream-matched targets (27 / 27 PASS)**:
   - `01_petstore_crud` (OpenAPI 3.0): **7 / 7 models, 2 / 2 APIs, 8 / 8 ops, 25 / 25 fields**
   - `25_swagger2_petstore` (Swagger 2.0 auto-upgraded): **6 / 6 models, 1 / 1 APIs, 4 / 4 ops, 18 / 18 fields**
   - `30_stress_200_endpoints` (200-endpoint enterprise spec): **250 / 250 models, 50 / 50 APIs, 200 / 200 ops, 1,000 / 1,000 fields**
 
-### 6 / 6 Live End-to-End Runtime HTTP & Client↔Server Wire Interoperability Tests
+### 7 / 7 Live End-to-End Runtime HTTP, Mock Server & Client↔Server Wire Interoperability Tests
 
-Every generated client target is compiled and executed against an in-process Rust `TcpListener` mock HTTP server, **plus** a live generated `rust-axum` server binary is compiled, launched, and driven end-to-end by both our generated `typescript-fetch` and `python` clients (**76 live HTTP requests verified across 6 suites**):
+Every primary generated client target is compiled and executed against an in-process Rust `TcpListener` mock HTTP server, a live generated `rust-axum` server binary is compiled, launched, and driven end-to-end by both our generated `typescript-fetch` and `python` clients, **and** the built-in `openapi-generator-rs mock` server is driven live by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs (**95 live HTTP requests verified across 7 suites**):
 
 | Target | Runtime Harness | Suites Verified | Live HTTP Requests | Contract Coverage | Status |
 |---|---|---|---:|---|---|
@@ -55,6 +58,7 @@ Every generated client target is compiled and executed against an in-process Rus
 | `go` | Go 1.26 (`go test` / `net/http`) | Petstore + Billing + Auth | **12** | Fluent `Api<Op>Request` builders, `time.Time` RFC3339, `ContextAccessToken`/`ContextAPIKeys`/`ContextBasicAuth`, `*GenericOpenAPIError` 404/422 | **PASS** |
 | `rust` | `cargo test --offline` (`-D warnings`) | Petstore + Billing + Auth + Formats | **14** | Real `std::net::TcpStream` HTTP/1.1 `HttpTransport`, `serde` JSON wire keys, Bearer/Basic/APIKey auth, `ApiError::ResponseError` 404/422 JSON entities | **PASS** |
 | `rust-axum <-> ts+py` | Live generated `rust-axum` binary ↔ Node `typescript-fetch` + Python 3 `python` clients | Petstore Server ↔ Clients | **12** | **End-to-end generated server ↔ generated client wire interop**: TS `POST`/`GET`/`PATCH`/`StoreApi` → Python reads TS-mutated state, `POST`/`GET` enum filter/`PUT`/`DELETE`/404 | **PASS** |
+| `mock <-> ts+py+rs` | Built-in `openapi-generator-rs mock` ↔ `typescript-fetch`, `typescript-tanstack-query`, `python`, `rust` SDKs | Petstore + Billing Auto-Mock | **19** | Auto-synthesized schema responses, RFC 3986 path decoding, required header enforcement, `Prefer: code=404/422`, bounded HTTP parsing (`400`/`413`/`414`/`431`) | **PASS** |
 
 ### Real JVM vs Rust End-to-End Benchmark (`./scripts/bench.sh`, release build)
 
@@ -86,7 +90,7 @@ End-to-end wall-clock latency & peak memory (spec load + Swagger 2.0 upgrade / p
 
 Full corpus throughput: **143.06 ms** to lower and generate all 30 fixtures × 7 targets (**6,446 generated files** per pass; 64,460 files in 1.43 s over 10 iterations).
 
-See [PARITY.md](./PARITY.md) for the full 30-fixture × 7-target (210-cell) scoreboard, 6/6 live HTTP & client↔server interop report, and 21/21 live Docker oracle diff table.
+See [PARITY.md](./PARITY.md) for the full 35-fixture × 10-target (350-cell) scoreboard, 7/7 live HTTP, mock & client↔server interop report, and 27/27 live Docker oracle diff table.
 
 ---
 
@@ -141,8 +145,11 @@ openapi-generator-rs batch ./openapitools.json --dry-run
 ### 2. Single-Target CLI Flags (Clients & Server Stubs)
 
 ```bash
-# List all 7 available generators (5 clients + 2 servers)
+# List all 10 available generators (8 clients + 2 servers)
 openapi-generator-rs list
+
+# Start a zero-dependency live mock HTTP server directly from any spec
+openapi-generator-rs mock -i parity/fixtures/01_petstore_crud.yaml --port 4010
 
 # Validate a Swagger 2.0 or single/multi-file OpenAPI 3.0 / 3.1 specification
 openapi-generator-rs validate -i parity/fixtures/25_swagger2_petstore.yaml
@@ -182,14 +189,15 @@ Drop any of these optional hook files into `-t ./templates` (supports `{{title}}
 
 ## Parity Matrix Status
 
-- [x] **Swagger 2.0 + OpenAPI 3.0.x & 3.1.0** YAML/JSON parsing, transparent Swagger 2.0 → 3.0 upgrader, RFC 6901 same-document `$ref` AND multi-file relative `$ref` resolution with cycle detection and path-traversal sandboxing
-- [x] **7 production targets (5 clients + 2 servers):** `typescript-fetch`, `typescript-axios`, `python` (stdlib dataclasses + `-p library=pydantic-v2`), `go`, `rust`, **`rust-axum`** (server stubs + typed router/extractors), **`python-fastapi`** (Pydantic v2 + `APIRouter` + abstract service interfaces)
-- [x] Multi-level `allOf` merging, `oneOf`/`anyOf` discriminated union narrowing helpers, Kubernetes CRD `x-kubernetes-preserve-unknown-fields` & merge/json patches, streaming NDJSON/SSE responses, OpenAPI 3.1 `webhooks`, `format: date-time | date | uuid | decimal | binary`
-- [x] Model naming, enum generation (string & integer enums, inline enums), nullable/optional handling (Swagger 2.0 `x-nullable`, 3.0 `nullable: true`, 3.1 type arrays / `oneOf` null), query/path/header/cookie parameter serialization (`explode=true|false`), `204`/`304` responses, multipart & binary bodies
+- [x] **Swagger 2.0 + OpenAPI 3.0.x & 3.1.0** YAML/JSON parsing, transparent Swagger 2.0 → 3.0 upgrader (`basePath: "/"` normalization, `collectionFormat: multi|csv|pipes|ssv|tsv`, multipart file arrays), RFC 6901 same-document `$ref` AND multi-file relative `$ref` resolution with cycle detection and strict path-traversal & output-directory confinement (rejecting `..`, backslash/NUL injection, and symlink escapes)
+- [x] **10 production targets (8 clients + 2 servers):** `typescript-fetch`, `typescript-axios`, **`typescript-tanstack-query`** (TanStack Query v5 hooks + query key factories), `python` (stdlib dataclasses + `-p library=pydantic-v2`), `go`, `rust`, **`rust-axum`** (server stubs + typed router/extractors), **`python-fastapi`** (Pydantic v2 + `APIRouter` + abstract service interfaces), **`java`** (Java 21), **`php`** (PHP 8.2+)
+- [x] Multi-level & diamond `allOf` merging (preserving concrete types & `readOnly`/`writeOnly` metadata), `oneOf`/`anyOf` discriminated union narrowing helpers & inline enums, cyclic `$ref` chains (`Box<T>`/`Vec<T>` in Rust, pointer indirection in Go), Kubernetes CRD `x-kubernetes-preserve-unknown-fields` & merge/json patches, streaming NDJSON/SSE responses, OpenAPI 3.1 `webhooks`, `format: date-time | date | uuid | decimal | binary`
+- [x] Adversarial naming & keyword escaping across all 10 targets (leading digits, hyphens, spaces, dots, `$`, language keywords, Go/Python/Java/Rust/TS stdlib & built-in shadowing, cross-tag deduplication), nullable/optional handling (Swagger 2.0 `x-nullable`, 3.0 `nullable: true`, 3.1 type arrays / `oneOf` null), query/path/header/cookie parameter serialization (`collectionFormat`/`style`/`explode`), empty `paths`/`components`, `204`/`304`/`text/plain` responses, multipart & binary bodies
 - [x] Auth schemes (Bearer, API Key in header/query/cookie, OAuth2 flows, HTTP Basic, multi-security OR/AND combinations) and typed error responses
-- [x] Breaking-change contract diff (`openapi-generator-rs diff <old> <new> [--format json]`) with CI exit code `1` on breaking changes
-- [x] Drop-in CLI & enterprise config: `openapitools.json` batch mode (`generate` / `batch`), `-c <config.yaml|json>`, `-p k1=v1,k2=v2`, `--global-property models,apis`, `-t <template_dir>` template overrides, `--skip-validate-spec`, `--dry-run`, `--allow-outside-root`, plus `npm/` wrapper scaffolding
-- [x] Compiler + **6/6 live HTTP & client↔server interop** verification gate: `tsc --noEmit --strict`, `py_compile` + AST/import, `go build && go vet`, `cargo check -D warnings` (60 Rust crates), live generated `rust-axum` server ↔ generated `typescript-fetch` + `python` clients (76 total live requests), and 21/21 live Docker oracle diffs
+- [x] Hardened built-in OpenAPI mock server (`openapi-generator-rs mock`) with bounded HTTP line/header/body parsing (`400`/`413`/`414`/`431`), RFC 3986 path percent-decoding (`%2F`/`%20`/`+`), and header CRLF sanitization
+- [x] Breaking-change contract diff (`openapi-generator-rs diff <old> <new> [--format json]`) with CI exit code `1` on breaking changes, optional↔required transitions, inline/array/map enum additions vs removals, and query `collectionFormat` changes
+- [x] Drop-in CLI & enterprise config: `openapitools.json` batch mode (`generate` / `batch`), `-c <config.yaml|json>`, `-p k1=v1,k2=v2`, `--global-property models,apis`, `-t <template_dir>` template overrides (symlink-confined), `--skip-validate-spec`, `--dry-run`, `--allow-outside-root`, plus `npm/` wrapper scaffolding
+- [x] Compiler + **7/7 live HTTP, mock & client↔server interop** verification gate: `tsc --noEmit --strict`, `py_compile` + AST/import, `go build && go vet`, `cargo check -D warnings` (70 Rust crates), `javac` (Java 21), `php -l` (PHP 8.3), live generated `rust-axum` server ↔ generated `typescript-fetch` + `python` clients, built-in `mock` ↔ generated SDKs (95 total live requests), and 27/27 live Docker oracle diffs
 
 ---
 
@@ -198,23 +206,23 @@ Drop any of these optional hook files into `-t ./templates` (supports `{{title}}
 ```text
 openapi-generator-rs/
 ├── crates/
-│   ├── openapi_generator-core/     # Pure Rust IR, Swagger 2.0 upgrader, bundler, validator, diff engine, config/templates, 7 generators + proptest
-│   ├── openapi_generator-cli/      # Drop-in CLI binary (`generate`, `batch`, `validate`, `diff`, `list`, `version`)
-│   └── openapi_generator-parity/   # Differential oracle runner, compiler gates, 6/6 live HTTP & client<->server interop tests, PARITY.md & benchmarks
+│   ├── openapi_generator-core/     # Pure Rust IR, Swagger 2.0 upgrader, bundler, validator, diff engine, mock server, config/templates, 10 generators + proptest
+│   ├── openapi_generator-cli/      # Drop-in CLI binary (`generate`, `batch`, `validate`, `diff`, `mock`, `list`, `version`)
+│   └── openapi_generator-parity/   # Differential oracle runner, compiler gates, 7/7 live HTTP/mock/client<->server interop tests, PARITY.md & benchmarks
 ├── npm/                            # Node.js / npm CLI wrapper scaffolding (`package.json`, `bin/openapi-generator-rs.js`)
 ├── parity/
-│   ├── manifest.json               # 30-fixture × 7-target (210-cell) registry & categories
+│   ├── manifest.json               # 35-fixture × 10-target (350-cell) registry & categories
 │   ├── parity-report.json          # Machine-readable parity scoreboard
-│   └── fixtures/                   # 30 real-world Swagger 2.0 + OpenAPI 3.0 / 3.1 specs (including 200-endpoint stress spec)
+│   └── fixtures/                   # 35 real-world + adversarial Swagger 2.0 & OpenAPI 3.0 / 3.1 specs (including 200-endpoint stress spec)
 ├── scripts/
 │   ├── verify-parity.sh            # Complete verification gate (used by CI & agents)
 │   ├── bench.sh                    # Upstream JVM vs Rust latency & peak RSS benchmark runner
 │   ├── gen-stress-fixture.py       # Deterministic 80-endpoint / 120-schema stress spec generator
 │   └── gen-stress-200-fixture.py   # Deterministic 200-endpoint / 250-schema enterprise stress spec generator
 ├── AGENTS.md                       # Rules & workflow for AI coding agents
-├── PARITY.md                       # Auto-generated 210-cell parity scoreboard
+├── PARITY.md                       # Auto-generated 350-cell parity scoreboard
 └── .github/workflows/
-    ├── ci.yml                      # Automated CI gate (RUSTFLAGS="-D warnings", 210 cells, 6/6 live HTTP & client<->server interop)
+    ├── ci.yml                      # Automated CI gate (RUSTFLAGS="-D warnings", 350 cells, 7/7 live HTTP/mock/client<->server interop)
     └── release.yml                 # Cross-platform release binaries (Linux, macOS, Windows + SHA256SUMS)
 ```
 

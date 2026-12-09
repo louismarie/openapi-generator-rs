@@ -75,9 +75,10 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     let groups = ir.operations_by_tag();
     let mut used_api_mods = BTreeSet::new();
     used_api_mods.insert("mod".to_string());
+    let mut used_api_traits: BTreeSet<String> = rs.names.values().cloned().collect();
     let mut api_meta: BTreeMap<String, (String, String)> = BTreeMap::new();
     for tag in groups.keys() {
-        let trait_name = api_struct_name(tag);
+        let trait_name = dedupe(&api_struct_name(tag), &mut used_api_traits);
         let mod_name = dedupe(&api_mod_name(tag), &mut used_api_mods);
         api_meta.insert(tag.clone(), (trait_name, mod_name));
     }
@@ -115,7 +116,7 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     // src/lib.rs
     let mut lib = Code::new("    ");
     lib.line("#![forbid(unsafe_code)]");
-    lib.line("#![allow(unused_imports, dead_code, unused_variables, unused_mut, clippy::all)]");
+    lib.line("#![allow(unused_imports, dead_code, unused_variables, unused_mut, non_camel_case_types, clippy::all)]");
     lib.blank();
     rs.doc_header(&mut lib);
     lib.line("pub mod apis;");
@@ -178,7 +179,7 @@ struct ParamFieldPlan {
     ty: TypeRef,
     is_opt: bool,
     required: bool,
-    explode: bool,
+    delimiter: Option<&'static str>,
 }
 
 struct OpRoutePlan {
@@ -347,7 +348,7 @@ fn emit_api_trait_file(
                         ty: p.ty.clone(),
                         is_opt,
                         required: p.required,
-                        explode: p.explode,
+                        delimiter: p.delimiter(),
                     });
                 }
                 code.dedent();
@@ -783,16 +784,19 @@ fn emit_param_extraction(
     source_kind: &str,
     api_enums: &BTreeMap<String, (String, String, InlineEnum)>,
 ) {
-    let fname = &f.field_name;
+    let local_var = format!("_f_{}", f.field_name);
     let wname = dq_string(&f.wire_name);
 
-    // Handle array query/header/cookie parameters (explode vs CSV)
+    // Handle array query/header/cookie parameters (explode vs delimited)
     if let TypeKind::Array(inner) = &f.ty.kind {
         let raw_list_expr = match source_kind {
-            "query" => format!(
-                "crate::server::extract_query_list(&req, {wname}, {})",
-                f.explode
-            ),
+            "query" => match f.delimiter {
+                None => format!("crate::server::extract_query_list(&req, {wname}, None)"),
+                Some(sep) => format!(
+                    "crate::server::extract_query_list(&req, {wname}, Some({}))",
+                    dq_string(sep)
+                ),
+            },
             "header" => format!("crate::server::extract_header_list(&req, {wname})"),
             "cookie" => format!("crate::server::extract_cookie_list(&req, {wname})"),
             _ => format!("crate::server::extract_path_list(&path_vars, {wname})"),
@@ -804,7 +808,7 @@ fn emit_param_extraction(
             format!("{inner_parse}?")
         };
         if f.is_opt {
-            c.line(format!("let {fname} = {{"));
+            c.line(format!("let {local_var} = {{"));
             c.indent();
             c.line(format!("let raw_items = {raw_list_expr};"));
             c.line("if raw_items.is_empty() {");
@@ -825,13 +829,12 @@ fn emit_param_extraction(
             c.dedent();
             c.line("};");
         } else {
-            c.line(format!("let {fname} = {{"));
+            c.line(format!("let {local_var} = {{"));
             c.indent();
             c.line(format!("let raw_items = {raw_list_expr};"));
             if f.required {
                 c.line(format!(
-                    "if raw_items.is_empty() {{ return Err(crate::server::ServerError::bad_request(format!(\"missing required parameter `{}`\"))); }}",
-                    f.wire_name
+                    "if raw_items.is_empty() {{ return Err(crate::server::ServerError::bad_request(format!(\"missing required parameter `{{}}`\", {wname}))); }}"
                 ));
             }
             c.line("let mut parsed = Vec::with_capacity(raw_items.len());");
@@ -857,26 +860,25 @@ fn emit_param_extraction(
     let parse_expr = emit_parse_expr(rs, &f.ty, "raw", &f.wire_name, api_enums);
 
     if f.is_opt {
-        c.line(format!("let {fname} = match {lookup_expr} {{"));
+        c.line(format!("let {local_var} = match {lookup_expr} {{"));
         c.indent();
         c.line(format!("Some(raw) => Some({parse_expr}?),"));
         c.line("None => None,");
         c.dedent();
         c.line("};");
     } else if matches!(f.ty.kind, TypeKind::Any) && !f.required {
-        c.line(format!("let {fname} = match {lookup_expr} {{"));
+        c.line(format!("let {local_var} = match {lookup_expr} {{"));
         c.indent();
         c.line(format!("Some(raw) => {parse_expr}?,"));
         c.line("None => serde_json::Value::Null,");
         c.dedent();
         c.line("};");
     } else {
-        c.line(format!("let {fname} = match {lookup_expr} {{"));
+        c.line(format!("let {local_var} = match {lookup_expr} {{"));
         c.indent();
         c.line(format!("Some(raw) => {parse_expr}?,"));
         c.line(format!(
-            "None => return Err(crate::server::ServerError::bad_request(\"missing required parameter `{}`\")),",
-            f.wire_name
+            "None => return Err(crate::server::ServerError::bad_request(format!(\"missing required parameter `{{}}`\", {wname}))),"
         ));
         c.dedent();
         c.line("};");
@@ -938,10 +940,13 @@ fn emit_router_file(
                 for f in fields {
                     emit_param_extraction(&mut c, rs, f, "path", api_enums);
                 }
-                let fnames: Vec<&str> = fields.iter().map(|f| f.field_name.as_str()).collect();
+                let finits: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{}: _f_{}", f.field_name, f.field_name))
+                    .collect();
                 c.line(format!(
                     "let path_params = crate::server::Path({mod_prefix}::{sname} {{ {} }});",
-                    fnames.join(", ")
+                    finits.join(", ")
                 ));
                 call_args.push("path_params".to_string());
             }
@@ -950,10 +955,13 @@ fn emit_router_file(
                 for f in fields {
                     emit_param_extraction(&mut c, rs, f, "query", api_enums);
                 }
-                let fnames: Vec<&str> = fields.iter().map(|f| f.field_name.as_str()).collect();
+                let finits: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{}: _f_{}", f.field_name, f.field_name))
+                    .collect();
                 c.line(format!(
                     "let query_params = crate::server::Query({mod_prefix}::{sname} {{ {} }});",
-                    fnames.join(", ")
+                    finits.join(", ")
                 ));
                 call_args.push("query_params".to_string());
             }
@@ -962,10 +970,13 @@ fn emit_router_file(
                 for f in fields {
                     emit_param_extraction(&mut c, rs, f, "header", api_enums);
                 }
-                let fnames: Vec<&str> = fields.iter().map(|f| f.field_name.as_str()).collect();
+                let finits: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{}: _f_{}", f.field_name, f.field_name))
+                    .collect();
                 c.line(format!(
                     "let header_params = {mod_prefix}::{sname} {{ {} }};",
-                    fnames.join(", ")
+                    finits.join(", ")
                 ));
                 call_args.push("header_params".to_string());
             }
@@ -974,10 +985,13 @@ fn emit_router_file(
                 for f in fields {
                     emit_param_extraction(&mut c, rs, f, "cookie", api_enums);
                 }
-                let fnames: Vec<&str> = fields.iter().map(|f| f.field_name.as_str()).collect();
+                let finits: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{}: _f_{}", f.field_name, f.field_name))
+                    .collect();
                 c.line(format!(
                     "let cookie_params = {mod_prefix}::{sname} {{ {} }};",
-                    fnames.join(", ")
+                    finits.join(", ")
                 ));
                 call_args.push("cookie_params".to_string());
             }
@@ -1026,29 +1040,27 @@ fn emit_router_file(
                             c.line("let form_parts = crate::server::parse_urlencoded_form(&req);");
                         }
                         for ff in fields {
-                            let fname = &ff.field_name;
+                            let local_var = format!("_ff_{}", ff.field_name);
                             let wname = dq_string(&ff.wire_name);
                             if matches!(ff.ty.kind, TypeKind::Array(ref inner) if inner.is_binary())
                             {
                                 if ff.is_opt {
                                     c.line(format!(
-                                        "let {fname} = form_parts.get({wname}).map(|b| vec![b.clone()]);"
+                                        "let {local_var} = form_parts.get({wname}).map(|b| vec![b.clone()]);"
                                     ));
                                 } else {
                                     c.line(format!(
-                                        "let {fname} = vec![form_parts.get({wname}).cloned().ok_or_else(|| ServerError::bad_request(\"missing required form field `{}`\"))?];",
-                                        ff.wire_name
+                                        "let {local_var} = vec![form_parts.get({wname}).cloned().ok_or_else(|| ServerError::bad_request(format!(\"missing required form field `{{}}`\", {wname})))?];"
                                     ));
                                 }
                             } else if ff.is_file || matches!(ff.ty.kind, TypeKind::Binary) {
                                 if ff.is_opt {
                                     c.line(format!(
-                                        "let {fname} = form_parts.get({wname}).cloned();"
+                                        "let {local_var} = form_parts.get({wname}).cloned();"
                                     ));
                                 } else {
                                     c.line(format!(
-                                        "let {fname} = form_parts.get({wname}).cloned().ok_or_else(|| ServerError::bad_request(\"missing required form field `{}`\"))?;",
-                                        ff.wire_name
+                                        "let {local_var} = form_parts.get({wname}).cloned().ok_or_else(|| ServerError::bad_request(format!(\"missing required form field `{{}}`\", {wname})))?;"
                                     ));
                                 }
                             } else {
@@ -1061,25 +1073,26 @@ fn emit_router_file(
                                 );
                                 if ff.is_opt {
                                     c.line(format!(
-                                        "let {fname} = match form_parts.get({wname}) {{ Some(bytes) => {{ let raw_str = String::from_utf8_lossy(bytes); let raw_str = raw_str.as_ref(); Some({parse_expr}?) }}, None => None }};"
+                                        "let {local_var} = match form_parts.get({wname}) {{ Some(bytes) => {{ let raw_str = String::from_utf8_lossy(bytes); let raw_str = raw_str.as_ref(); Some({parse_expr}?) }}, None => None }};"
                                     ));
                                 } else if matches!(ff.ty.kind, TypeKind::Any) && !ff.required {
                                     c.line(format!(
-                                        "let {fname} = match form_parts.get({wname}) {{ Some(bytes) => {{ let raw_str = String::from_utf8_lossy(bytes); let raw_str = raw_str.as_ref(); {parse_expr}? }}, None => serde_json::Value::Null }};"
+                                        "let {local_var} = match form_parts.get({wname}) {{ Some(bytes) => {{ let raw_str = String::from_utf8_lossy(bytes); let raw_str = raw_str.as_ref(); {parse_expr}? }}, None => serde_json::Value::Null }};"
                                     ));
                                 } else {
                                     c.line(format!(
-                                        "let {fname} = match form_parts.get({wname}) {{ Some(bytes) => {{ let raw_str = String::from_utf8_lossy(bytes); let raw_str = raw_str.as_ref(); {parse_expr}? }}, None => return Err(ServerError::bad_request(\"missing required form field `{}`\")) }};",
-                                        ff.wire_name
+                                        "let {local_var} = match form_parts.get({wname}) {{ Some(bytes) => {{ let raw_str = String::from_utf8_lossy(bytes); let raw_str = raw_str.as_ref(); {parse_expr}? }}, None => return Err(ServerError::bad_request(format!(\"missing required form field `{{}}`\", {wname}))) }};"
                                     ));
                                 }
                             }
                         }
-                        let fnames: Vec<&str> =
-                            fields.iter().map(|f| f.field_name.as_str()).collect();
+                        let finits: Vec<String> = fields
+                            .iter()
+                            .map(|f| format!("{}: _ff_{}", f.field_name, f.field_name))
+                            .collect();
                         c.line(format!(
                             "let form_param = {mod_prefix}::{struct_name} {{ {} }};",
-                            fnames.join(", ")
+                            finits.join(", ")
                         ));
                         call_args.push("form_param".to_string());
                     }
@@ -1541,7 +1554,7 @@ fn match_route(segments: &[RouteSegment], req_segs: &[&str]) -> Option<BTreeMap<
                 }
             }
             RouteSegment::Param(name) => {
-                vars.insert(name.clone(), percent_decode(actual));
+                vars.insert(name.clone(), percent_decode_path(actual));
             }
         }
     }
@@ -1581,13 +1594,15 @@ pub fn serve(listener: TcpListener, router: Router) -> std::io::Result<()> {
     serve_until(listener, router, Arc::new(AtomicBool::new(false)))
 }
 
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
 fn handle_tcp_stream(mut stream: TcpStream, router: &Router) {
     let Ok(cloned) = stream.try_clone() else {
         return;
     };
     let mut reader = BufReader::new(cloned);
     let mut req_line = String::new();
-    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+    if reader.read_line(&mut req_line).unwrap_or(0) == 0 || req_line.len() > 8192 {
         return;
     }
     let mut parts = req_line.split_whitespace();
@@ -1610,14 +1625,21 @@ fn handle_tcp_stream(mut stream: TcpStream, router: &Router) {
     let query_pairs = parse_query_string(&raw_query);
 
     let mut headers = HeaderMap::new();
+    let mut hdr_count = 0usize;
     loop {
         let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line.len() > 8192 {
             break;
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
+        }
+        hdr_count += 1;
+        if hdr_count > 128 {
+            let resp = Response::empty(StatusCode::from_u16(431));
+            write_http_response(&mut stream, &resp);
+            return;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             headers.insert(k.trim(), v.trim().to_string());
@@ -1633,8 +1655,14 @@ fn handle_tcp_stream(mut stream: TcpStream, router: &Router) {
         .get("content-length")
         .and_then(|v| v.parse::<usize>().ok())
     {
-        let mut buf = vec![0u8; len];
-        let _ = reader.read_exact(&mut buf);
+        if len > MAX_BODY_BYTES {
+            let resp = Response::empty(StatusCode::from_u16(413));
+            write_http_response(&mut stream, &resp);
+            return;
+        }
+        let mut buf = Vec::with_capacity(len.min(64 * 1024));
+        let mut limited = reader.take(len as u64);
+        let _ = limited.read_to_end(&mut buf);
         buf
     } else {
         Vec::new()
@@ -1656,7 +1684,7 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Vec<u8> {
     let mut out = Vec::new();
     loop {
         let mut size_line = String::new();
-        if reader.read_line(&mut size_line).unwrap_or(0) == 0 {
+        if reader.read_line(&mut size_line).unwrap_or(0) == 0 || size_line.len() > 256 {
             break;
         }
         let hex = size_line.trim().split(';').next().unwrap_or("0");
@@ -1668,8 +1696,12 @@ fn read_chunked_body<R: BufRead>(reader: &mut R) -> Vec<u8> {
             let _ = reader.read_line(&mut trailer);
             break;
         }
-        let mut chunk = vec![0u8; size];
-        if reader.read_exact(&mut chunk).is_err() {
+        if out.len().checked_add(size).is_none_or(|t| t > MAX_BODY_BYTES) {
+            break;
+        }
+        let mut chunk = Vec::with_capacity(size.min(64 * 1024));
+        let mut limited = reader.take(size as u64);
+        if limited.read_to_end(&mut chunk).is_err() || chunk.len() != size {
             break;
         }
         out.extend_from_slice(&chunk);
@@ -1707,13 +1739,21 @@ fn write_http_response(stream: &mut TcpStream, resp: &Response) {
     let _ = stream.flush();
 }
 
+pub fn percent_decode_path(s: &str) -> String {
+    percent_decode_impl(s, false)
+}
+
 pub fn percent_decode(s: &str) -> String {
+    percent_decode_impl(s, true)
+}
+
+fn percent_decode_impl(s: &str, plus_as_space: bool) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
         let b = bytes.get(i).copied().unwrap_or(b'%');
-        if b == b'+' {
+        if plus_as_space && b == b'+' {
             out.push(b' ');
             i += 1;
         } else if b == b'%' {
@@ -1758,16 +1798,21 @@ pub fn extract_query_one<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-pub fn extract_query_list<'a>(req: &'a Request, name: &str, explode: bool) -> Vec<&'a str> {
+pub fn extract_query_list<'a>(
+    req: &'a Request,
+    name: &str,
+    delimiter: Option<&str>,
+) -> Vec<&'a str> {
     let mut out = Vec::new();
     for (k, v) in &req.query_pairs {
         if k == name {
-            if explode {
-                out.push(v.as_str());
-            } else {
-                for item in v.split(',') {
-                    if !item.is_empty() {
-                        out.push(item);
+            match delimiter {
+                None => out.push(v.as_str()),
+                Some(sep) => {
+                    for item in v.split(sep) {
+                        if !item.is_empty() {
+                            out.push(item);
+                        }
                     }
                 }
             }

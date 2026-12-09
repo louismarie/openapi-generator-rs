@@ -682,15 +682,30 @@ impl<'a> Go<'a> {
         c.line("rv := reflect.ValueOf(obj)");
         c.line("if rv.Kind() == reflect.Slice {");
         c.indent();
-        c.line("if collectionType == \"csv\" {");
+        c.line("if collectionType == \"csv\" || collectionType == \"pipes\" || collectionType == \"ssv\" || collectionType == \"tsv\" {");
         c.indent();
+        c.line("sep := \",\"");
+        c.line("switch collectionType {");
+        c.line("case \"pipes\":");
+        c.indent();
+        c.line("sep = \"|\"");
+        c.dedent();
+        c.line("case \"ssv\":");
+        c.indent();
+        c.line("sep = \" \"");
+        c.dedent();
+        c.line("case \"tsv\":");
+        c.indent();
+        c.line("sep = \"\\t\"");
+        c.dedent();
+        c.line("}");
         c.line("parts := make([]string, 0, rv.Len())");
         c.line("for i := 0; i < rv.Len(); i++ {");
         c.indent();
         c.line("parts = append(parts, parameterValueToString(rv.Index(i).Interface()))");
         c.dedent();
         c.line("}");
-        c.line("values.Add(key, strings.Join(parts, \",\"))");
+        c.line("values.Add(key, strings.Join(parts, sep))");
         c.dedent();
         c.line("} else {");
         c.indent();
@@ -1093,7 +1108,7 @@ impl<'a> Go<'a> {
                 self.emit_object_body(&mut body, go_name, model, o, used_consts, &empty_api_enums);
             }
             ModelKind::Union(u) => {
-                self.emit_union_body(&mut body, go_name, model, u, &empty_api_enums);
+                self.emit_union_body(&mut body, go_name, model, u, used_consts, &empty_api_enums);
             }
         }
         let body_str = body.finish();
@@ -1138,6 +1153,8 @@ impl<'a> Go<'a> {
         let mut used_fields = BTreeSet::new();
         if o.additional_properties.is_some() {
             used_fields.insert("AdditionalProperties".to_string());
+            used_fields.insert("MarshalJSON".to_string());
+            used_fields.insert("UnmarshalJSON".to_string());
         }
         let props: Vec<(String, String, bool, &Property)> = o
             .properties
@@ -1391,8 +1408,26 @@ impl<'a> Go<'a> {
         go_name: &str,
         model: &Model,
         u: &UnionModel,
+        used_consts: &mut BTreeSet<String>,
         api_enums: &BTreeMap<String, (String, String, InlineEnum)>,
     ) {
+        // Emit any inline enums owned by this union model first.
+        let mut own_enums: BTreeMap<String, (String, &InlineEnum)> = BTreeMap::new();
+        for v in &u.variants {
+            let mut found = Vec::new();
+            v.inline_enums(&mut found);
+            for e in found {
+                if let Some((owner, go_ename, _)) = self.enum_owner.get(&e.name) {
+                    if owner == &model.name {
+                        own_enums.insert(e.name.clone(), (go_ename.clone(), e));
+                    }
+                }
+            }
+        }
+        for (_, (go_ename, e)) in own_enums {
+            self.emit_enum_decl(body, &go_ename, &e.values, None, used_consts);
+        }
+
         let mut used_fields = BTreeSet::new();
         used_fields.insert("MarshalJSON".to_string());
         used_fields.insert("UnmarshalJSON".to_string());
@@ -1594,6 +1629,7 @@ impl<'a> Go<'a> {
         used_fields.insert("ctx".to_string());
         used_fields.insert("ApiService".to_string());
         used_fields.insert("r".to_string());
+        used_fields.insert("a".to_string());
         let mut used_setters = BTreeSet::new();
         used_setters.insert("Execute".to_string());
         used_setters.insert("ApiService".to_string());
@@ -1811,7 +1847,7 @@ impl<'a> Go<'a> {
 
         body.line(format!("localVarHTTPMethod := {}", dq_string(&op.method)));
         body.line(format!(
-            "localVarPath := a.client.cfg.ServerURL(0) + {}",
+            "localVarPath := strings.TrimRight(a.client.cfg.ServerURL(0), \"/\") + {}",
             dq_string(&op.path)
         ));
         for p in &params {
@@ -1860,8 +1896,8 @@ impl<'a> Go<'a> {
             let GoSlot::Param(raw) = p.slot else { continue };
             match raw.location {
                 ParamLocation::Query => {
-                    let coll = if matches!(p.ty.kind, TypeKind::Array(_)) && !raw.explode {
-                        "csv"
+                    let coll = if matches!(p.ty.kind, TypeKind::Array(_)) {
+                        raw.collection_format()
                     } else {
                         "multi"
                     };
@@ -2135,7 +2171,7 @@ fn is_go_nilable(kind: &TypeKind) -> bool {
 fn go_struct_tag_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
-        .replace('`', "")
+        .replace(['`', '\r', '\n', '\t'], "")
 }
 
 fn go_literal(v: &EnumLiteral, base: EnumBase) -> String {

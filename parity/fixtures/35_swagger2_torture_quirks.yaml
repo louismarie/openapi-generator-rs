@@ -1,0 +1,106 @@
+swagger: '2.0'
+info:
+  title: Swagger 2.0 Quirks Torture
+  description: >-
+    Exercises Swagger 2.0 basePath "/" (no double slashes //pets),
+    collectionFormat multi|csv|pipes|ssv, file parameter in formData,
+    204 No Content and text/plain responses, and x-nullable properties.
+  version: 2.0.0
+host: api.example.com
+basePath: /
+schemes:
+  - https
+consumes:
+  - application/json
+produces:
+  - application/json
+paths:
+  /pets:
+    get:
+      operationId: searchPets
+      tags: [pets]
+      parameters:
+        - name: tags_multi
+          in: query
+          type: array
+          items:
+            type: string
+          collectionFormat: multi
+        - name: tags_csv
+          in: query
+          type: array
+          items:
+            type: string
+          collectionFormat: csv
+        - name: tags_pipes
+          in: query
+          type: array
+          items:
+            type: string
+          collectionFormat: pipes
+        - name: tags_ssv
+          in: query
+          type: array
+          items:
+            type: string
+          collectionFormat: ssv
+      responses:
+        '200':
+          description: Matched pets
+          schema:
+            type: array
+            items:
+              $ref: '#/definitions/LegacyPet'
+  /pets/{petId}/photo:
+    post:
+      operationId: uploadPetPhoto
+      tags: [pets]
+      consumes:
+        - multipart/form-data
+      produces:
+        - text/plain
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          type: string
+        - name: caption
+          in: formData
+          type: string
+          required: false
+        - name: file
+          in: formData
+          type: file
+          required: true
+      responses:
+        '200':
+          description: Upload receipt
+          schema:
+            type: string
+  /pets/{petId}:
+    delete:
+      operationId: deleteLegacyPet
+      tags: [pets]
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          type: string
+      responses:
+        '204':
+          description: Deleted
+definitions:
+  LegacyPet:
+    type: object
+    required: [id, name]
+    properties:
+      id:
+        type: integer
+        format: int64
+      name:
+        type: string
+      nickname:
+        type: string
+        x-nullable: true
+      parent:
+        $ref: '#/definitions/LegacyPet'

@@ -8,7 +8,7 @@ use openapi_generator_core::{
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug, Parser)]
@@ -194,16 +194,6 @@ struct GenerationJob {
     dry_run: bool,
 }
 
-fn safe_join(base: &Path, rel: &str) -> Result<PathBuf, String> {
-    let rel_path = Path::new(rel);
-    for comp in rel_path.components() {
-        if !matches!(comp, Component::Normal(_)) {
-            return Err(format!("refusing to write unsafe relative path `{rel}`"));
-        }
-    }
-    Ok(base.join(rel_path))
-}
-
 fn is_openapitools_batch_file(path: &Path) -> bool {
     let Ok(text) = fs::read_to_string(path) else {
         return false;
@@ -258,22 +248,7 @@ fn execute_job(job: &GenerationJob) -> Result<(), String> {
             }
         }
     } else {
-        fs::create_dir_all(&job.output).map_err(|e| {
-            format!(
-                "failed to create output directory `{}`: {e}",
-                job.output.display()
-            )
-        })?;
-        for (rel, content) in &sdk.files {
-            let dest = safe_join(&job.output, rel)?;
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    format!("failed to create directory `{}`: {e}", parent.display())
-                })?;
-            }
-            fs::write(&dest, content)
-                .map_err(|e| format!("failed to write `{}`: {e}", dest.display()))?;
-        }
+        sdk.write_to_dir(&job.output).map_err(|e| e.to_string())?;
     }
 
     for w in &sdk.warnings {

@@ -261,31 +261,33 @@ fn diff_params(
                 &ploc,
                 format!("optional parameter `{}` became required", op.name),
             );
+        } else if op.required && !np.required {
+            report.push_non_breaking(
+                "param-made-optional",
+                &ploc,
+                format!("required parameter `{}` became optional", op.name),
+            );
         }
-        if op.ty != np.ty {
-            // Check inline enum narrowing vs general type change
-            if let (TypeKind::Enum(oe), TypeKind::Enum(ne)) = (&op.ty.kind, &np.ty.kind) {
-                diff_enum_values(&ploc, &oe.values, &ne.values, report);
-            } else {
-                report.push_breaking(
-                    "param-type-changed",
-                    &ploc,
-                    format!(
-                        "parameter `{}` type changed from `{}` to `{}`",
-                        op.name,
-                        describe_type(&op.ty),
-                        describe_type(&np.ty)
-                    ),
-                );
-            }
-        }
-        if op.explode != np.explode && matches!(op.ty.kind, TypeKind::Array(_)) {
+        diff_type_ref(
+            &ploc,
+            &format!("parameter `{}`", op.name),
+            &op.ty,
+            &np.ty,
+            "param-type-changed",
+            "param-nullability-changed",
+            report,
+        );
+        if op.collection_format() != np.collection_format()
+            && matches!(op.ty.kind, TypeKind::Array(_))
+        {
             report.push_breaking(
                 "param-serialization-changed",
                 &ploc,
                 format!(
-                    "array parameter `{}` explode changed from `{}` to `{}`",
-                    op.name, op.explode, np.explode
+                    "array parameter `{}` serialization changed from `{}` to `{}`",
+                    op.name,
+                    op.collection_format(),
+                    np.collection_format()
                 ),
             );
         }
@@ -356,6 +358,12 @@ fn diff_request_body(
                     &bloc,
                     "optional request body became required",
                 );
+            } else if ob.required && !nb.required {
+                report.push_non_breaking(
+                    "body-made-optional",
+                    &bloc,
+                    "required request body became optional",
+                );
             }
             if ob.kind != nb.kind {
                 report.push_breaking(
@@ -408,28 +416,40 @@ fn diff_request_body(
                                     format!("{bloc}.{name}"),
                                     format!("optional form field `{name}` became required"),
                                 );
-                            }
-                            if of.ty != nf.ty {
-                                report.push_breaking(
-                                    "form-field-type-changed",
+                            } else if of.required && !nf.required {
+                                report.push_non_breaking(
+                                    "form-field-made-optional",
                                     format!("{bloc}.{name}"),
-                                    format!(
-                                        "form field `{name}` type changed from `{}` to `{}`",
-                                        describe_type(&of.ty),
-                                        describe_type(&nf.ty)
-                                    ),
+                                    format!("required form field `{name}` became optional"),
                                 );
                             }
+                            diff_type_ref(
+                                &format!("{bloc}.{name}"),
+                                &format!("form field `{name}`"),
+                                &of.ty,
+                                &nf.ty,
+                                "form-field-type-changed",
+                                "form-field-nullability-changed",
+                                report,
+                            );
                         }
                     }
                 }
                 for (name, nf) in &new_ff {
-                    if !old_ff.contains_key(name) && nf.required {
-                        report.push_breaking(
-                            "form-field-required-added",
-                            format!("{bloc}.{name}"),
-                            format!("new required form field `{name}` added"),
-                        );
+                    if !old_ff.contains_key(name) {
+                        if nf.required {
+                            report.push_breaking(
+                                "form-field-required-added",
+                                format!("{bloc}.{name}"),
+                                format!("new required form field `{name}` added"),
+                            );
+                        } else {
+                            report.push_non_breaking(
+                                "form-field-optional-added",
+                                format!("{bloc}.{name}"),
+                                format!("new optional form field `{name}` added"),
+                            );
+                        }
                     }
                 }
             }
@@ -614,31 +634,15 @@ fn diff_object_model(
                 format!("required property `{pname}` became optional"),
             );
         }
-        if op.ty != np.ty {
-            if let (TypeKind::Enum(oe), TypeKind::Enum(ne)) = (&op.ty.kind, &np.ty.kind) {
-                diff_enum_values(&floc, &oe.values, &ne.values, report);
-                if op.ty.nullable != np.ty.nullable {
-                    report.push_breaking(
-                        "field-nullability-changed",
-                        &floc,
-                        format!(
-                            "property `{pname}` nullability changed from `{}` to `{}`",
-                            op.ty.nullable, np.ty.nullable
-                        ),
-                    );
-                }
-            } else {
-                report.push_breaking(
-                    "field-type-changed",
-                    &floc,
-                    format!(
-                        "property `{pname}` type changed from `{}` to `{}`",
-                        describe_type(&op.ty),
-                        describe_type(&np.ty)
-                    ),
-                );
-            }
-        }
+        diff_type_ref(
+            &floc,
+            &format!("property `{pname}`"),
+            &op.ty,
+            &np.ty,
+            "field-type-changed",
+            "field-nullability-changed",
+            report,
+        );
     }
 
     for (pname, np) in &new_props {
@@ -685,6 +689,70 @@ fn diff_object_model(
                 ),
             ),
             (None, None) => {}
+        }
+    }
+}
+
+fn diff_type_ref(
+    loc: &str,
+    label: &str,
+    old_ty: &TypeRef,
+    new_ty: &TypeRef,
+    type_code: &str,
+    null_code: &str,
+    report: &mut DiffReport,
+) {
+    if old_ty == new_ty {
+        return;
+    }
+    match (&old_ty.kind, &new_ty.kind) {
+        (TypeKind::Enum(oe), TypeKind::Enum(ne)) => {
+            if oe.values.base != ne.values.base {
+                report.push_breaking(
+                    type_code,
+                    loc,
+                    format!(
+                        "{label} enum base type changed from `{:?}` to `{:?}`",
+                        oe.values.base, ne.values.base
+                    ),
+                );
+            } else {
+                diff_enum_values(loc, &oe.values, &ne.values, report);
+            }
+            if old_ty.nullable != new_ty.nullable {
+                report.push_breaking(
+                    null_code,
+                    loc,
+                    format!(
+                        "{label} nullability changed from `{}` to `{}`",
+                        old_ty.nullable, new_ty.nullable
+                    ),
+                );
+            }
+        }
+        (TypeKind::Array(oi), TypeKind::Array(ni)) | (TypeKind::Map(oi), TypeKind::Map(ni)) => {
+            if old_ty.nullable != new_ty.nullable {
+                report.push_breaking(
+                    null_code,
+                    loc,
+                    format!(
+                        "{label} nullability changed from `{}` to `{}`",
+                        old_ty.nullable, new_ty.nullable
+                    ),
+                );
+            }
+            diff_type_ref(loc, label, oi, ni, type_code, null_code, report);
+        }
+        _ => {
+            report.push_breaking(
+                type_code,
+                loc,
+                format!(
+                    "{label} type changed from `{}` to `{}`",
+                    describe_type(old_ty),
+                    describe_type(new_ty)
+                ),
+            );
         }
     }
 }

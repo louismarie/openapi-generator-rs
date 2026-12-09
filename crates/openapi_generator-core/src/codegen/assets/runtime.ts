@@ -129,7 +129,7 @@ export class BaseAPI {
     }
 
     private async createFetchParams(context: RequestOpts, initOverrides?: RequestInit | InitOverrideFunction): Promise<FetchParams> {
-        let url = this.configuration.basePath + context.path;
+        let url = this.configuration.basePath.replace(/\/+$/, '') + context.path;
         if (context.query !== undefined && Object.keys(context.query).length !== 0) {
             // only add the querystring to the URL if there are query parameters.
             url += '?' + this.configuration.queryParamsStringify(context.query);

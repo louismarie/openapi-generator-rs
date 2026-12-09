@@ -45,7 +45,8 @@ pub use validate::{validate, ValidationReport};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fs;
+use std::path::{Component, Path, PathBuf};
 
 /// Supported generator targets (names match upstream `-g` values).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -181,6 +182,108 @@ pub struct GeneratedSdk {
     pub warnings: Vec<String>,
 }
 
+/// Validate that a relative output path cannot escape an output root directory.
+/// Rejects empty paths, leading/trailing/double slashes, backslashes, NUL bytes,
+/// absolute/prefix components, `.`, and `..`.
+pub fn validate_output_rel_path(rel: &str) -> Result<PathBuf> {
+    if rel.is_empty()
+        || rel.contains('\0')
+        || rel.contains('\\')
+        || rel.starts_with('/')
+        || rel.ends_with('/')
+    {
+        return Err(GeneratorError::PathTraversal(rel.to_string()));
+    }
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute() {
+        return Err(GeneratorError::PathTraversal(rel.to_string()));
+    }
+    let mut clean = PathBuf::new();
+    let mut count = 0usize;
+    for comp in rel_path.components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.is_empty() || s == "." || s == ".." {
+                    return Err(GeneratorError::PathTraversal(rel.to_string()));
+                }
+                clean.push(seg);
+                count += 1;
+            }
+            _ => return Err(GeneratorError::PathTraversal(rel.to_string())),
+        }
+    }
+    if count == 0 {
+        return Err(GeneratorError::PathTraversal(rel.to_string()));
+    }
+    Ok(clean)
+}
+
+impl GeneratedSdk {
+    /// Verify every emitted file path is strictly confined within an output root.
+    pub fn validate_paths(&self) -> Result<()> {
+        for rel in self.files.keys() {
+            validate_output_rel_path(rel)?;
+        }
+        Ok(())
+    }
+
+    /// Write every generated file safely into `out_dir`, enforcing strict canonicalized
+    /// output-path confinement (rejecting `..`, absolute paths, backslashes, NUL bytes,
+    /// and symlinks escaping `out_dir`).
+    pub fn write_to_dir(&self, out_dir: &Path) -> Result<()> {
+        self.validate_paths()?;
+        fs::create_dir_all(out_dir).map_err(|e| {
+            GeneratorError::Io(format!(
+                "failed to create output directory `{}`: {e}",
+                out_dir.display()
+            ))
+        })?;
+        let canonical_root = fs::canonicalize(out_dir).map_err(|e| {
+            GeneratorError::Io(format!(
+                "failed to canonicalize output directory `{}`: {e}",
+                out_dir.display()
+            ))
+        })?;
+
+        for (rel, content) in &self.files {
+            let clean_rel = validate_output_rel_path(rel)?;
+            let dest = canonical_root.join(&clean_rel);
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    GeneratorError::Io(format!(
+                        "failed to create directory `{}`: {e}",
+                        parent.display()
+                    ))
+                })?;
+                let canonical_parent = fs::canonicalize(parent).map_err(|e| {
+                    GeneratorError::Io(format!(
+                        "failed to canonicalize directory `{}`: {e}",
+                        parent.display()
+                    ))
+                })?;
+                if !canonical_parent.starts_with(&canonical_root) {
+                    return Err(GeneratorError::PathTraversal(rel.clone()));
+                }
+            }
+            // Reject writing through an existing symlink that escapes `out_dir`.
+            if let Ok(meta) = fs::symlink_metadata(&dest) {
+                if meta.file_type().is_symlink() {
+                    let target = fs::canonicalize(&dest)
+                        .map_err(|_| GeneratorError::PathTraversal(rel.clone()))?;
+                    if !target.starts_with(&canonical_root) {
+                        return Err(GeneratorError::PathTraversal(rel.clone()));
+                    }
+                }
+            }
+            fs::write(&dest, content).map_err(|e| {
+                GeneratorError::Io(format!("failed to write `{}`: {e}", dest.display()))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Generate an SDK from an already-lowered IR.
 pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     let mut sdk = match target {
@@ -195,8 +298,9 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::Java => codegen::java::generate(ir, opts),
         Target::Php => codegen::php::generate(ir, opts),
     }?;
-    config::apply_template_overrides(&mut sdk, ir, target, opts);
+    config::apply_template_overrides(&mut sdk, ir, target, opts)?;
     config::apply_global_properties(&mut sdk, target, opts);
+    sdk.validate_paths()?;
     sdk.warnings.extend(ir.warnings.iter().cloned());
     Ok(sdk)
 }

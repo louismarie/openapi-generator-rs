@@ -756,7 +756,7 @@ impl<'a> PhpCtx<'a> {
                 let wire = php_string(&f.wire);
                 let raw_expr = format!("($data[{wire}] ?? null)");
                 let expr = if f.required {
-                    let default_val = php_zero_default(f.ty, &self.root_ns, self.ir);
+                    let default_val = self.php_zero_default(f.ty);
                     let hydrated = self.hydrate_expr(f.ty, &format!("$data[{wire}]"), false, 0);
                     format!("(array_key_exists({wire}, $data) && $data[{wire}] !== null ? ({hydrated}) : ({default_val}))")
                 } else {
@@ -1039,12 +1039,15 @@ impl<'a> PhpCtx<'a> {
         for p in &ordered {
             if let PSlot::Param(raw) = p.slot {
                 if raw.location == ParamLocation::Query {
+                    let delim_lit = match raw.delimiter() {
+                        Some(sep) => php_string(sep),
+                        None => "null".to_string(),
+                    };
                     c.line(format!("if (${} !== null) {{", p.var));
                     c.line(format!(
-                        "    $queryParams[{}] = ObjectSerializer::toQueryValue(${}, {});",
+                        "    $queryParams[{}] = ObjectSerializer::toQueryValue(${}, {delim_lit});",
                         php_string(&raw.name),
                         p.var,
-                        if raw.explode { "true" } else { "false" }
                     ));
                     c.line("}");
                 }
@@ -1143,44 +1146,42 @@ impl<'a> PhpCtx<'a> {
         c.dedent();
         c.line("}");
     }
+    fn php_zero_default(&self, t: &TypeRef) -> String {
+        match &t.kind {
+            TypeKind::String | TypeKind::Uuid | TypeKind::Decimal | TypeKind::Binary => {
+                "''".to_string()
+            }
+            TypeKind::Integer | TypeKind::Long => "0".to_string(),
+            TypeKind::Float | TypeKind::Double | TypeKind::Number => "0.0".to_string(),
+            TypeKind::Boolean => "false".to_string(),
+            TypeKind::Date | TypeKind::DateTime => {
+                "new \\DateTimeImmutable('1970-01-01T00:00:00Z')".to_string()
+            }
+            TypeKind::Any => "null".to_string(),
+            TypeKind::FreeFormObject | TypeKind::Array(_) | TypeKind::Map(_) => "[]".to_string(),
+            TypeKind::Enum(e) => match e.values.base {
+                EnumBase::Integer => "0".to_string(),
+                EnumBase::Number => "0.0".to_string(),
+                EnumBase::Boolean => "false".to_string(),
+                EnumBase::String => "''".to_string(),
+            },
+            TypeKind::Model(m) => {
+                let fqcn = self.model_fqcn(m);
+                match self.ir.model(m).map(|md| &md.kind) {
+                    Some(ModelKind::Enum(em)) if is_php_backed_enum(em) => {
+                        format!("{fqcn}::cases()[0]")
+                    }
+                    Some(ModelKind::Enum(_)) => format!("{fqcn}::fromValue('')"),
+                    Some(ModelKind::Union(_)) => format!("{fqcn}::fromValue(null)"),
+                    _ => format!("{fqcn}::fromArray([])"),
+                }
+            }
+        }
+    }
 }
 
 fn is_php_backed_enum(e: &EnumModel) -> bool {
     matches!(e.base, EnumBase::String | EnumBase::Integer) && !e.values.is_empty()
-}
-
-fn php_zero_default(t: &TypeRef, root_ns: &str, ir: &Ir) -> String {
-    match &t.kind {
-        TypeKind::String | TypeKind::Uuid | TypeKind::Decimal | TypeKind::Binary => {
-            "''".to_string()
-        }
-        TypeKind::Integer | TypeKind::Long => "0".to_string(),
-        TypeKind::Float | TypeKind::Double | TypeKind::Number => "0.0".to_string(),
-        TypeKind::Boolean => "false".to_string(),
-        TypeKind::Date | TypeKind::DateTime => {
-            "new \\DateTimeImmutable('1970-01-01T00:00:00Z')".to_string()
-        }
-        TypeKind::Any => "null".to_string(),
-        TypeKind::FreeFormObject | TypeKind::Array(_) | TypeKind::Map(_) => "[]".to_string(),
-        TypeKind::Enum(e) => match e.values.base {
-            EnumBase::Integer => "0".to_string(),
-            EnumBase::Number => "0.0".to_string(),
-            EnumBase::Boolean => "false".to_string(),
-            EnumBase::String => "''".to_string(),
-        },
-        TypeKind::Model(m) => {
-            let sym = php_model_symbol(m);
-            let fqcn = format!("\\{root_ns}\\Model\\{sym}");
-            match ir.model(m).map(|md| &md.kind) {
-                Some(ModelKind::Enum(em)) if is_php_backed_enum(em) => {
-                    format!("{fqcn}::cases()[0]")
-                }
-                Some(ModelKind::Enum(_)) => format!("{fqcn}::fromValue('')"),
-                Some(ModelKind::Union(_)) => format!("{fqcn}::fromValue(null)"),
-                _ => format!("{fqcn}::fromArray([])"),
-            }
-        }
-    }
 }
 
 fn composer_json(ir: &Ir, root_ns: &str) -> String {
@@ -1326,11 +1327,15 @@ fn object_serializer_php(ctx: &PhpCtx) -> String {
     }
 
     /** @return string|list<string> */
-    public static function toQueryValue(mixed $value, bool $explode): string|array
+    public static function toQueryValue(mixed $value, bool|string|null $delimiter = null): string|array
     {
         if (is_array($value)) {
             $items = array_values(array_map(static fn (mixed $v): string => self::toString($v), $value));
-            return $explode ? $items : implode(',', $items);
+            if ($delimiter === true || $delimiter === null) {
+                return $items;
+            }
+            $sep = is_string($delimiter) ? $delimiter : ',';
+            return implode($sep, $items);
         }
         return self::toString($value);
     }

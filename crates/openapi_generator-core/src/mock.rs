@@ -827,35 +827,166 @@ pub fn serve_blocking(engine: MockEngine, host: &str, port: u16, quiet: bool) ->
     Ok(())
 }
 
+const MAX_REQUEST_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_HEADERS_COUNT: usize = 128;
+const MAX_HEADERS_TOTAL_BYTES: usize = 64 * 1024;
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+
+enum ReadLineStatus {
+    Line(String),
+    Eof,
+    TooLong,
+}
+
+fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> ReadLineStatus {
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        let available = match reader.fill_buf() {
+            Ok([]) => {
+                if buf.is_empty() {
+                    return ReadLineStatus::Eof;
+                }
+                return ReadLineStatus::Line(String::from_utf8_lossy(&buf).into_owned());
+            }
+            Ok(chunk) => chunk,
+            Err(_) => {
+                if buf.is_empty() {
+                    return ReadLineStatus::Eof;
+                }
+                return ReadLineStatus::Line(String::from_utf8_lossy(&buf).into_owned());
+            }
+        };
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len().saturating_add(take) > max_bytes {
+                reader.consume(take);
+                return ReadLineStatus::TooLong;
+            }
+            if let Some(slice) = available.get(..take) {
+                buf.extend_from_slice(slice);
+            }
+            reader.consume(take);
+            return ReadLineStatus::Line(String::from_utf8_lossy(&buf).into_owned());
+        }
+        let avail_len = available.len();
+        if buf.len().saturating_add(avail_len) > max_bytes {
+            reader.consume(avail_len);
+            return ReadLineStatus::TooLong;
+        }
+        buf.extend_from_slice(available);
+        reader.consume(avail_len);
+    }
+}
+
+fn sanitize_header_text(s: &str) -> String {
+    s.chars()
+        .filter(|&c| c != '\r' && c != '\n' && c != '\0')
+        .collect()
+}
+
+fn write_mock_response(stream: &mut TcpStream, resp: &MockResponse) {
+    let reason = reason_phrase(resp.status);
+    let bytes = resp.body.as_bytes();
+    let safe_ct = sanitize_header_text(&resp.content_type);
+    let mut header_block = format!(
+        "HTTP/1.1 {} {reason}\r\nContent-Type: {safe_ct}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD\r\nX-Mock-Server: openapi-generator-rs\r\nConnection: close\r\n",
+        resp.status,
+        bytes.len()
+    );
+    for (k, v) in &resp.headers {
+        let sk = sanitize_header_text(k);
+        let sv = sanitize_header_text(v);
+        if !sk.is_empty() {
+            header_block.push_str(&format!("{sk}: {sv}\r\n"));
+        }
+    }
+    header_block.push_str("\r\n");
+
+    let _ = stream.write_all(header_block.as_bytes());
+    if !bytes.is_empty() {
+        let _ = stream.write_all(bytes);
+    }
+    let _ = stream.flush();
+}
+
 fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
     let Ok(cloned) = stream.try_clone() else {
         return;
     };
     let mut reader = BufReader::new(cloned);
-    let mut request_line = String::new();
-    if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
-        return;
-    }
+    let request_line = match read_line_bounded(&mut reader, MAX_REQUEST_LINE_BYTES) {
+        ReadLineStatus::Eof => return,
+        ReadLineStatus::TooLong => {
+            let resp = MockResponse::json(
+                414,
+                &json!({
+                    "error": "uri_too_long",
+                    "status": 414,
+                    "message": "Request line exceeds maximum allowed length"
+                }),
+            );
+            write_mock_response(&mut stream, &resp);
+            return;
+        }
+        ReadLineStatus::Line(l) => l,
+    };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
+    let (Some(method_raw), Some(raw_target)) = (parts.first(), parts.get(1)) else {
+        let resp = MockResponse::json(
+            400,
+            &json!({
+                "error": "bad_request",
+                "status": 400,
+                "message": "Malformed HTTP request line"
+            }),
+        );
+        write_mock_response(&mut stream, &resp);
         return;
-    }
-    let method = parts[0].to_ascii_uppercase();
-    let raw_target = parts[1];
+    };
+    let method = method_raw.to_ascii_uppercase();
     let (path, query) = match raw_target.split_once('?') {
         Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (raw_target.to_string(), String::new()),
+        None => ((*raw_target).to_string(), String::new()),
     };
 
     let mut headers = BTreeMap::new();
+    let mut header_count = 0usize;
+    let mut total_header_bytes = 0usize;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
+        let line = match read_line_bounded(&mut reader, MAX_HEADER_LINE_BYTES) {
+            ReadLineStatus::Eof => break,
+            ReadLineStatus::TooLong => {
+                let resp = MockResponse::json(
+                    431,
+                    &json!({
+                        "error": "request_header_fields_too_large",
+                        "status": 431,
+                        "message": "HTTP header line exceeds maximum allowed length"
+                    }),
+                );
+                write_mock_response(&mut stream, &resp);
+                return;
+            }
+            ReadLineStatus::Line(l) => l,
+        };
         let trimmed = line.trim_end_matches(['\r', '\n']);
         if trimmed.is_empty() {
             break;
+        }
+        header_count += 1;
+        total_header_bytes = total_header_bytes.saturating_add(line.len());
+        if header_count > MAX_HEADERS_COUNT || total_header_bytes > MAX_HEADERS_TOTAL_BYTES {
+            let resp = MockResponse::json(
+                431,
+                &json!({
+                    "error": "request_header_fields_too_large",
+                    "status": 431,
+                    "message": "HTTP headers exceed maximum allowed size or count"
+                }),
+            );
+            write_mock_response(&mut stream, &resp);
+            return;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
@@ -866,14 +997,49 @@ fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
         .get("transfer-encoding")
         .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
     {
-        read_chunked_body(&mut reader)
-    } else if let Some(len) = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-    {
-        let capped = len.min(16 * 1024 * 1024);
-        let mut buf = vec![0u8; capped];
-        let _ = reader.read_exact(&mut buf);
+        match read_chunked_body(&mut reader) {
+            Ok(b) => b,
+            Err(status) => {
+                let resp = MockResponse::json(
+                    status,
+                    &json!({
+                        "error": if status == 413 { "payload_too_large" } else { "bad_request" },
+                        "status": status,
+                        "message": if status == 413 { "Chunked request body exceeds limit" } else { "Malformed chunked request body" }
+                    }),
+                );
+                write_mock_response(&mut stream, &resp);
+                return;
+            }
+        }
+    } else if let Some(raw_len) = headers.get("content-length") {
+        let Ok(len) = raw_len.trim().parse::<usize>() else {
+            let resp = MockResponse::json(
+                400,
+                &json!({
+                    "error": "bad_request",
+                    "status": 400,
+                    "message": "Invalid Content-Length header"
+                }),
+            );
+            write_mock_response(&mut stream, &resp);
+            return;
+        };
+        if len > MAX_BODY_BYTES {
+            let resp = MockResponse::json(
+                413,
+                &json!({
+                    "error": "payload_too_large",
+                    "status": 413,
+                    "message": format!("Request body of {len} bytes exceeds {MAX_BODY_BYTES}-byte limit")
+                }),
+            );
+            write_mock_response(&mut stream, &resp);
+            return;
+        }
+        let mut buf = Vec::with_capacity(len.min(64 * 1024));
+        let mut limited = reader.take(len as u64);
+        let _ = limited.read_to_end(&mut buf);
         String::from_utf8_lossy(&buf).to_string()
     } else {
         String::new()
@@ -890,48 +1056,40 @@ fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
     if !quiet {
         eprintln!("[mock] {} {} -> {}", req.method, req.path, resp.status);
     }
-
-    let reason = reason_phrase(resp.status);
-    let bytes = resp.body.as_bytes();
-    let mut header_block = format!(
-        "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD\r\nX-Mock-Server: openapi-generator-rs\r\nConnection: close\r\n",
-        resp.status,
-        resp.content_type,
-        bytes.len()
-    );
-    for (k, v) in &resp.headers {
-        header_block.push_str(&format!("{k}: {v}\r\n"));
-    }
-    header_block.push_str("\r\n");
-
-    let _ = stream.write_all(header_block.as_bytes());
-    let _ = stream.write_all(bytes);
-    let _ = stream.flush();
+    write_mock_response(&mut stream, &resp);
 }
 
-fn read_chunked_body(reader: &mut BufReader<TcpStream>) -> String {
+fn read_chunked_body(reader: &mut BufReader<TcpStream>) -> std::result::Result<String, u16> {
     let mut out = Vec::new();
     loop {
-        let mut size_line = String::new();
-        if reader.read_line(&mut size_line).unwrap_or(0) == 0 {
-            break;
-        }
-        let hex = size_line.trim().split(';').next().unwrap_or("0");
-        let Ok(size) = usize::from_str_radix(hex, 16) else {
-            break;
+        let size_line = match read_line_bounded(reader, 256) {
+            ReadLineStatus::Eof => break,
+            ReadLineStatus::TooLong => return Err(400),
+            ReadLineStatus::Line(l) => l,
         };
-        if size == 0 || out.len() + size > 16 * 1024 * 1024 {
+        let hex = size_line.trim().split(';').next().unwrap_or("");
+        let Ok(size) = usize::from_str_radix(hex, 16) else {
+            return Err(400);
+        };
+        if size == 0 {
             break;
         }
-        let mut chunk = vec![0u8; size];
-        if reader.read_exact(&mut chunk).is_err() {
-            break;
+        let Some(new_total) = out.len().checked_add(size) else {
+            return Err(413);
+        };
+        if new_total > MAX_BODY_BYTES {
+            return Err(413);
+        }
+        let mut chunk = Vec::with_capacity(size.min(64 * 1024));
+        let mut limited = reader.take(size as u64);
+        if limited.read_to_end(&mut chunk).is_err() || chunk.len() != size {
+            return Err(400);
         }
         out.extend_from_slice(&chunk);
         let mut crlf = [0u8; 2];
         let _ = reader.read_exact(&mut crlf);
     }
-    String::from_utf8_lossy(&out).to_string()
+    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 fn reason_phrase(status: u16) -> &'static str {
@@ -946,8 +1104,11 @@ fn reason_phrase(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        413 => "Payload Too Large",
+        414 => "URI Too Long",
         422 => "Unprocessable Entity",
         429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large",
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
@@ -958,9 +1119,12 @@ fn reason_phrase(status: u16) -> &'static str {
 fn extract_base_path_prefix(base_path: &str) -> String {
     let trimmed = base_path.trim();
     if let Some(idx) = trimmed.find("://") {
-        let after_scheme = &trimmed[idx + 3..];
+        let after_scheme = trimmed.get(idx + 3..).unwrap_or("");
         if let Some(slash) = after_scheme.find('/') {
-            let p = after_scheme[slash..].trim_end_matches('/');
+            let p = after_scheme
+                .get(slash..)
+                .unwrap_or("")
+                .trim_end_matches('/');
             return p.to_string();
         }
         return String::new();
@@ -988,7 +1152,7 @@ fn parse_template_segments(path: &str) -> Vec<PathSegment> {
 fn split_request_path(raw_path: &str, base_prefix: &str) -> Vec<String> {
     let trimmed = raw_path.trim_end_matches('/');
     let stripped = if !base_prefix.is_empty() && trimmed.starts_with(base_prefix) {
-        let rest = &trimmed[base_prefix.len()..];
+        let rest = trimmed.get(base_prefix.len()..).unwrap_or("");
         if rest.is_empty() || rest.starts_with('/') {
             rest
         } else {
@@ -1001,7 +1165,7 @@ fn split_request_path(raw_path: &str, base_prefix: &str) -> Vec<String> {
         .trim_matches('/')
         .split('/')
         .filter(|s| !s.is_empty())
-        .map(percent_decode)
+        .map(percent_decode_path)
         .collect()
 }
 
@@ -1093,8 +1257,8 @@ fn parse_query_params(query: &str) -> BTreeMap<String, Vec<String>> {
             continue;
         }
         let (k, v) = match pair.split_once('=') {
-            Some((k, v)) => (percent_decode(k), percent_decode(v)),
-            None => (percent_decode(pair), String::new()),
+            Some((k, v)) => (percent_decode_form(k), percent_decode_form(v)),
+            None => (percent_decode_form(pair), String::new()),
         };
         map.entry(k).or_default().push(v);
     }
@@ -1108,29 +1272,41 @@ fn parse_cookie_header(header: Option<&str>) -> BTreeMap<String, String> {
     };
     for pair in raw.split(';') {
         if let Some((k, v)) = pair.split_once('=') {
-            map.insert(k.trim().to_string(), percent_decode(v.trim()));
+            map.insert(k.trim().to_string(), percent_decode_path(v.trim()));
         }
     }
     map
 }
 
-fn percent_decode(input: &str) -> String {
+/// RFC 3986 percent-decoding for URL path segments (preserves literal `+` characters).
+fn percent_decode_path(input: &str) -> String {
+    percent_decode_impl(input, false)
+}
+
+/// `application/x-www-form-urlencoded` percent-decoding for query strings (`+` → space).
+fn percent_decode_form(input: &str) -> String {
+    percent_decode_impl(input, true)
+}
+
+fn percent_decode_impl(input: &str, plus_as_space: bool) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
-                out.push((hi << 4) | lo);
-                i += 3;
-                continue;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%' {
+            if let (Some(&b1), Some(&b2)) = (bytes.get(i + 1), bytes.get(i + 2)) {
+                if let (Some(hi), Some(lo)) = (hex_val(b1), hex_val(b2)) {
+                    out.push((hi << 4) | lo);
+                    i += 3;
+                    continue;
+                }
             }
-        } else if bytes[i] == b'+' {
+        } else if plus_as_space && b == b'+' {
             out.push(b' ');
             i += 1;
             continue;
         }
-        out.push(bytes[i]);
+        out.push(b);
         i += 1;
     }
     String::from_utf8_lossy(&out).to_string()

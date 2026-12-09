@@ -595,3 +595,478 @@ fn global_property_and_template_overrides_work_across_all_targets() {
         assert_eq!(sdk, sdk2);
     }
 }
+
+#[test]
+fn security_path_traversal_and_output_confinement() {
+    use openapi_generator_core::{validate_output_rel_path, GeneratedSdk, TemplateOverrides};
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    // 1. validate_output_rel_path rejects every traversal & malformed relative path
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../pwn.txt",
+        "models/../../pwn.txt",
+        "/etc/passwd",
+        "models\\..\\..\\pwn.txt",
+        "models/ok\0.txt",
+        "models/",
+    ] {
+        assert!(
+            matches!(
+                validate_output_rel_path(bad),
+                Err(GeneratorError::PathTraversal(_))
+            ),
+            "expected PathTraversal for `{bad}`"
+        );
+    }
+    assert!(validate_output_rel_path("models/Pet.ts").is_ok());
+
+    // 2. Malicious $ref traversal vectors in load_spec_from_path
+    let root = std::env::temp_dir().join(format!(
+        "openapi-generator-rs-sec-audit-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let spec_dir = root.join("specs");
+    fs::create_dir_all(&spec_dir).unwrap();
+    fs::write(root.join("outside.yaml"), "type: string\n").unwrap();
+
+    for bad_ref in [
+        "../../../../etc/passwd",
+        "../../../../definitely_nonexistent_file.yaml",
+        "/etc/passwd",
+        "..\\..\\..\\etc\\passwd",
+        "../outside.yaml",
+    ] {
+        let entry = spec_dir.join("evil.yaml");
+        fs::write(
+            &entry,
+            format!(
+                "openapi: 3.0.3\ninfo:\n  title: Evil\n  version: 1.0.0\npaths: {{}}\ncomponents:\n  schemas:\n    X:\n      $ref: '{bad_ref}'\n"
+            ),
+        )
+        .unwrap();
+        let err = load_spec_from_path(&entry, &LoadOptions::default()).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::PathTraversal(_)),
+            "expected PathTraversal for `{bad_ref}`, got {err:?}"
+        );
+    }
+
+    // Remote file:// URI rejected as ExternalRef
+    let entry_uri = spec_dir.join("evil_uri.yaml");
+    fs::write(
+        &entry_uri,
+        "openapi: 3.0.3\ninfo:\n  title: EvilUri\n  version: 1.0.0\npaths: {}\ncomponents:\n  schemas:\n    X:\n      $ref: 'file:///etc/passwd'\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        load_spec_from_path(&entry_uri, &LoadOptions::default()),
+        Err(GeneratorError::ExternalRef(_))
+    ));
+
+    // 3. Symlink escape inside output directory is rejected by GeneratedSdk::write_to_dir
+    let out_dir = root.join("out");
+    let outside_dir = root.join("outside_target");
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::create_dir_all(&outside_dir).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_dir, out_dir.join("models")).unwrap();
+        let mut files = BTreeMap::new();
+        files.insert("models/pwn.ts".to_string(), "pwned".to_string());
+        let sdk = GeneratedSdk {
+            target: "typescript-fetch".to_string(),
+            files,
+            models: BTreeMap::new(),
+            operations: BTreeMap::new(),
+            warnings: Vec::new(),
+        };
+        let err = sdk.write_to_dir(&out_dir).unwrap_err();
+        assert!(
+            matches!(err, GeneratorError::PathTraversal(_)),
+            "expected PathTraversal on symlink escape, got {err:?}"
+        );
+        assert!(!outside_dir.join("pwn.ts").exists());
+    }
+
+    // 4. Malicious extra_files path in TemplateOverrides is rejected during generate()
+    let minimal =
+        json!({"openapi": "3.0.3", "info": {"title": "T", "version": "1.0.0"}, "paths": {}});
+    let bad_tpl_opts = GeneratorOptions {
+        template_overrides: TemplateOverrides {
+            extra_files: BTreeMap::from([("../../pwn.txt".to_string(), "bad".to_string())]),
+            ..TemplateOverrides::default()
+        },
+        ..GeneratorOptions::default()
+    };
+    assert!(matches!(
+        generate(&minimal, Target::TypescriptFetch, &bad_tpl_opts),
+        Err(GeneratorError::PathTraversal(_))
+    ));
+
+    // 5. Malicious model/tag/operation names (`../../pwn`) stay strictly confined inside out_dir
+    let hostile = load_fixture("31_adversarial_naming_and_keywords.yaml");
+    for target in Target::ALL {
+        let sdk = generate(&hostile, target, &GeneratorOptions::default()).unwrap();
+        sdk.validate_paths().unwrap();
+        let target_out = root.join("hostile-out").join(target.name());
+        sdk.write_to_dir(&target_out).unwrap();
+    }
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn torture_fixtures_31_to_35_and_empty_spec_verify_root_fixes() {
+    let opts = GeneratorOptions::default();
+
+    // Fixture 31: adversarial naming, leading digits, keywords, stdlib shadowing, union inline enum
+    let f31 = load_fixture("31_adversarial_naming_and_keywords.yaml");
+    assert!(validate(&f31).is_valid(), "{:?}", validate(&f31).errors);
+    for target in Target::ALL {
+        let sdk = generate(&f31, target, &opts).unwrap();
+        assert_eq!(sdk, generate(&f31, target, &opts).unwrap());
+    }
+    let java31 = generate(&f31, Target::Java, &opts).unwrap();
+    let java_hostile = java31
+        .files
+        .get("src/main/java/org/openapitools/client/model/HostileFields.java")
+        .unwrap();
+    assert!(
+        java_hostile.contains("_2faEnabled"),
+        "Java leading digit field must be prefixed, not suffixed"
+    );
+    assert!(!java_hostile.contains(" 2faEnabled_"));
+
+    let go31 = generate(&f31, Target::Go, &opts).unwrap();
+    let go_hostile = go31.files.get("model_hostile_fields.go").unwrap();
+    assert!(go_hostile.contains("varString string"));
+    assert!(go_hostile.contains("varTime time.Time"));
+    assert!(go_hostile.contains("AdditionalProperties1"));
+
+    let rs31 = generate(&f31, Target::Rust, &opts).unwrap();
+    let rs_union = rs31
+        .files
+        .get("src/models/union_with_inline_enum.rs")
+        .unwrap();
+    assert!(rs_union.contains("pub enum UnionWithInlineEnumOneOfEnum"));
+
+    let axum31 = generate(&f31, Target::RustAxum, &opts).unwrap();
+    let axum_router = axum31.files.get("src/router.rs").unwrap();
+    assert!(axum_router.contains("let _f_req ="));
+
+    // Fixture 32: 3-node cycles, deep nesting, diamond allOf, duplicate scalar oneOf
+    let f32 = load_fixture("32_torture_cycles_nesting_and_composition.yaml");
+    assert!(validate(&f32).is_valid(), "{:?}", validate(&f32).errors);
+    let ir32 = build_ir(&f32).unwrap();
+    let diamond = match &ir32.models["DiamondLeaf"].kind {
+        openapi_generator_core::ir::ModelKind::Object(o) => o,
+        _ => panic!("DiamondLeaf must be an object"),
+    };
+    let id_prop = diamond.properties.iter().find(|p| p.name == "id").unwrap();
+    assert_eq!(
+        id_prop.ty.kind,
+        openapi_generator_core::ir::TypeKind::String
+    );
+    assert!(id_prop.read_only, "diamond override must preserve readOnly");
+    assert!(
+        diamond
+            .properties
+            .iter()
+            .find(|p| p.name == "shared")
+            .unwrap()
+            .required
+    );
+    assert!(
+        diamond
+            .properties
+            .iter()
+            .find(|p| p.name == "secret")
+            .unwrap()
+            .required
+    );
+
+    let rs32 = generate(&f32, Target::Rust, &opts).unwrap();
+    assert!(rs32
+        .files
+        .get("src/models/cycle_a.rs")
+        .unwrap()
+        .contains("Box<crate::models::CycleB>"));
+    assert!(rs32
+        .files
+        .get("src/models/cycle_c.rs")
+        .unwrap()
+        .contains("Box<crate::models::CycleA>"));
+
+    // Fixtures 33 & 34 + literally empty paths:{} and components:{}
+    for fname in [
+        "33_empty_paths_models_only.yaml",
+        "34_empty_components_204_text.yaml",
+    ] {
+        let doc = load_fixture(fname);
+        assert!(
+            validate(&doc).is_valid(),
+            "{fname}: {:?}",
+            validate(&doc).errors
+        );
+        for target in Target::ALL {
+            let sdk = generate(&doc, target, &opts).unwrap();
+            assert!(!sdk.files.is_empty());
+        }
+    }
+    let completely_empty = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "Empty", "version": "1.0.0" },
+        "paths": {},
+        "components": {}
+    });
+    for target in Target::ALL {
+        let sdk = generate(&completely_empty, target, &opts).unwrap();
+        assert!(!sdk.files.is_empty());
+    }
+
+    // Fixture 35: Swagger 2.0 basePath "/", collectionFormat pipes/ssv/csv/multi, formData file
+    let f35 = load_fixture("35_swagger2_torture_quirks.yaml");
+    assert!(validate(&f35).is_valid(), "{:?}", validate(&f35).errors);
+    let ir35 = build_ir(&f35).unwrap();
+    assert_eq!(ir35.base_path, "https://api.example.com");
+    assert!(!ir35.base_path.ends_with('/'));
+    let ts35 = generate(&f35, Target::TypescriptFetch, &opts).unwrap();
+    let ts_api = ts35.files.get("apis/PetsApi.ts").unwrap();
+    assert!(ts_api.contains("COLLECTION_FORMATS['pipes']"));
+    assert!(ts_api.contains("COLLECTION_FORMATS['ssv']"));
+    assert!(ts_api.contains("COLLECTION_FORMATS['csv']"));
+    let py35 = generate(&f35, Target::Python, &opts).unwrap();
+    let py_api = py35.files.get("openapi_client/apis/pets_api.py").unwrap();
+    assert!(py_api.contains("\"tags_pipes\": \"pipes\""));
+    assert!(py_api.contains("\"tags_ssv\": \"ssv\""));
+    let go35 = generate(&f35, Target::Go, &opts).unwrap();
+    let go_api = go35.files.get("api_pets.go").unwrap();
+    assert!(go_api.contains("\"pipes\""));
+    assert!(go_api.contains("\"ssv\""));
+    let rs35 = generate(&f35, Target::Rust, &opts).unwrap();
+    let rs_api = rs35.files.get("src/apis/pets_api.rs").unwrap();
+    assert!(rs_api.contains(".join(\"|\")"));
+    assert!(rs_api.contains(".join(\" \")"));
+}
+
+#[test]
+fn mock_server_hardening_and_url_decoding() {
+    use openapi_generator_core::{MockEngine, MockRequest, MockServerHandle};
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let doc = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "DecodeTest", "version": "1.0.0" },
+        "paths": {
+            "/items/{id}": {
+                "get": {
+                    "operationId": "getItem",
+                    "parameters": [
+                        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+                        { "name": "q", "in": "query", "required": false, "schema": { "type": "string" } }
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "OK",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "type": "object",
+                                        "required": ["id"],
+                                        "properties": { "id": { "type": "string" } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let engine = MockEngine::from_doc(&doc).unwrap();
+
+    // 1. Path param decoding: %2F -> /, %20 -> space, literal + preserved as +
+    let r_slash = engine.handle(&MockRequest {
+        method: "GET".into(),
+        path: "/items/foo%2Fbar".into(),
+        ..MockRequest::default()
+    });
+    assert_eq!(r_slash.status, 200);
+    let v_slash: Value = serde_json::from_str(&r_slash.body).unwrap();
+    assert_eq!(v_slash["id"], "foo/bar");
+
+    let r_space = engine.handle(&MockRequest {
+        method: "GET".into(),
+        path: "/items/hello%20world".into(),
+        ..MockRequest::default()
+    });
+    assert_eq!(r_space.status, 200);
+    let v_space: Value = serde_json::from_str(&r_space.body).unwrap();
+    assert_eq!(v_space["id"], "hello world");
+
+    let r_plus = engine.handle(&MockRequest {
+        method: "GET".into(),
+        path: "/items/a+b".into(),
+        ..MockRequest::default()
+    });
+    assert_eq!(r_plus.status, 200);
+    let v_plus: Value = serde_json::from_str(&r_plus.body).unwrap();
+    assert_eq!(
+        v_plus["id"], "a+b",
+        "RFC 3986 path segment must preserve '+'"
+    );
+
+    // 2. TCP hardening against malformed & oversized requests
+    let server = MockServerHandle::spawn(engine, "127.0.0.1", 0, true).unwrap();
+    let addr = server.addr();
+
+    let send_raw = |payload: &[u8]| -> String {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(payload).unwrap();
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        let mut out = String::new();
+        let _ = s.read_to_string(&mut out);
+        out
+    };
+
+    // Oversized request line -> 414
+    let long_uri = format!(
+        "GET /items/{} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        "a".repeat(9000)
+    );
+    assert!(send_raw(long_uri.as_bytes()).starts_with("HTTP/1.1 414"));
+
+    // Oversized Content-Length -> 413 immediately without OOM
+    let huge_cl = b"GET /items/ok HTTP/1.1\r\nHost: localhost\r\nContent-Length: 999999999\r\n\r\n";
+    assert!(send_raw(huge_cl).starts_with("HTTP/1.1 413"));
+
+    // Integer-overflow chunked size -> 413 without OOM/panic
+    let overflow_chunk = b"GET /items/ok HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n";
+    assert!(send_raw(overflow_chunk).starts_with("HTTP/1.1 413"));
+
+    // Malformed request line -> 400
+    assert!(send_raw(b"GARBAGE\r\n\r\n").starts_with("HTTP/1.1 400"));
+
+    // Too many headers -> 431
+    let mut many_hdrs = String::from("GET /items/ok HTTP/1.1\r\n");
+    for i in 0..140 {
+        many_hdrs.push_str(&format!("X-H-{i}: v\r\n"));
+    }
+    many_hdrs.push_str("\r\n");
+    assert!(send_raw(many_hdrs.as_bytes()).starts_with("HTTP/1.1 431"));
+
+    // Normal request still succeeds cleanly right after adversarial traffic
+    let ok = send_raw(b"GET /items/foo%2Fbar HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(ok.starts_with("HTTP/1.1 200"));
+    assert!(ok.contains("\"foo/bar\""));
+}
+
+#[test]
+fn diff_optional_to_required_and_enum_addition_vs_removal() {
+    use openapi_generator_core::diff_docs;
+
+    let base = json!({
+        "openapi": "3.0.3",
+        "info": { "title": "DiffAudit", "version": "1.0.0" },
+        "components": {
+            "schemas": {
+                "Item": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "note": { "type": "string" },
+                        "tags": {
+                            "type": "array",
+                            "items": { "type": "string", "enum": ["a", "b"] }
+                        }
+                    }
+                }
+            }
+        },
+        "paths": {
+            "/items": {
+                "post": {
+                    "operationId": "createItem",
+                    "parameters": [
+                        {
+                            "name": "mode",
+                            "in": "query",
+                            "required": false,
+                            "schema": { "type": "string", "enum": ["fast", "safe"] }
+                        },
+                        {
+                            "name": "reqParam",
+                            "in": "query",
+                            "required": true,
+                            "schema": { "type": "string" }
+                        },
+                        {
+                            "name": "ids",
+                            "in": "query",
+                            "style": "form",
+                            "explode": false,
+                            "schema": { "type": "array", "items": { "type": "string" } }
+                        }
+                    ],
+                    "requestBody": {
+                        "required": false,
+                        "content": {
+                            "application/json": {
+                                "schema": { "$ref": "#/components/schemas/Item" }
+                            }
+                        }
+                    },
+                    "responses": { "200": { "description": "ok" } }
+                }
+            }
+        }
+    });
+
+    // 1. Enum additions (in param AND nested array-of-inline-enum) + required->optional param = NON-BREAKING!
+    let mut non_breaking = base.clone();
+    non_breaking["components"]["schemas"]["Item"]["properties"]["tags"]["items"]["enum"] =
+        json!(["a", "b", "c"]);
+    non_breaking["paths"]["/items"]["post"]["parameters"][0]["schema"]["enum"] =
+        json!(["fast", "safe", "turbo"]);
+    non_breaking["paths"]["/items"]["post"]["parameters"][1]["required"] = json!(false);
+    let r_nb = diff_docs(&base, &non_breaking).unwrap();
+    assert!(
+        !r_nb.has_breaking(),
+        "enum additions and required->optional param must not trigger breaking false positives: {:?}",
+        r_nb.breaking
+    );
+    assert!(r_nb
+        .non_breaking
+        .iter()
+        .any(|c| c.code == "enum-value-added"));
+    assert!(r_nb
+        .non_breaking
+        .iter()
+        .any(|c| c.code == "param-made-optional"));
+
+    // 2. Optional->required (field, param, body) + enum removal + enum param nullability + style change = BREAKING!
+    let mut breaking = base.clone();
+    breaking["components"]["schemas"]["Item"]["required"] = json!(["id", "note"]);
+    breaking["components"]["schemas"]["Item"]["properties"]["tags"]["items"]["enum"] = json!(["a"]);
+    breaking["paths"]["/items"]["post"]["parameters"][0]["required"] = json!(true);
+    breaking["paths"]["/items"]["post"]["parameters"][0]["schema"]["nullable"] = json!(true);
+    breaking["paths"]["/items"]["post"]["parameters"][2]["style"] = json!("pipeDelimited");
+    breaking["paths"]["/items"]["post"]["requestBody"]["required"] = json!(true);
+    let r_b = diff_docs(&base, &breaking).unwrap();
+    let codes: std::collections::BTreeSet<&str> =
+        r_b.breaking.iter().map(|c| c.code.as_str()).collect();
+    assert!(codes.contains("field-became-required"));
+    assert!(codes.contains("enum-value-removed"));
+    assert!(codes.contains("param-became-required"));
+    assert!(codes.contains("param-nullability-changed"));
+    assert!(codes.contains("param-serialization-changed"));
+    assert!(codes.contains("body-became-required"));
+}

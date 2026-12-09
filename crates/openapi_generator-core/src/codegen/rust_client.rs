@@ -73,9 +73,10 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     let mut used_api_mods = BTreeSet::new();
     used_api_mods.insert("mod".to_string());
     used_api_mods.insert("configuration".to_string());
+    let mut used_api_structs: BTreeSet<String> = ctx.names.values().cloned().collect();
     let mut api_meta: BTreeMap<String, (String, String)> = BTreeMap::new();
     for tag in groups.keys() {
-        let struct_name = api_struct_name(tag);
+        let struct_name = dedupe(&api_struct_name(tag), &mut used_api_structs);
         let mod_name = dedupe(&api_mod_name(tag), &mut used_api_mods);
         api_meta.insert(tag.clone(), (struct_name, mod_name));
     }
@@ -111,7 +112,7 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     // src/lib.rs
     let mut lib = Code::new("    ");
     lib.line("#![forbid(unsafe_code)]");
-    lib.line("#![allow(unused_imports, dead_code, unused_variables, unused_mut, clippy::all)]");
+    lib.line("#![allow(unused_imports, dead_code, unused_variables, unused_mut, non_camel_case_types, clippy::all)]");
     lib.blank();
     ctx.doc_header(&mut lib);
     lib.line("pub mod apis;");
@@ -185,6 +186,8 @@ pub fn api_struct_name(tag: &str) -> String {
     let p = pascal_case(tag);
     if p.is_empty() {
         "DefaultApi".to_string()
+    } else if starts_with_digit(&p) {
+        format!("Api{p}Api")
     } else {
         format!("{p}Api")
     }
@@ -792,12 +795,15 @@ impl<'a> Rs<'a> {
                 c.line("let v = i64::deserialize(deserializer)?;");
                 c.line("match v {");
                 c.indent();
+                let mut seen_ints = BTreeSet::new();
                 for (vname, lit) in &variants {
                     let iv = match lit {
                         EnumLiteral::Int(i) => *i,
                         _ => 0,
                     };
-                    c.line(format!("{iv} => Ok(Self::{vname}),"));
+                    if seen_ints.insert(iv) {
+                        c.line(format!("{iv} => Ok(Self::{vname}),"));
+                    }
                 }
                 c.line(format!(
                     "other => Err(serde::de::Error::custom(format!(\"invalid {name} value: {{other}}\"))),"
@@ -1034,6 +1040,23 @@ impl<'a> Rs<'a> {
         u: &UnionModel,
         api_enums: &BTreeMap<String, (String, String, InlineEnum)>,
     ) {
+        // Emit inline enums owned by this union model
+        let mut own_enums: BTreeMap<String, (String, &InlineEnum)> = BTreeMap::new();
+        for v in &u.variants {
+            let mut found = Vec::new();
+            v.inline_enums(&mut found);
+            for e in found {
+                if let Some((owner, rs_ename, _)) = self.enum_owner.get(&e.name) {
+                    if owner == &model.name {
+                        own_enums.insert(e.name.clone(), (rs_ename.clone(), e));
+                    }
+                }
+            }
+        }
+        for (_, (rs_ename, e)) in own_enums {
+            self.emit_enum_decl(c, &rs_ename, &e.values, None);
+        }
+
         if let Some(d) = &model.description {
             c.line(format!("/// {}", comment_text(d)));
         }
@@ -1388,15 +1411,16 @@ impl<'a> Rs<'a> {
         c.indent();
 
         c.line(format!(
-            "let mut url = format!(\"{{}}{}\", self.configuration.base_path.trim_end_matches('/'));",
-            op.path.replace('{', "{{").replace('}', "}}")
+            "let mut url = format!(\"{{}}{{}}\", self.configuration.base_path.trim_end_matches('/'), {});",
+            dq_string(&op.path)
         ));
         for p in &params {
             let RsSlot::Param(raw) = p.slot else { continue };
             if raw.location != ParamLocation::Path {
                 continue;
             }
-            let val_expr = self.param_to_string_expr(&p.ty, &p.name, p.required && !p.ty.nullable);
+            let is_direct = p.required && (!p.ty.nullable || matches!(p.ty.kind, TypeKind::Any));
+            let val_expr = self.param_to_string_expr(&p.ty, &p.name, is_direct);
             c.line(format!(
                 "url = url.replace({}, &urlencode(&{val_expr}));",
                 dq_string(&format!("{{{}}}", raw.name))
@@ -1430,15 +1454,15 @@ impl<'a> Rs<'a> {
 
         for p in &params {
             let RsSlot::Param(raw) = p.slot else { continue };
-            let is_direct = p.required && !p.ty.nullable;
+            let is_direct = p.required && (!p.ty.nullable || matches!(p.ty.kind, TypeKind::Any));
             match raw.location {
                 ParamLocation::Query => {
                     if is_direct {
-                        self.emit_rs_query_push(c, &raw.name, &p.name, &p.ty, raw.explode);
+                        self.emit_rs_query_push(c, &raw.name, &p.name, &p.ty, raw.delimiter());
                     } else {
                         c.line(format!("if let Some(ref _v) = {} {{", p.name));
                         c.indent();
-                        self.emit_rs_query_push(c, &raw.name, "_v", &p.ty, raw.explode);
+                        self.emit_rs_query_push(c, &raw.name, "_v", &p.ty, raw.delimiter());
                         c.dedent();
                         c.line("}");
                     }
@@ -1466,16 +1490,16 @@ impl<'a> Rs<'a> {
                     if is_direct {
                         let s = self.param_to_string_expr(&p.ty, &p.name, true);
                         c.line(format!(
-                            "cookies.push(format!(\"{}={{}}\", urlencode(&{s})));",
-                            raw.name
+                            "cookies.push(format!(\"{{}}={{}}\", {}, urlencode(&{s})));",
+                            dq_string(&raw.name)
                         ));
                     } else {
                         c.line(format!("if let Some(ref _v) = {} {{", p.name));
                         c.indent();
                         let s = self.param_to_string_expr(&p.ty, "_v", true);
                         c.line(format!(
-                            "cookies.push(format!(\"{}={{}}\", urlencode(&{s})));",
-                            raw.name
+                            "cookies.push(format!(\"{{}}={{}}\", {}, urlencode(&{s})));",
+                            dq_string(&raw.name)
                         ));
                         c.dedent();
                         c.line("}");
@@ -1523,8 +1547,8 @@ impl<'a> Rs<'a> {
                         }
                         ParamLocation::Cookie => {
                             c.line(format!(
-                                "cookies.push(format!(\"{}={{}}\", urlencode(&val)));",
-                                name
+                                "cookies.push(format!(\"{{}}={{}}\", {}, urlencode(&val)));",
+                                dq_string(name)
                             ));
                         }
                         _ => {
@@ -1613,20 +1637,21 @@ impl<'a> Rs<'a> {
                         c.line("let mut form_pairs: Vec<String> = Vec::new();");
                         for p in &params {
                             let RsSlot::Form(f) = p.slot else { continue };
-                            let is_direct = p.required && !p.ty.nullable;
+                            let is_direct = p.required
+                                && (!p.ty.nullable || matches!(p.ty.kind, TypeKind::Any));
                             if is_direct {
                                 let s = self.form_val_expr(&p.ty, &p.name);
                                 c.line(format!(
-                                    "form_pairs.push(format!(\"{}={{}}\", urlencode(&{s})));",
-                                    f.name
+                                    "form_pairs.push(format!(\"{{}}={{}}\", {}, urlencode(&{s})));",
+                                    dq_string(&f.name)
                                 ));
                             } else {
                                 c.line(format!("if let Some(ref _v) = {} {{", p.name));
                                 c.indent();
                                 let s = self.form_val_expr(&p.ty, "_v");
                                 c.line(format!(
-                                    "form_pairs.push(format!(\"{}={{}}\", urlencode(&{s})));",
-                                    f.name
+                                    "form_pairs.push(format!(\"{{}}={{}}\", {}, urlencode(&{s})));",
+                                    dq_string(&f.name)
                                 ));
                                 c.dedent();
                                 c.line("}");
@@ -1750,10 +1775,10 @@ impl<'a> Rs<'a> {
         raw_name: &str,
         var: &str,
         ty: &TypeRef,
-        explode: bool,
+        delimiter: Option<&str>,
     ) {
         match &ty.kind {
-            TypeKind::Array(elem) if explode => {
+            TypeKind::Array(elem) if delimiter.is_none() => {
                 c.line(format!("for _item in {var}.iter() {{"));
                 c.indent();
                 let item_s = if elem.nullable && !matches!(elem.kind, TypeKind::Any) {
@@ -1770,6 +1795,20 @@ impl<'a> Rs<'a> {
                 ));
                 c.dedent();
                 c.line("}");
+            }
+            TypeKind::Array(elem) => {
+                let sep = delimiter.unwrap_or(",");
+                let elem_inner = self.param_to_string_expr(elem, "_x", true);
+                let elem_str = if elem.nullable && !matches!(elem.kind, TypeKind::Any) {
+                    format!("_e.as_ref().map(|_x| {elem_inner}).unwrap_or_default()")
+                } else {
+                    self.param_to_string_expr(elem, "_e", true)
+                };
+                c.line(format!(
+                    "query.push(({}.to_string(), {var}.iter().map(|_e| {elem_str}).collect::<Vec<_>>().join({})));",
+                    dq_string(raw_name),
+                    dq_string(sep)
+                ));
             }
             _ => {
                 let s = self.param_to_string_expr(ty, var, true);

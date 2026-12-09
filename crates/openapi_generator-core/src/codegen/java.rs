@@ -162,10 +162,12 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     }
 
     let groups = ir.operations_by_tag();
-    let api_names: BTreeMap<String, String> = groups
-        .keys()
-        .map(|tag| (tag.clone(), api_class_name(tag)))
-        .collect();
+    let mut used_api_classes: BTreeSet<String> = ctx.names.values().cloned().collect();
+    let mut api_names: BTreeMap<String, String> = BTreeMap::new();
+    for tag in groups.keys() {
+        let cls = dedupe(&api_class_name(tag), &mut used_api_classes);
+        api_names.insert(tag.clone(), cls);
+    }
     let api_enum_owners = ctx.api_enum_owners(&groups, &api_names);
 
     let mut operations = BTreeMap::new();
@@ -257,8 +259,9 @@ fn java_ident(raw: &str) -> String {
     if name.is_empty() {
         name = "value".to_string();
     }
-    if starts_with_digit(&name)
-        || JAVA_KEYWORDS.contains(&name.as_str())
+    if starts_with_digit(&name) {
+        name = format!("_{name}");
+    } else if JAVA_KEYWORDS.contains(&name.as_str())
         || JAVA_RECORD_FORBIDDEN.contains(&name.as_str())
     {
         name = format!("{name}_");
@@ -271,8 +274,9 @@ fn java_method_name(operation_id: &str) -> String {
     if name.is_empty() {
         name = "callOperation".to_string();
     }
-    if starts_with_digit(&name)
-        || JAVA_KEYWORDS.contains(&name.as_str())
+    if starts_with_digit(&name) {
+        name = format!("call{name}");
+    } else if JAVA_KEYWORDS.contains(&name.as_str())
         || JAVA_RECORD_FORBIDDEN.contains(&name.as_str())
         || matches!(name.as_str(), "getApiClient" | "setApiClient")
     {
@@ -971,7 +975,11 @@ impl<'a> JavaCtx<'a> {
             c.indent();
             c.line("switch (disc) {");
             c.indent();
+            let mut seen_disc = BTreeSet::new();
             for (val, target_model) in &d.mapping {
+                if !seen_disc.insert(val.clone()) {
+                    continue;
+                }
                 let m_sym = self.model_name(target_model);
                 c.line(format!(
                     "case {} -> {{ return new {jname}({m_sym}.fromJson(raw)); }}",
@@ -1072,7 +1080,10 @@ impl<'a> JavaCtx<'a> {
         used_params.insert("localVarBody".to_string());
         used_params.insert("localVarContentType".to_string());
         used_params.insert("localVarAuthNames".to_string());
+        used_params.insert("localVarForm".to_string());
         used_params.insert("localVarResponse".to_string());
+        used_params.insert("rawBody".to_string());
+        used_params.insert("parsed".to_string());
 
         struct JParam<'a> {
             name: String,
@@ -1193,12 +1204,15 @@ impl<'a> JavaCtx<'a> {
         for p in &jparams {
             if let JSlot::Param(raw) = p.slot {
                 if raw.location == ParamLocation::Query {
+                    let delim_lit = match raw.delimiter() {
+                        Some(sep) => dq_string(sep),
+                        None => "null".to_string(),
+                    };
                     c.line(format!("if ({} != null) {{", p.name));
                     c.line(format!(
-                        "    ApiClient.addQueryParam(localVarQueryParams, {}, {}, {});",
+                        "    ApiClient.addQueryParam(localVarQueryParams, {}, {}, {delim_lit});",
                         dq_string(&raw.name),
                         p.name,
-                        raw.explode
                     ));
                     c.line("}");
                 }
@@ -1915,29 +1929,37 @@ fn api_client_java(ctx: &JavaCtx, ir: &Ir) -> String {
     c.line("}");
     c.blank();
 
-    c.line("public static String paramToString(Object value) {");
+    c.line("public static String paramToString(Object value, String delimiter) {");
     c.line("    if (value == null) return \"\";");
     c.line("    if (value instanceof Collection<?> col) {");
     c.line("        List<String> parts = new ArrayList<>();");
     c.line("        for (Object item : col) parts.add(String.valueOf(item));");
-    c.line("        return String.join(\",\", parts);");
+    c.line("        return String.join(delimiter == null ? \",\" : delimiter, parts);");
     c.line("    }");
     c.line("    return String.valueOf(value);");
     c.line("}");
     c.blank();
+    c.line("public static String paramToString(Object value) {");
+    c.line("    return paramToString(value, \",\");");
+    c.line("}");
+    c.blank();
 
-    c.line("public static void addQueryParam(Map<String, List<String>> query, String key, Object value, boolean explode) {");
+    c.line("public static void addQueryParam(Map<String, List<String>> query, String key, Object value, String delimiter) {");
     c.line("    if (value == null) return;");
     c.line("    List<String> bucket = query.computeIfAbsent(key, k -> new ArrayList<>());");
     c.line("    if (value instanceof Collection<?> col) {");
-    c.line("        if (explode) {");
+    c.line("        if (delimiter == null) {");
     c.line("            for (Object item : col) { if (item != null) bucket.add(String.valueOf(item)); }");
     c.line("        } else {");
-    c.line("            bucket.add(paramToString(col));");
+    c.line("            bucket.add(paramToString(col, delimiter));");
     c.line("        }");
     c.line("    } else {");
     c.line("        bucket.add(String.valueOf(value));");
     c.line("    }");
+    c.line("}");
+    c.blank();
+    c.line("public static void addQueryParam(Map<String, List<String>> query, String key, Object value, boolean explode) {");
+    c.line("    addQueryParam(query, key, value, explode ? null : \",\");");
     c.line("}");
     c.blank();
 

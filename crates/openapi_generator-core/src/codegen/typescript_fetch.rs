@@ -91,17 +91,16 @@ pub fn generate(ir: &Ir, _opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     api_index.line("/* tslint:disable */");
     api_index.line("/* eslint-disable */");
     let groups = ir.operations_by_tag();
-    let api_names: BTreeMap<String, String> = groups
-        .keys()
-        .map(|tag| (tag.clone(), api_class_name(tag)))
-        .collect();
+    let api_names = plan_api_names(&groups, &ctx.names);
     let api_enum_owner = ctx.api_enum_owners(&groups, &api_names);
+    let all_plans = ctx.plan_all_api_operations(&groups, &api_names, &api_enum_owner);
     for (tag, ops) in &groups {
         let class = api_names
             .get(tag)
             .cloned()
             .unwrap_or_else(|| "DefaultApi".into());
-        let (content, methods) = ctx.api_file(&class, ops, &api_enum_owner);
+        let tag_plans = all_plans.get(tag).map(Vec::as_slice).unwrap_or(&[]);
+        let (content, methods) = ctx.api_file(&class, ops, tag_plans, &api_enum_owner);
         for (op_id, m) in methods {
             operations.insert(op_id, m);
         }
@@ -139,9 +138,30 @@ pub fn api_class_name(tag: &str) -> String {
     let p = pascal_case(tag);
     if p.is_empty() {
         "DefaultApi".to_string()
+    } else if starts_with_digit(&p) {
+        format!("Api{p}Api")
     } else {
         format!("{p}Api")
     }
+}
+
+/// Deterministic deduplicated mapping from tag -> API class name (avoiding collisions across
+/// tags and with generated model or runtime exports).
+pub(crate) fn plan_api_names(
+    groups: &BTreeMap<String, Vec<&Operation>>,
+    model_names: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let mut used: BTreeSet<String> = model_names
+        .values()
+        .cloned()
+        .chain(RUNTIME_EXPORTS.iter().map(|s| s.to_string()))
+        .collect();
+    let mut out = BTreeMap::new();
+    for tag in groups.keys() {
+        let sym = dedupe(&api_class_name(tag), &mut used);
+        out.insert(tag.clone(), sym);
+    }
+    out
 }
 
 /// Upstream method naming: camelize(operationId, lower) with reserved-word escaping.
@@ -749,11 +769,13 @@ impl<'a> Ts<'a> {
         self.header(&mut c);
         let mut refs = BTreeSet::new();
         let mut uses_map = false;
+        let mut enums: Vec<&InlineEnum> = Vec::new();
         for v in &u.variants {
             let mut r = Vec::new();
             v.model_refs(&mut r);
             refs.extend(r.into_iter().map(str::to_string));
             uses_map = uses_map || self.uses_map_values(v);
+            v.inline_enums(&mut enums);
         }
         if let Some(d) = &u.discriminator {
             refs.extend(d.mapping.iter().map(|(_, m)| m.clone()));
@@ -776,6 +798,29 @@ impl<'a> Ts<'a> {
                 self.runtime_module
             ));
         }
+        let mut foreign: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut own: BTreeMap<String, &InlineEnum> = BTreeMap::new();
+        for e in enums {
+            match self.enum_owner.get(&e.name) {
+                Some((owner, _)) if owner != ts_name => {
+                    foreign
+                        .entry(owner.clone())
+                        .or_default()
+                        .insert(e.name.clone());
+                }
+                _ => {
+                    own.insert(e.name.clone(), e);
+                }
+            }
+        }
+        for (owner, names) in &foreign {
+            let list: Vec<&str> = names.iter().map(String::as_str).collect();
+            let owner_stem = self.file_stem(owner);
+            c.line(format!(
+                "import {{ {} }} from './{owner_stem}';",
+                list.join(", ")
+            ));
+        }
         self.import_models(&mut c, &refs, ts_name, &object_variants);
         c.blank();
         c.line("/**");
@@ -794,13 +839,23 @@ impl<'a> Ts<'a> {
         match discriminated {
             Some(d) => {
                 let key = ts_key(&ts_property_name(&d.property));
-                let parts: Vec<String> = d
-                    .mapping
-                    .iter()
-                    .map(|(value, m)| {
-                        format!("{{ {key}: {} }} & {}", ts_string(value), self.model_name(m))
-                    })
-                    .collect();
+                let mut seen_parts = BTreeSet::new();
+                let mut parts: Vec<String> = Vec::new();
+                for (value, m) in &d.mapping {
+                    let part =
+                        format!("{{ {key}: {} }} & {}", ts_string(value), self.model_name(m));
+                    if seen_parts.insert(part.clone()) {
+                        parts.push(part);
+                    }
+                }
+                for v in &u.variants {
+                    if v.model_name().is_none() {
+                        let part = self.ts_type(v);
+                        if seen_parts.insert(part.clone()) {
+                            parts.push(part);
+                        }
+                    }
+                }
                 c.line(format!("export type {ts_name} = {};", parts.join(" | ")));
                 c.blank();
                 // Discriminated union narrowing type-guard helpers
@@ -823,7 +878,7 @@ impl<'a> Ts<'a> {
                     ));
                     c.indent();
                     c.line(format!(
-                        "return value != null && (value as any)[{}] === {};",
+                        "return value != null && typeof value === 'object' && (value as any)[{}] === {};",
                         ts_string(&prop_ident),
                         ts_string(value)
                     ));
@@ -846,13 +901,23 @@ impl<'a> Ts<'a> {
                 c.line("}");
             }
             None => {
-                let mut parts: Vec<String> = u.variants.iter().map(|v| self.ts_type(v)).collect();
-                parts.dedup();
+                let mut seen_parts = BTreeSet::new();
+                let mut parts: Vec<String> = Vec::new();
+                for v in &u.variants {
+                    let part = self.ts_type(v);
+                    if seen_parts.insert(part.clone()) {
+                        parts.push(part);
+                    }
+                }
                 if parts.is_empty() {
                     parts.push("any".into());
                 }
                 c.line(format!("export type {ts_name} = {};", parts.join(" | ")));
             }
+        }
+        for (ename, e) in &own {
+            c.blank();
+            self.enum_decl(&mut c, ename, &e.values, None);
         }
         c.blank();
         c.line(format!(
@@ -919,10 +984,13 @@ impl<'a> Ts<'a> {
             Some(d) => {
                 let key = ts_key(&ts_property_name(&d.property));
                 let access = if crate::naming::is_identifier(&key) {
-                    format!("value.{key}")
+                    format!("(value as any).{key}")
                 } else {
-                    format!("value[{key}]")
+                    format!("(value as any)[{key}]")
                 };
+                c.line("if (typeof value !== 'object') {");
+                c.line("    return value;");
+                c.line("}");
                 c.line(format!("switch ({access}) {{"));
                 c.indent();
                 for (value, m) in &d.mapping {
@@ -1052,41 +1120,59 @@ impl<'a> Ts<'a> {
     /// Compute the exact per-operation method name, request interface name (if the op takes
     /// parameters), and whether any parameter is required, matching `api_file` byte-for-byte.
     #[allow(clippy::type_complexity)]
-    pub(crate) fn plan_api_operations(
+    pub(crate) fn plan_all_api_operations(
         &self,
-        ops: &[&'a Operation],
-    ) -> Vec<(&'a Operation, String, Option<(String, bool)>)> {
-        let reserved: BTreeSet<String> = self
+        groups: &BTreeMap<String, Vec<&'a Operation>>,
+        api_names: &BTreeMap<String, String>,
+        api_enum_owner: &BTreeMap<String, (String, InlineEnum)>,
+    ) -> BTreeMap<String, Vec<(&'a Operation, String, Option<(String, bool)>)>> {
+        let mut used_ifaces: BTreeSet<String> = self
             .names
             .values()
             .cloned()
+            .chain(api_names.values().cloned())
+            .chain(self.enum_owner.keys().cloned())
+            .chain(api_enum_owner.keys().cloned())
             .chain(RUNTIME_EXPORTS.iter().map(|s| s.to_string()))
             .collect();
-        let mut used_methods = BTreeSet::new();
-        let mut out = Vec::with_capacity(ops.len());
-        for op in ops {
-            let method = dedupe(&method_name(&op.operation_id), &mut used_methods);
-            let pascal = pascal_case(&op.operation_id);
-            let mut iface = format!("{pascal}Request");
-            if reserved.contains(&iface) {
-                iface = format!("{pascal}OperationRequest");
+        let mut out = BTreeMap::new();
+        for (tag, ops) in groups {
+            let mut used_methods = BTreeSet::new();
+            let mut tag_plans = Vec::with_capacity(ops.len());
+            for op in ops {
+                let method = dedupe(&method_name(&op.operation_id), &mut used_methods);
+                let params = self.op_params(op);
+                let req_info = if params.is_empty() {
+                    None
+                } else {
+                    let mut pascal = pascal_case(&op.operation_id);
+                    if pascal.is_empty() {
+                        pascal = "Operation".to_string();
+                    } else if starts_with_digit(&pascal) {
+                        pascal = format!("Op{pascal}");
+                    }
+                    let base_iface = if used_ifaces.contains(&format!("{pascal}Request")) {
+                        format!("{pascal}OperationRequest")
+                    } else {
+                        format!("{pascal}Request")
+                    };
+                    let iface = dedupe(&base_iface, &mut used_ifaces);
+                    let has_required = params.iter().any(|p| p.required);
+                    Some((iface, has_required))
+                };
+                tag_plans.push((*op, method, req_info));
             }
-            let params = self.op_params(op);
-            let req_info = if params.is_empty() {
-                None
-            } else {
-                let has_required = params.iter().any(|p| p.required);
-                Some((iface, has_required))
-            };
-            out.push((*op, method, req_info));
+            out.insert(tag.clone(), tag_plans);
         }
         out
     }
 
+    #[allow(clippy::type_complexity)]
     fn api_file(
         &self,
         class: &str,
         ops: &[&'a Operation],
+        op_plans: &[(&'a Operation, String, Option<(String, bool)>)],
         api_enum_owner: &BTreeMap<String, (String, InlineEnum)>,
     ) -> (String, Vec<(String, String)>) {
         let mut c = Code::new("    ");
@@ -1174,22 +1260,13 @@ impl<'a> Ts<'a> {
         c.blank();
 
         // request interfaces
-        let reserved: BTreeSet<String> = self
-            .names
-            .values()
-            .cloned()
-            .chain(RUNTIME_EXPORTS.iter().map(|s| s.to_string()))
-            .collect();
-        let mut used_methods = BTreeSet::new();
-        let mut plans = Vec::new();
-        for op in ops {
-            let method = dedupe(&method_name(&op.operation_id), &mut used_methods);
-            let pascal = pascal_case(&op.operation_id);
-            let mut iface = format!("{pascal}Request");
-            if reserved.contains(&iface) {
-                iface = format!("{pascal}OperationRequest");
-            }
+        let mut plans = Vec::with_capacity(op_plans.len());
+        for (op, method, req_info) in op_plans {
             let params = self.op_params(op);
+            let iface = req_info
+                .as_ref()
+                .map(|(name, _)| name.clone())
+                .unwrap_or_default();
             if !params.is_empty() {
                 c.line(format!("export interface {iface} {{"));
                 c.indent();
@@ -1208,7 +1285,7 @@ impl<'a> Ts<'a> {
                 c.line("}");
                 c.blank();
             }
-            plans.push((op, method, iface, params));
+            plans.push((*op, method.clone(), iface, params));
         }
 
         c.line("/**");
@@ -1284,7 +1361,7 @@ impl<'a> Ts<'a> {
             if raw.location != ParamLocation::Query {
                 continue;
             }
-            let value = query_value(&p.ty, &rp(&p.name), raw.explode);
+            let value = query_value(&p.ty, &rp(&p.name), raw.collection_format());
             c.line(format!("if ({} != null) {{", rp(&p.name)));
             c.line(format!(
                 "    queryParameters[{}] = {value};",
@@ -1541,9 +1618,14 @@ impl<'a> Ts<'a> {
         c.blank();
         match op.success.as_ref().map(|s| (s.kind, s.ty.as_ref())) {
             Some((ResponseKind::Json, Some(t))) if self.needs_conv(t) => {
+                let conv = self.from_json(t, "jsonValue", 0);
+                let body = if t.nullable {
+                    format!("jsonValue == null ? jsonValue : {conv}")
+                } else {
+                    conv
+                };
                 c.line(format!(
-                    "return new runtime.JSONApiResponse(response, (jsonValue) => {});",
-                    self.from_json(t, "jsonValue", 0)
+                    "return new runtime.JSONApiResponse(response, (jsonValue) => {body});"
                 ));
             }
             Some((ResponseKind::Json, _)) => {
@@ -1623,12 +1705,15 @@ fn ts_literal(v: &EnumLiteral) -> String {
     }
 }
 
-fn query_value(t: &TypeRef, src: &str, explode: bool) -> String {
+fn query_value(t: &TypeRef, src: &str, collection_format: &str) -> String {
     match &t.kind {
         TypeKind::DateTime => format!("({src} as any).toISOString()"),
         TypeKind::Date => format!("({src} as any).toISOString().substring(0, 10)"),
-        TypeKind::Array(_) if !explode => {
-            format!("{src}!.join(runtime.COLLECTION_FORMATS[\"csv\"])")
+        TypeKind::Array(_) if collection_format != "multi" => {
+            format!(
+                "{src}!.join(runtime.COLLECTION_FORMATS[{}])",
+                ts_string(collection_format)
+            )
         }
         _ => src.to_string(),
     }

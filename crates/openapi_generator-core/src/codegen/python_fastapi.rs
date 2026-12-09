@@ -88,9 +88,10 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
     // APIs (APIRouter + abstract Base<Tag>Api per tag)
     let groups = ir.operations_by_tag();
     let mut used_api_mods = BTreeSet::new();
+    let mut used_api_cls: BTreeSet<String> = py.names.values().cloned().collect();
     let mut api_meta: BTreeMap<String, (String, String)> = BTreeMap::new();
     for tag in groups.keys() {
-        let cls = api_class_name(tag);
+        let cls = dedupe(&api_class_name(tag), &mut used_api_cls);
         let module = dedupe(&api_module_name(tag), &mut used_api_mods);
         api_meta.insert(tag.clone(), (cls, module));
     }
@@ -198,8 +199,21 @@ fn fastapi_param_name(raw: &str, is_path: bool, used: &mut BTreeSet<String>) -> 
     dedupe(&candidate, used)
 }
 
-fn security_dep_name(scheme_name: &str) -> String {
-    format!("get_token_{}", py_identifier(scheme_name))
+fn plan_security_dep_names(ir: &Ir) -> BTreeMap<String, String> {
+    let mut used = BTreeSet::new();
+    let mut out = BTreeMap::new();
+    for name in ir.security_schemes.keys() {
+        let fn_name = dedupe(&format!("get_token_{}", py_identifier(name)), &mut used);
+        out.insert(name.clone(), fn_name);
+    }
+    out
+}
+
+fn security_dep_name(ir: &Ir, scheme_name: &str) -> String {
+    plan_security_dep_names(ir)
+        .get(scheme_name)
+        .cloned()
+        .unwrap_or_else(|| format!("get_token_{}", py_identifier(scheme_name)))
 }
 
 fn security_api_file(py: &Py<'_>) -> String {
@@ -234,9 +248,14 @@ fn security_api_file(py: &Py<'_>) -> String {
     c.dedent();
     c.blank();
 
+    let dep_names = plan_security_dep_names(py.ir);
+    let mut used_vars = BTreeSet::new();
     for (name, scheme) in &py.ir.security_schemes {
-        let fn_name = security_dep_name(name);
-        let scheme_var = format!("_scheme_{}", py_identifier(name));
+        let fn_name = dep_names
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| format!("get_token_{}", py_identifier(name)));
+        let scheme_var = dedupe(&format!("_scheme_{}", py_identifier(name)), &mut used_vars);
         match scheme {
             SecurityScheme::Bearer { .. } => {
                 c.line(format!("{scheme_var} = HTTPBearer(auto_error=False)"));
@@ -525,7 +544,7 @@ fn emit_tag_api_files(
             if py.ir.security_schemes.contains_key(sec_name) {
                 let sec_param =
                     fastapi_param_name(&format!("token_{sec_name}"), false, &mut used_params);
-                let dep = security_dep_name(sec_name);
+                let dep = security_dep_name(py.ir, sec_name);
                 params.push(FastApiParamPlan {
                     py_name: sec_param,
                     type_ann: "_t.Optional[TokenModel]".to_string(),
@@ -676,7 +695,7 @@ fn emit_tag_api_files(
     if !used_security.is_empty() {
         let mut sec_syms = vec!["TokenModel".to_string()];
         for s in &used_security {
-            sec_syms.push(security_dep_name(s));
+            sec_syms.push(security_dep_name(py.ir, s));
         }
         router.line(format!(
             "from {}.security_api import {}",

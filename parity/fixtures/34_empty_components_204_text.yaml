@@ -1,0 +1,63 @@
+openapi: 3.0.3
+info:
+  title: Empty Components & Edge Responses
+  description: Specification with empty components ({}), 204 No Content, text/plain request & response, and nullable top-level array response.
+  version: 1.0.0
+paths:
+  /ping:
+    get:
+      operationId: pingText
+      tags: [health]
+      responses:
+        '200':
+          description: Plain text pong
+          content:
+            text/plain:
+              schema:
+                type: string
+  /echo:
+    post:
+      operationId: echoPlainText
+      tags: [health]
+      requestBody:
+        required: true
+        content:
+          text/plain:
+            schema:
+              type: string
+      responses:
+        '200':
+          description: Echoed text
+          content:
+            text/plain:
+              schema:
+                type: string
+  /sessions/{id}:
+    delete:
+      operationId: revokeSession
+      tags: [health]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: No Content
+  /nullable-dates:
+    get:
+      operationId: listNullableDates
+      tags: [health]
+      responses:
+        '200':
+          description: Nullable array of timestamps
+          content:
+            application/json:
+              schema:
+                type: array
+                nullable: true
+                items:
+                  type: string
+                  format: date-time
+components: {}

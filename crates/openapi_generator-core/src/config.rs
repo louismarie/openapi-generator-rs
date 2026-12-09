@@ -76,7 +76,10 @@ impl TemplateOverrides {
         let mut extra_files = BTreeMap::new();
         let files_dir = dir.join("files");
         if files_dir.is_dir() {
-            collect_template_files(&files_dir, &files_dir, &mut extra_files)?;
+            let canonical_files = fs::canonicalize(&files_dir).map_err(|e| {
+                GeneratorError::Io(format!("failed to access `{}`: {e}", files_dir.display()))
+            })?;
+            collect_template_files(&canonical_files, &canonical_files, &mut extra_files)?;
         }
 
         Ok(TemplateOverrides {
@@ -104,9 +107,15 @@ fn collect_template_files(
     paths.sort();
 
     for path in paths {
-        if path.is_dir() {
-            collect_template_files(root, &path, out)?;
-        } else if path.is_file() {
+        let canonical = fs::canonicalize(&path).map_err(|e| {
+            GeneratorError::Io(format!("failed to access `{}`: {e}", path.display()))
+        })?;
+        if !canonical.starts_with(root) {
+            return Err(GeneratorError::PathTraversal(path.display().to_string()));
+        }
+        if canonical.is_dir() {
+            collect_template_files(root, &canonical, out)?;
+        } else if canonical.is_file() {
             let rel = path.strip_prefix(root).map_err(|e| {
                 GeneratorError::Io(format!(
                     "failed to strip prefix on `{}`: {e}",
@@ -736,10 +745,10 @@ pub(crate) fn apply_template_overrides(
     ir: &Ir,
     target: Target,
     opts: &GeneratorOptions,
-) {
+) -> Result<()> {
     let overrides = &opts.template_overrides;
     if overrides.is_empty() {
-        return;
+        return Ok(());
     }
 
     let rendered_header = overrides
@@ -805,8 +814,10 @@ pub(crate) fn apply_template_overrides(
     }
 
     for (rel, content) in extra_rendered {
+        crate::validate_output_rel_path(&rel)?;
         sdk.files.insert(rel, content);
     }
+    Ok(())
 }
 
 fn norm_global_key(k: &str) -> String {

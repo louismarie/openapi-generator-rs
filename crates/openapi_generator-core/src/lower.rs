@@ -513,10 +513,34 @@ impl<'a> Lower<'a> {
                     deprecated: bool_field(pschema, "deprecated"),
                     description: str_field(pschema, "description").map(str::to_string),
                 };
-                if !acc.props.contains_key(pname) {
+                let has_explicit_type = pschema.as_object().is_some_and(|o| {
+                    o.contains_key("$ref")
+                        || o.contains_key("type")
+                        || o.contains_key("properties")
+                        || o.contains_key("additionalProperties")
+                        || o.contains_key("items")
+                        || o.contains_key("enum")
+                        || o.contains_key("allOf")
+                        || o.contains_key("oneOf")
+                        || o.contains_key("anyOf")
+                });
+                if let Some((prev_ty, prev_meta)) = acc.props.get(pname).cloned() {
+                    let merged_ty = if !has_explicit_type && matches!(ty.kind, TypeKind::Any) {
+                        prev_ty.nullable(ty.nullable)
+                    } else {
+                        ty
+                    };
+                    let merged_meta = PropMeta {
+                        read_only: prev_meta.read_only || meta.read_only,
+                        write_only: prev_meta.write_only || meta.write_only,
+                        deprecated: prev_meta.deprecated || meta.deprecated,
+                        description: meta.description.or(prev_meta.description),
+                    };
+                    acc.props.insert(pname.clone(), (merged_ty, merged_meta));
+                } else {
                     acc.order.push(pname.clone());
+                    acc.props.insert(pname.clone(), (ty, meta));
                 }
-                acc.props.insert(pname.clone(), (ty, meta));
             }
         }
         if let Some(req) = schema.get("required").and_then(Value::as_array) {
@@ -543,6 +567,9 @@ impl<'a> Lower<'a> {
         let mut base = pascal_case(base);
         if base.is_empty() {
             base = "InlineModel".to_string();
+        }
+        if base.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+            base = format!("Model{base}");
         }
         let name = dedupe(&base, &mut self.taken);
         if !self.building.insert(name.clone()) {
@@ -607,8 +634,14 @@ impl<'a> Lower<'a> {
         if let Some(values) = non_empty_array(schema, "enum") {
             let (vals, has_null) = enum_literals(values);
             if !vals.is_empty() {
+                let mut ename = pascal_case(&hint.enumeration);
+                if ename.is_empty() {
+                    ename = "InlineEnum".to_string();
+                } else if ename.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                    ename = format!("Enum{ename}");
+                }
                 let e = InlineEnum {
-                    name: pascal_case(&hint.enumeration),
+                    name: ename,
                     values: EnumModel {
                         base: enum_base(schema, &vals),
                         values: vals,
@@ -895,10 +928,11 @@ impl<'a> Lower<'a> {
                 Some(s) => self.schema_type(s, &hint, 1)?,
                 None => TypeRef::new(TypeKind::String),
             };
+            let style = str_field(p, "style").map(str::to_string);
             let explode = p
                 .get("explode")
                 .and_then(Value::as_bool)
-                .unwrap_or(!matches!(str_field(p, "style"), Some(s) if s != "form"));
+                .unwrap_or(!matches!(style.as_deref(), Some(s) if s != "form"));
             params.push(Parameter {
                 name: name.to_string(),
                 location,
@@ -907,6 +941,7 @@ impl<'a> Lower<'a> {
                 description: str_field(p, "description").map(str::to_string),
                 deprecated: bool_field(p, "deprecated"),
                 explode,
+                style,
             });
         }
 
