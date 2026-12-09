@@ -6,9 +6,9 @@
 //! Pure Rust OpenAPI 3.0 / 3.1 / Swagger 2.0 engine: YAML/JSON loading, multi-file and
 //! JSON-Pointer `$ref` resolution with cycle detection and path-traversal sandboxing, a
 //! language-neutral IR, validation, breaking-change diffing, built-in OpenAPI mock server, and
-//! ten production SDK & server generators (`typescript-fetch`, `typescript-axios`,
-//! `typescript-tanstack-query`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`, `java`,
-//! `php`).
+//! twelve production SDK & server generators (`typescript-fetch`, `typescript-axios`,
+//! `typescript-tanstack-query`, `typescript-zod`, `python`, `go`, `go-server`, `rust`,
+//! `rust-axum`, `python-fastapi`, `java`, `php`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
@@ -54,8 +54,10 @@ pub enum Target {
     TypescriptFetch,
     TypescriptAxios,
     TypescriptTanstackQuery,
+    TypescriptZod,
     Python,
     Go,
+    GoServer,
     Rust,
     RustAxum,
     PythonFastapi,
@@ -64,12 +66,14 @@ pub enum Target {
 }
 
 impl Target {
-    pub const ALL: [Target; 10] = [
+    pub const ALL: [Target; 12] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
         Target::TypescriptTanstackQuery,
+        Target::TypescriptZod,
         Target::Python,
         Target::Go,
+        Target::GoServer,
         Target::Rust,
         Target::RustAxum,
         Target::PythonFastapi,
@@ -82,8 +86,10 @@ impl Target {
             Target::TypescriptFetch => "typescript-fetch",
             Target::TypescriptAxios => "typescript-axios",
             Target::TypescriptTanstackQuery => "typescript-tanstack-query",
+            Target::TypescriptZod => "typescript-zod",
             Target::Python => "python",
             Target::Go => "go",
+            Target::GoServer => "go-server",
             Target::Rust => "rust",
             Target::RustAxum => "rust-axum",
             Target::PythonFastapi => "python-fastapi",
@@ -103,10 +109,16 @@ impl Target {
             Target::TypescriptTanstackQuery => {
                 "TypeScript TanStack Query v5 hooks (use*Query, use*Mutation, deterministic queryKeys) layered on typescript-fetch"
             }
+            Target::TypescriptZod => {
+                "TypeScript Zod v3/v4 runtime validation schemas (z.object/z.enum/z.union/z.tuple/z.lazy) + inferred types"
+            }
             Target::Python => {
                 "Python 3 client with @dataclass or Pydantic v2 models and a stdlib urllib transport"
             }
             Target::Go => "Go client with typed structs, enum constants and a net/http transport",
+            Target::GoServer => {
+                "Go 1.22+ net/http server with pattern ServeMux router, servicer interfaces, JSON decoder/validator & typed errors"
+            }
             Target::Rust => {
                 "Rust client with serde models, typed API structs and reqwest-compatible transport"
             }
@@ -133,8 +145,10 @@ impl Target {
             | "tanstack-query"
             | "react-query"
             | "ts-tanstack-query" => Ok(Target::TypescriptTanstackQuery),
+            "typescript-zod" | "ts-zod" | "zod" => Ok(Target::TypescriptZod),
             "python" | "py" => Ok(Target::Python),
             "go" | "golang" => Ok(Target::Go),
+            "go-server" | "golang-server" | "go-http-server" => Ok(Target::GoServer),
             "rust" | "rs" => Ok(Target::Rust),
             "rust-axum" | "axum" => Ok(Target::RustAxum),
             "python-fastapi" | "fastapi" => Ok(Target::PythonFastapi),
@@ -290,8 +304,10 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::TypescriptFetch => codegen::typescript_fetch::generate(ir, opts),
         Target::TypescriptAxios => codegen::typescript_axios::generate(ir, opts),
         Target::TypescriptTanstackQuery => codegen::typescript_tanstack_query::generate(ir, opts),
+        Target::TypescriptZod => codegen::typescript_zod::generate(ir, opts),
         Target::Python => codegen::python::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
+        Target::GoServer => codegen::go_server::generate(ir, opts),
         Target::Rust => codegen::rust_client::generate(ir, opts),
         Target::RustAxum => codegen::rust_axum::generate(ir, opts),
         Target::PythonFastapi => codegen::python_fastapi::generate(ir, opts),

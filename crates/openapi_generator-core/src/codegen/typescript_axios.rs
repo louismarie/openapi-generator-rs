@@ -137,6 +137,22 @@ fn configuration_file(ts: &Ts) -> String {
     c.line("return mime !== null && (jsonMime.test(mime) || mime.toLowerCase() === 'application/json-patch+json');");
     c.dedent();
     c.line("}");
+    c.blank();
+    c.line("public static withBearerAuth(token: string | (() => string | Promise<string>), basePath?: string): Configuration {");
+    c.line("    return new Configuration({ basePath, accessToken: typeof token === 'function' ? () => token() : token });");
+    c.line("}");
+    c.blank();
+    c.line("public static withApiKey(apiKey: string | ((name: string) => string | Promise<string>), basePath?: string): Configuration {");
+    c.line("    return new Configuration({ basePath, apiKey });");
+    c.line("}");
+    c.blank();
+    c.line("public static withBasicAuth(username: string, password: string, basePath?: string): Configuration {");
+    c.line("    return new Configuration({ basePath, username, password });");
+    c.line("}");
+    c.blank();
+    c.line("public static withOAuth2(token: string | ((name?: string, scopes?: string[]) => string | Promise<string>), basePath?: string): Configuration {");
+    c.line("    return new Configuration({ basePath, accessToken: token });");
+    c.line("}");
     c.dedent();
     c.line("}");
     c.finish()
@@ -547,7 +563,7 @@ fn emit_operation(ts: &Ts, c: &mut Code, op: &Operation, method: &str) {
                 ));
                 c.line("    : await this.configuration.accessToken;");
                 c.line("if (tokenValue) {");
-                c.line("    localVarHeaderParameter['Authorization'] = tokenValue;");
+                c.line("    localVarHeaderParameter['Authorization'] = tokenValue.startsWith('Bearer ') ? tokenValue : `Bearer ${tokenValue}`;");
                 c.line("}");
                 c.dedent();
                 c.line("}");

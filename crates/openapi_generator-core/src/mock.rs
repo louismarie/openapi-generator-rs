@@ -627,7 +627,16 @@ impl MockEngine {
         match ty {
             Some("object") => self.synthesize_object(schema, depth, active_refs),
             Some("array") => {
-                if let Some(items) = schema.get("items") {
+                if let Some(prefix_items) = schema.get("prefixItems").and_then(Value::as_array) {
+                    if depth >= 10 {
+                        return Value::Array(Vec::new());
+                    }
+                    let elems: Vec<Value> = prefix_items
+                        .iter()
+                        .map(|it| self.synthesize_schema(it, prop_name, depth + 1, active_refs))
+                        .collect();
+                    Value::Array(elems)
+                } else if let Some(items) = schema.get("items") {
                     if depth >= 10 {
                         return Value::Array(Vec::new());
                     }
@@ -642,14 +651,21 @@ impl MockEngine {
                 }
             }
             Some("integer") => {
-                let min = schema.get("minimum").and_then(Value::as_i64).unwrap_or(1);
+                let min = schema
+                    .get("exclusiveMinimum")
+                    .and_then(Value::as_i64)
+                    .map(|v| v.saturating_add(1))
+                    .or_else(|| schema.get("minimum").and_then(Value::as_i64))
+                    .unwrap_or(1);
                 let val = if min > 0 { min } else { 1 };
                 json!(val)
             }
             Some("number") => {
                 let min = schema
-                    .get("minimum")
+                    .get("exclusiveMinimum")
                     .and_then(Value::as_f64)
+                    .map(|v| v + 0.5)
+                    .or_else(|| schema.get("minimum").and_then(Value::as_f64))
                     .unwrap_or(12.5);
                 let val = if min > 0.0 { min } else { 12.5 };
                 json!(val)

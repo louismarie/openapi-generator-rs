@@ -60,7 +60,7 @@ pub fn load_spec_from_path(path: &Path, opts: &LoadOptions) -> Result<Value> {
         .cache
         .insert(canonical_entry.clone(), root_doc.clone());
 
-    // Pre-populate root component schema names so hoisted external schemas never collide.
+    // Pre-populate root component schema & `$defs` names so hoisted external schemas never collide.
     if let Some(schemas) = root_doc
         .get("components")
         .and_then(|c| c.get("schemas"))
@@ -68,6 +68,11 @@ pub fn load_spec_from_path(path: &Path, opts: &LoadOptions) -> Result<Value> {
         .or_else(|| root_doc.get("definitions").and_then(Value::as_object))
     {
         for k in schemas.keys() {
+            bundler.used_schema_names.insert(k.clone());
+        }
+    }
+    if let Some(defs) = root_doc.get("$defs").and_then(Value::as_object) {
+        for k in defs.keys() {
             bundler.used_schema_names.insert(k.clone());
         }
     }
@@ -458,7 +463,9 @@ fn next_context(cur: Ctx, key: &str) -> Ctx {
     match key {
         "schema"
         | "schemas"
+        | "$defs"
         | "items"
+        | "prefixItems"
         | "additionalProperties"
         | "allOf"
         | "oneOf"

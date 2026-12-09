@@ -30,7 +30,7 @@ enum Command {
         #[arg(short = 'i', long = "input-spec")]
         input: Option<PathBuf>,
 
-        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`).
+        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `python`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`).
         #[arg(short = 'g', long = "generator-name")]
         generator: Option<String>,
 
@@ -121,11 +121,38 @@ enum Command {
         short: bool,
     },
 
-    /// Validate an OpenAPI 3.0 / 3.1 specification.
-    Validate {
-        /// Path to the OpenAPI specification file (YAML or JSON).
+    /// Bundle a multi-file OpenAPI 3.0 / 3.1 / Swagger 2.0 specification into a single self-contained YAML or JSON file (strict path confinement blocks `../` escapes by default).
+    Bundle {
+        /// Path to the entry OpenAPI specification file (positional).
+        #[arg(value_name = "SPEC")]
+        spec: Option<PathBuf>,
+
+        /// Path to the entry OpenAPI specification file (`-i` / `--input-spec`).
         #[arg(short = 'i', long = "input-spec")]
-        input: PathBuf,
+        input: Option<PathBuf>,
+
+        /// Output file path (`.yaml`, `.yml`, or `.json`). Prints to stdout if omitted.
+        #[arg(short = 'o', long = "output")]
+        output: Option<PathBuf>,
+
+        /// Output format override (`yaml` or `json`). Inferred from `-o` extension when omitted.
+        #[arg(long)]
+        format: Option<String>,
+
+        /// Allow relative `$ref` files outside the entry specification's directory.
+        #[arg(long = "allow-outside-root")]
+        allow_outside_root: bool,
+    },
+
+    /// Validate an OpenAPI 3.0 / 3.1 specification (strict schema, operationId, $ref & duplicate-route linter).
+    Validate {
+        /// Path to the OpenAPI specification file (positional).
+        #[arg(value_name = "SPEC")]
+        spec: Option<PathBuf>,
+
+        /// Path to the OpenAPI specification file (`-i` / `--input-spec`).
+        #[arg(short = 'i', long = "input-spec")]
+        input: Option<PathBuf>,
 
         /// Allow relative `$ref` files outside the entry specification's directory.
         #[arg(long = "allow-outside-root")]
@@ -375,9 +402,80 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         Command::Version => {
             println!(
-                "openapi-generator-rs {} (Swagger 2.0 + OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, typescript-tanstack-query, python, go, rust, rust-axum, python-fastapi, java, php)",
+                "openapi-generator-rs {} (Swagger 2.0 + OpenAPI 3.0/3.1; targets: typescript-fetch, typescript-axios, typescript-tanstack-query, typescript-zod, python, go, go-server, rust, rust-axum, python-fastapi, java, php)",
                 env!("CARGO_PKG_VERSION")
             );
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Bundle {
+            spec,
+            input,
+            output,
+            format,
+            allow_outside_root,
+        } => {
+            let entry = input.or(spec).ok_or_else(|| {
+                "missing input specification — pass `bundle <spec> -o <out.yaml|json>` or `-i <spec>`".to_string()
+            })?;
+            let load_opts = LoadOptions {
+                allow_outside_root,
+                ..LoadOptions::default()
+            };
+            let bundled = load_spec_from_path(&entry, &load_opts).map_err(|e| e.to_string())?;
+            let fmt = match format.as_deref() {
+                Some(f) => f.trim().to_ascii_lowercase(),
+                None => match output
+                    .as_deref()
+                    .and_then(|p| p.extension())
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
+                {
+                    Some("json") => "json".to_string(),
+                    Some("yaml") | Some("yml") => "yaml".to_string(),
+                    _ => match entry
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .as_deref()
+                    {
+                        Some("json") => "json".to_string(),
+                        _ => "yaml".to_string(),
+                    },
+                },
+            };
+            let rendered = match fmt.as_str() {
+                "json" => {
+                    serde_json::to_string_pretty(&bundled)
+                        .map_err(|e| format!("failed to serialize bundled JSON: {e}"))?
+                        + "\n"
+                }
+                "yaml" | "yml" => serde_yaml::to_string(&bundled)
+                    .map_err(|e| format!("failed to serialize bundled YAML: {e}"))?,
+                other => {
+                    return Err(format!(
+                        "unsupported --format `{other}` (expected `yaml` or `json`)"
+                    ));
+                }
+            };
+            if let Some(out_path) = output {
+                if let Some(parent) = out_path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        fs::create_dir_all(parent).map_err(|e| {
+                            format!("failed to create directory `{}`: {e}", parent.display())
+                        })?;
+                    }
+                }
+                fs::write(&out_path, rendered)
+                    .map_err(|e| format!("failed to write `{}`: {e}", out_path.display()))?;
+                println!(
+                    "Bundled `{}` -> `{}` ({fmt}).",
+                    entry.display(),
+                    out_path.display()
+                );
+            } else {
+                print!("{rendered}");
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Mock {
@@ -428,10 +526,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             }
         }
         Command::Validate {
+            spec,
             input,
             allow_outside_root,
             recommend,
         } => {
+            let input = input.or(spec).ok_or_else(|| {
+                "missing input specification — pass `validate <spec>` or `validate -i <spec>`"
+                    .to_string()
+            })?;
             let load_opts = LoadOptions {
                 allow_outside_root,
                 ..LoadOptions::default()

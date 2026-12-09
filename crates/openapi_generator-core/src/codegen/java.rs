@@ -452,6 +452,7 @@ impl<'a> JavaCtx<'a> {
                 "java.util.List<{}>",
                 self.java_type(inner, in_api, api_enum_owners)
             ),
+            TypeKind::Tuple(_) => "java.util.List<Object>".to_string(),
             TypeKind::Map(inner) => format!(
                 "java.util.Map<String, {}>",
                 self.java_type(inner, in_api, api_enum_owners)
@@ -481,6 +482,12 @@ impl<'a> JavaCtx<'a> {
                     "String".to_string()
                 }
             }
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(_) => "String".to_string(),
+                EnumLiteral::Int(_) => "Long".to_string(),
+                EnumLiteral::Num(_) => "Double".to_string(),
+                EnumLiteral::Bool(_) => "Boolean".to_string(),
+            },
         }
     }
 
@@ -539,11 +546,18 @@ impl<'a> JavaCtx<'a> {
                     self.decode_json_expr(inner, &item_var, in_api, api_enum_owners, depth + 1);
                 format!("{js}.asTypedList({expr}, {item_var} -> {inner_conv})")
             }
+            TypeKind::Tuple(_) => format!("{js}.asTypedList({expr}, {item_var} -> {item_var})"),
             TypeKind::Map(inner) => {
                 let inner_conv =
                     self.decode_json_expr(inner, &item_var, in_api, api_enum_owners, depth + 1);
                 format!("{js}.asTypedMap({expr}, {item_var} -> {inner_conv})")
             }
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(_) => format!("{js}.asString({expr})"),
+                EnumLiteral::Int(_) => format!("{js}.asLong({expr})"),
+                EnumLiteral::Num(_) => format!("{js}.asDouble({expr})"),
+                EnumLiteral::Bool(_) => format!("{js}.asBoolean({expr})"),
+            },
         }
     }
 

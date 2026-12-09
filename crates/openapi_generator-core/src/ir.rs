@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Ir {
     pub openapi: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json_schema_dialect: Option<String>,
     pub title: String,
     pub version: String,
     pub description: Option<String>,
@@ -126,10 +128,61 @@ pub struct Discriminator {
     pub mapping: Vec<(String, String)>,
 }
 
+/// JSON Schema 2020-12 / OpenAPI 3.0 & 3.1 validation and content metadata attached to a type.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct SchemaConstraints {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_length: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_length: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minimum: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_minimum: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclusive_maximum: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_items: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_items: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unique_items: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_media_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_encoding: Option<String>,
+}
+
+impl SchemaConstraints {
+    pub fn is_empty(&self) -> bool {
+        self.min_length.is_none()
+            && self.max_length.is_none()
+            && self.pattern.is_none()
+            && self.minimum.is_none()
+            && self.maximum.is_none()
+            && self.exclusive_minimum.is_none()
+            && self.exclusive_maximum.is_none()
+            && self.min_items.is_none()
+            && self.max_items.is_none()
+            && !self.unique_items
+            && self.format.is_none()
+            && self.content_media_type.is_none()
+            && self.content_encoding.is_none()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct TypeRef {
     pub kind: TypeKind,
     pub nullable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub constraints: Option<Box<SchemaConstraints>>,
 }
 
 impl TypeRef {
@@ -137,12 +190,24 @@ impl TypeRef {
         TypeRef {
             kind,
             nullable: false,
+            constraints: None,
         }
     }
 
     pub fn nullable(mut self, nullable: bool) -> Self {
         self.nullable = self.nullable || nullable;
         self
+    }
+
+    pub fn with_constraints(mut self, constraints: SchemaConstraints) -> Self {
+        if !constraints.is_empty() {
+            self.constraints = Some(Box::new(constraints));
+        }
+        self
+    }
+
+    pub fn constraints_ref(&self) -> Option<&SchemaConstraints> {
+        self.constraints.as_deref()
     }
 
     pub fn any() -> Self {
@@ -164,11 +229,16 @@ impl TypeRef {
         }
     }
 
-    /// Visit every inline enum reachable from this type (arrays/maps included).
+    /// Visit every inline enum reachable from this type (arrays/maps/tuples included).
     pub fn inline_enums<'a>(&'a self, out: &mut Vec<&'a InlineEnum>) {
         match &self.kind {
             TypeKind::Enum(e) => out.push(e),
             TypeKind::Array(inner) | TypeKind::Map(inner) => inner.inline_enums(out),
+            TypeKind::Tuple(items) => {
+                for item in items {
+                    item.inline_enums(out);
+                }
+            }
             _ => {}
         }
     }
@@ -178,6 +248,11 @@ impl TypeRef {
         match &self.kind {
             TypeKind::Model(n) => out.push(n),
             TypeKind::Array(inner) | TypeKind::Map(inner) => inner.model_refs(out),
+            TypeKind::Tuple(items) => {
+                for item in items {
+                    item.model_refs(out);
+                }
+            }
             _ => {}
         }
     }
@@ -205,12 +280,16 @@ pub enum TypeKind {
     /// Free-form JSON object (`type: object` without properties).
     FreeFormObject,
     Array(Box<TypeRef>),
+    /// Fixed-length tuple (`prefixItems` in JSON Schema 2020-12 / OpenAPI 3.1).
+    Tuple(Vec<TypeRef>),
     /// `additionalProperties`-typed dictionary keyed by string.
     Map(Box<TypeRef>),
     /// Reference to a generated model.
     Model(String),
     /// Enum declared inline on a property / parameter.
     Enum(Box<InlineEnum>),
+    /// Constant literal value (`const` in JSON Schema 2020-12 / OpenAPI 3.1).
+    Const(EnumLiteral),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]

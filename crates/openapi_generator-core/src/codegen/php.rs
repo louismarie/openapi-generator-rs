@@ -448,13 +448,22 @@ impl<'a> PhpCtx<'a> {
             TypeKind::Boolean => "bool".to_string(),
             TypeKind::Date | TypeKind::DateTime => "\\DateTimeImmutable".to_string(),
             TypeKind::Any => "mixed".to_string(),
-            TypeKind::FreeFormObject | TypeKind::Array(_) | TypeKind::Map(_) => "array".to_string(),
+            TypeKind::FreeFormObject
+            | TypeKind::Array(_)
+            | TypeKind::Tuple(_)
+            | TypeKind::Map(_) => "array".to_string(),
             TypeKind::Model(m) => self.model_fqcn(m),
             TypeKind::Enum(e) => match e.values.base {
                 EnumBase::String => "string".to_string(),
                 EnumBase::Integer => "int".to_string(),
                 EnumBase::Number => "float".to_string(),
                 EnumBase::Boolean => "bool".to_string(),
+            },
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(_) => "string".to_string(),
+                EnumLiteral::Int(_) => "int".to_string(),
+                EnumLiteral::Num(_) => "float".to_string(),
+                EnumLiteral::Bool(_) => "bool".to_string(),
             },
         }
     }
@@ -513,6 +522,7 @@ impl<'a> PhpCtx<'a> {
                     "(is_array({expr}) ? array_values(array_map(static fn (mixed {v}): mixed => {conv}, {expr})) : [])"
                 )
             }
+            TypeKind::Tuple(_) => format!("(is_array({expr}) ? array_values({expr}) : [])"),
             TypeKind::Map(val) => {
                 let v = format!("$val{depth}");
                 let conv = self.hydrate_expr(val, &v, false, depth + 1);
@@ -520,6 +530,12 @@ impl<'a> PhpCtx<'a> {
                     "(is_array({expr}) ? array_map(static fn (mixed {v}): mixed => {conv}, {expr}) : [])"
                 )
             }
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(_) => format!("(string) {expr}"),
+                EnumLiteral::Int(_) => format!("(int) {expr}"),
+                EnumLiteral::Num(_) => format!("(float) {expr}"),
+                EnumLiteral::Bool(_) => format!("(bool) {expr}"),
+            },
         };
         if nullable && !matches!(t.kind, TypeKind::Any) {
             format!("({expr} === null ? null : {inner})")
@@ -1158,12 +1174,22 @@ impl<'a> PhpCtx<'a> {
                 "new \\DateTimeImmutable('1970-01-01T00:00:00Z')".to_string()
             }
             TypeKind::Any => "null".to_string(),
-            TypeKind::FreeFormObject | TypeKind::Array(_) | TypeKind::Map(_) => "[]".to_string(),
+            TypeKind::FreeFormObject
+            | TypeKind::Array(_)
+            | TypeKind::Tuple(_)
+            | TypeKind::Map(_) => "[]".to_string(),
             TypeKind::Enum(e) => match e.values.base {
                 EnumBase::Integer => "0".to_string(),
                 EnumBase::Number => "0.0".to_string(),
                 EnumBase::Boolean => "false".to_string(),
                 EnumBase::String => "''".to_string(),
+            },
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(s) => php_string(s),
+                EnumLiteral::Int(i) => i.to_string(),
+                EnumLiteral::Num(n) => n.clone(),
+                EnumLiteral::Bool(true) => "true".to_string(),
+                EnumLiteral::Bool(false) => "false".to_string(),
             },
             TypeKind::Model(m) => {
                 let fqcn = self.model_fqcn(m);

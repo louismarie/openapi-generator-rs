@@ -632,6 +632,26 @@ pub fn run_runtime_contract_suite(
         });
     }
 
+    // 8. Generated `go-server` (Go 1.22+ net/http ServeMux) <-> generated `typescript-fetch` &
+    //    `python` clients live wire interop!
+    if let Some(tsc) = tsc_bin {
+        results.push(run_go_server_client_server_interop_live(
+            &tmp_root,
+            tsc,
+            local_go,
+            docker_go_img,
+        ));
+    } else {
+        results.push(RuntimeTestResult {
+            suite: "petstore-go-server<->clients".to_string(),
+            target: "go-server<->ts+py".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "tsc not available for go-server client<->server interop test".to_string(),
+        });
+    }
+
     results
 }
 
@@ -3342,6 +3362,619 @@ fn rust_sdks_roundtrip_against_builtin_openapi_mock_server() {
             requests_verified: 14,
             elapsed_ms,
             detail: format!("failed to invoke cargo test for mock runner: {e}"),
+        },
+    }
+}
+
+/// 8th live runtime suite: compiles and runs a real generated `go-server` (Go 1.22+ `net/http`
+/// pattern `ServeMux`) binary implementing `PetAPIServicer` + `StoreAPIServicer`, then drives it
+/// live over HTTP from BOTH the generated `typescript-fetch` client (Node) AND `python` client!
+fn run_go_server_client_server_interop_live(
+    tmp_root: &Path,
+    tsc: &Path,
+    local_go: bool,
+    docker_go_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-go-server<->clients".to_string();
+    let target_label = "go-server<->ts+py".to_string();
+
+    if !local_go && docker_go_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "neither local `go` nor Docker golang image available".to_string(),
+        };
+    }
+
+    let base_dir = tmp_root.join("interop-go-server-ts-py");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let go_srv_pkg_dir = base_dir.join("petserver");
+    let ts_src = base_dir.join("ts-src");
+    let ts_dist = base_dir.join("ts-dist");
+    let py_dir = base_dir.join("py-client");
+
+    let mut go_props = BTreeMap::new();
+    go_props.insert(
+        "moduleName".to_string(),
+        "example.com/interop/petserver".to_string(),
+    );
+    let go_opts = GeneratorOptions {
+        package_name: Some("petserver".to_string()),
+        additional_properties: go_props,
+        ..GeneratorOptions::default()
+    };
+    let default_opts = GeneratorOptions::default();
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::GoServer,
+        &go_opts,
+        &go_srv_pkg_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::TypescriptFetch,
+            &default_opts,
+            &ts_src,
+        )
+    })
+    .and_then(|_| compile_ts_to_cjs(&ts_src, &ts_dist, tsc))
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::Python,
+            &default_opts,
+            &py_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen/compile setup failed: {e}"),
+        };
+    }
+
+    let go_mod = r#"module example.com/interop/cmd
+
+go 1.22
+
+require example.com/interop/petserver v0.0.0
+
+replace example.com/interop/petserver => ./petserver
+"#;
+
+    let go_main = r#"package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"sync"
+
+	"example.com/interop/petserver"
+)
+
+type petstoreImpl struct {
+	mu          sync.Mutex
+	nextPetID   int64
+	nextOrderID int64
+	pets        map[int64]petserver.Pet
+	orders      map[int64]petserver.Order
+}
+
+func newPetstoreImpl() *petstoreImpl {
+	return &petstoreImpl{
+		pets:   make(map[int64]petserver.Pet),
+		orders: make(map[int64]petserver.Order),
+	}
+}
+
+func (s *petstoreImpl) ListPets(_ context.Context, params petserver.ListPetsParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]int64, 0, len(s.pets))
+	for id := range s.pets {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	out := make([]petserver.Pet, 0, len(ids))
+	for _, id := range ids {
+		p := s.pets[id]
+		if len(params.Status) > 0 {
+			matched := false
+			for _, want := range params.Status {
+				if p.Status != nil && *p.Status == want {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	if params.Limit != nil && int(*params.Limit) < len(out) {
+		out = out[:int(*params.Limit)]
+	}
+	return petserver.ListPets200Response(out), nil
+}
+
+func (s *petstoreImpl) CreatePet(_ context.Context, body petserver.NewPet) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextPetID++
+	id := s.nextPetID
+	st := petserver.PET_STATUS_AVAILABLE
+	if body.Status != nil {
+		st = *body.Status
+	}
+	photos := body.PhotoUrls
+	if photos == nil {
+		photos = []string{}
+	}
+	pet := petserver.Pet{
+		Id:        id,
+		Name:      body.Name,
+		Category:  body.Category,
+		PhotoUrls: photos,
+		Tags:      body.Tags,
+		Status:    &st,
+	}
+	s.pets[id] = pet
+	return petserver.CreatePet201Response(pet), nil
+}
+
+func (s *petstoreImpl) GetPetById(_ context.Context, params petserver.GetPetByIdParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pet, ok := s.pets[params.PetId]
+	if !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	return petserver.GetPetById200Response(pet), nil
+}
+
+func (s *petstoreImpl) ReplacePet(_ context.Context, params petserver.ReplacePetParams, body petserver.NewPet) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pets[params.PetId]; !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	st := petserver.PET_STATUS_AVAILABLE
+	if body.Status != nil {
+		st = *body.Status
+	}
+	pet := petserver.Pet{
+		Id:        params.PetId,
+		Name:      body.Name,
+		Category:  body.Category,
+		PhotoUrls: body.PhotoUrls,
+		Tags:      body.Tags,
+		Status:    &st,
+	}
+	s.pets[params.PetId] = pet
+	return petserver.ReplacePet200Response(pet), nil
+}
+
+func (s *petstoreImpl) UpdatePetStatus(_ context.Context, params petserver.UpdatePetStatusParams, body petserver.PetStatusUpdate) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pet, ok := s.pets[params.PetId]
+	if !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	st := body.Status
+	pet.Status = &st
+	s.pets[params.PetId] = pet
+	return petserver.UpdatePetStatus200Response(pet), nil
+}
+
+func (s *petstoreImpl) DeletePet(_ context.Context, params petserver.DeletePetParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pets[params.PetId]; !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	delete(s.pets, params.PetId)
+	return petserver.DeletePet204Response(), nil
+}
+
+func (s *petstoreImpl) GetInventory(_ context.Context) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counts := make(map[string]int32)
+	for _, p := range s.pets {
+		if p.Status != nil {
+			counts[string(*p.Status)]++
+		}
+	}
+	return petserver.GetInventory200Response(counts), nil
+}
+
+func (s *petstoreImpl) PlaceOrder(_ context.Context, body petserver.Order) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := int64(0)
+	if body.Id != nil {
+		id = *body.Id
+	}
+	if id == 0 {
+		s.nextOrderID++
+		id = s.nextOrderID
+	}
+	body.Id = &id
+	s.orders[id] = body
+	return petserver.PlaceOrder200Response(body), nil
+}
+
+func main() {
+	impl := newPetstoreImpl()
+	mux := petserver.NewRouter(
+		petserver.NewPetAPIController(impl),
+		petserver.NewStoreAPIController(impl),
+	)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
+		os.Exit(1)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	fmt.Printf("PORT=%d\n", port)
+	_ = os.Stdout.Sync()
+	if err := http.Serve(ln, mux); err != nil {
+		fmt.Fprintf(os.Stderr, "serve failed: %v\n", err)
+		os.Exit(1)
+	}
+}
+"#;
+
+    if let Err(e) = fs::write(base_dir.join("go.mod"), go_mod)
+        .and_then(|_| fs::write(base_dir.join("main.go"), go_main))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write Go server harness: {e}"),
+        };
+    }
+
+    let bin_name = if cfg!(windows) {
+        "go_petstore_server.exe"
+    } else {
+        "go_petstore_server"
+    };
+    let bin_path = base_dir.join(bin_name);
+    let build_out = if local_go {
+        Command::new("go")
+            .args(["build", "-o", bin_name, "."])
+            .current_dir(&base_dir)
+            .env("CGO_ENABLED", "0")
+            .output()
+    } else {
+        let img = docker_go_img.unwrap_or("golang:1.26-bookworm");
+        let abs_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
+        let uid_gid = crate::current_uid_gid();
+        Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--user",
+                &uid_gid,
+                "-e",
+                "CGO_ENABLED=0",
+                "-e",
+                "GOCACHE=/tmp/go-build",
+                "-e",
+                "GOPATH=/tmp/go",
+                "-v",
+                &format!("{}:/work", abs_dir.display()),
+                "-w",
+                "/work",
+                img,
+                "go",
+                "build",
+                "-o",
+                "/work/go_petstore_server",
+                ".",
+            ])
+            .output()
+    };
+
+    if let Err(e) = build_out
+        .map_err(|e| format!("failed to build go-server binary: {e}"))
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "go-server build failed: {}",
+                    String::from_utf8_lossy(&o.stderr)
+                        .lines()
+                        .take(10)
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                ))
+            }
+        })
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    // Spawn the compiled live Go 1.22 net/http server binary on 127.0.0.1:0
+    let mut child = match Command::new(&bin_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn go-server binary: {e}"),
+            };
+        }
+    };
+
+    let mut bound_port: Option<u16> = None;
+    if let Some(stdout) = child.stdout.take() {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_ok() {
+            if let Some(p_str) = line.trim().strip_prefix("PORT=") {
+                bound_port = p_str.parse::<u16>().ok();
+            }
+        }
+    }
+
+    let Some(port) = bound_port else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "go-server did not report bound PORT".to_string(),
+        };
+    };
+
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    // Client 1: Generated TypeScript-Fetch client hitting live generated Go 1.22 server (6 requests)
+    let ts_driver = r#"
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const baseUrl = process.argv[2];
+const distDir = path.resolve(process.argv[3]);
+
+async function main() {
+  const sdk = require(distDir);
+  const cfg = new sdk.Configuration({ basePath: baseUrl });
+  const petApi = new sdk.PetApi(cfg);
+  const storeApi = new sdk.StoreApi(cfg);
+
+  // 1. POST /pets
+  const created = await petApi.createPet({
+    newPet: {
+      name: 'Gopher',
+      photoUrls: ['https://img.example.com/gopher.png'],
+      status: sdk.PetStatus.Available,
+      category: { id: 3, name: 'Rodents' },
+    },
+  });
+  assert.equal(created.id, 1);
+  assert.equal(created.name, 'Gopher');
+  assert.equal(created.status, sdk.PetStatus.Available);
+
+  // 2. GET /pets?limit=5&status=available&status=pending + X-Request-ID
+  const listed = await petApi.listPets({
+    limit: 5,
+    status: [sdk.PetStatus.Available, sdk.PetStatus.Pending],
+    xRequestID: 'go-srv-ts-01',
+  });
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].name, 'Gopher');
+
+  // 3. GET /pets/1 (Go 1.22 ServeMux {petId} path value)
+  const fetched = await petApi.getPetById({ petId: 1 });
+  assert.equal(fetched.id, 1);
+  assert.equal(fetched.category.name, 'Rodents');
+
+  // 4. PATCH /pets/1
+  const patched = await petApi.updatePetStatus({
+    petId: 1,
+    ifMatch: '"etag-go-1"',
+    petStatusUpdate: { status: sdk.PetStatus.Pending, reason: 'checkup' },
+  });
+  assert.equal(patched.status, sdk.PetStatus.Pending);
+
+  // 5. POST /store/orders
+  const order = await storeApi.placeOrder({
+    order: {
+      id: 202,
+      petId: 1,
+      quantity: 3,
+      shipDate: new Date('2026-08-15T12:00:00Z'),
+      status: sdk.OrderStatusEnum.Placed,
+    },
+  });
+  assert.equal(order.id, 202);
+  assert.equal(order.quantity, 3);
+  assert.ok(order.shipDate instanceof Date);
+
+  // 6. GET /store/inventory
+  const inventory = await storeApi.getInventory();
+  assert.equal(inventory.pending, 1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"#;
+    let ts_driver_path = base_dir.join("ts_go_srv_driver.cjs");
+    let _ = fs::write(&ts_driver_path, ts_driver);
+
+    let ts_out = Command::new("node")
+        .arg(&ts_driver_path)
+        .arg(&base_url)
+        .arg(&ts_dist)
+        .output();
+
+    if let Err(e) = ts_out
+        .map_err(|e| format!("failed to run node ts client: {e}"))
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "ts-fetch client <-> go-server failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    // Client 2: Generated Python client hitting the EXACT SAME live Go 1.22 server (6 requests)
+    let py_driver = r#"
+import sys
+base_url = sys.argv[1]
+py_root = sys.argv[2]
+sys.path.insert(0, py_root)
+
+from openapi_client import ApiClient, ApiException, Configuration, PetApi
+from openapi_client.models.new_pet import NewPet
+from openapi_client.models.pet_status import PetStatus
+
+cfg = Configuration(host=base_url)
+pet_api = PetApi(ApiClient(cfg))
+
+# 7. Read pet #1 created & patched by TypeScript client
+gopher = pet_api.get_pet_by_id(pet_id=1)
+assert gopher.id == 1 and gopher.name == "Gopher"
+assert gopher.status == PetStatus.PENDING
+
+# 8. Create pet #2 from Python client
+ferris = pet_api.create_pet(
+    new_pet=NewPet(
+        name="Ferris",
+        photo_urls=["https://img.example.com/ferris.png"],
+        status=PetStatus.AVAILABLE,
+    )
+)
+assert ferris.id == 2 and ferris.name == "Ferris"
+
+# 9. Filter status=available returns only Ferris
+avail = pet_api.list_pets(status=[PetStatus.AVAILABLE], x_request_id="go-srv-py-02")
+assert len(avail) == 1 and avail[0].name == "Ferris"
+
+# 10. PUT /pets/2 replace_pet
+replaced = pet_api.replace_pet(
+    pet_id=2,
+    new_pet=NewPet(
+        name="Ferris Prime",
+        photo_urls=["https://img.example.com/ferris2.png"],
+        status=PetStatus.SOLD,
+    ),
+)
+assert replaced.name == "Ferris Prime" and replaced.status == PetStatus.SOLD
+
+# 11. DELETE /pets/2?hard=true
+pet_api.delete_pet(pet_id=2, hard=True)
+
+# 12. Verify typed 404 JSON error after delete
+got_404 = False
+try:
+    pet_api.get_pet_by_id(pet_id=2)
+except ApiException as exc:
+    assert exc.status == 404, f"expected 404, got {exc.status}"
+    got_404 = True
+assert got_404, "expected 404 after deleting pet #2"
+"#;
+    let py_driver_path = base_dir.join("py_go_srv_driver.py");
+    let _ = fs::write(&py_driver_path, py_driver);
+
+    let py_out = Command::new("python3")
+        .arg(&py_driver_path)
+        .arg(&base_url)
+        .arg(&py_dir)
+        .output();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match py_out {
+        Ok(o) if o.status.success() => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: 12,
+            elapsed_ms,
+            detail: "12 live cross-language requests verified: generated Go 1.22 net/http go-server <-> generated typescript-fetch + python clients (ServeMux {petId}, POST/GET/PATCH/PUT/DELETE/404, shared state)".to_string(),
+        },
+        Ok(o) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 6,
+            elapsed_ms,
+            detail: format!(
+                "python client <-> go-server failed: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 6,
+            elapsed_ms,
+            detail: format!("failed to run python3 client against go-server: {e}"),
         },
     }
 }

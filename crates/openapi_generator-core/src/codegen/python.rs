@@ -345,9 +345,24 @@ impl<'a> Py<'a> {
             TypeKind::Any => "_t.Any".to_string(),
             TypeKind::FreeFormObject => "_t.Dict[str, _t.Any]".to_string(),
             TypeKind::Array(inner) => format!("_t.List[{}]", self.py_type(inner)),
+            TypeKind::Tuple(items) => {
+                if items.is_empty() {
+                    "_t.Tuple[()]".to_string()
+                } else {
+                    let parts: Vec<String> = items.iter().map(|i| self.py_type(i)).collect();
+                    format!("_t.Tuple[{}]", parts.join(", "))
+                }
+            }
             TypeKind::Map(inner) => format!("_t.Dict[str, {}]", self.py_type(inner)),
             TypeKind::Model(n) => self.model_name(n),
             TypeKind::Enum(e) => e.name.clone(),
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(s) => format!("_t.Literal[{}]", dq_string(s)),
+                EnumLiteral::Int(i) => format!("_t.Literal[{i}]"),
+                EnumLiteral::Num(_) => "float".to_string(),
+                EnumLiteral::Bool(true) => "_t.Literal[True]".to_string(),
+                EnumLiteral::Bool(false) => "_t.Literal[False]".to_string(),
+            },
         };
         if t.nullable && !matches!(t.kind, TypeKind::Any) {
             format!("_t.Optional[{base}]")
@@ -427,6 +442,43 @@ impl<'a> Py<'a> {
         c.line("self.password = password");
         c.line("self.access_token = access_token");
         c.line("self.default_headers: _t.Dict[str, str] = dict(default_headers or {})");
+        c.dedent();
+        c.blank();
+        c.line("@classmethod");
+        c.line(format!(
+            "def with_bearer_auth(cls, token: str, host: str = {}) -> \"Configuration\":",
+            dq_string(&self.ir.base_path)
+        ));
+        c.indent();
+        c.line("return cls(host=host, access_token=token)");
+        c.dedent();
+        c.blank();
+        c.line("@classmethod");
+        c.line(format!(
+            "def with_oauth2(cls, token: str, host: str = {}) -> \"Configuration\":",
+            dq_string(&self.ir.base_path)
+        ));
+        c.indent();
+        c.line("return cls(host=host, access_token=token)");
+        c.dedent();
+        c.blank();
+        c.line("@classmethod");
+        c.line(format!(
+            "def with_basic_auth(cls, username: str, password: str, host: str = {}) -> \"Configuration\":",
+            dq_string(&self.ir.base_path)
+        ));
+        c.indent();
+        c.line("return cls(host=host, username=username, password=password)");
+        c.dedent();
+        c.blank();
+        c.line("@classmethod");
+        c.line(format!(
+            "def with_api_key(cls, scheme: str, key: str, prefix: _t.Optional[str] = None, host: str = {}) -> \"Configuration\":",
+            dq_string(&self.ir.base_path)
+        ));
+        c.indent();
+        c.line("prefixes = {scheme: prefix} if prefix else None");
+        c.line("return cls(host=host, api_key={scheme: key}, api_key_prefix=prefixes)");
         c.dedent();
         c.blank();
         c.line("def get_access_token(self, _name: str) -> _t.Optional[str]:");
@@ -531,6 +583,25 @@ impl<'a> Py<'a> {
                 let v = format!("_item{depth}");
                 format!("[{} for {v} in {expr}]", self.decode_expr(i, &v, depth + 1))
             }
+            TypeKind::Tuple(items) => {
+                if items.is_empty() {
+                    "()".to_string()
+                } else {
+                    let parts: Vec<String> = items
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, it)| {
+                            let slot = format!("{expr}[{idx}]");
+                            self.decode_expr(it, &slot, depth + 1)
+                        })
+                        .collect();
+                    if parts.len() == 1 {
+                        format!("({},)", parts[0])
+                    } else {
+                        format!("({})", parts.join(", "))
+                    }
+                }
+            }
             TypeKind::Map(i) if self.needs_decode(i) => {
                 let k = format!("_k{depth}");
                 let v = format!("_v{depth}");
@@ -556,6 +627,7 @@ impl<'a> Py<'a> {
             | TypeKind::Model(_)
             | TypeKind::Enum(_) => true,
             TypeKind::Array(i) | TypeKind::Map(i) => self.needs_decode(i),
+            TypeKind::Tuple(_) => true,
             _ => false,
         }
     }

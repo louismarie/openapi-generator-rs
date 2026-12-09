@@ -85,6 +85,11 @@ pub fn build_ir(doc: &Value) -> Result<Ir> {
         .and_then(Value::as_str)
         .map(str::to_string);
 
+    let json_schema_dialect = root
+        .get("jsonSchemaDialect")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+
     let mut lower = Lower::new(doc);
     lower.register_components();
     lower.build_component_models()?;
@@ -93,6 +98,7 @@ pub fn build_ir(doc: &Value) -> Result<Ir> {
 
     Ok(Ir {
         openapi,
+        json_schema_dialect,
         title,
         version,
         description,
@@ -133,8 +139,11 @@ fn base_path(doc: &Value) -> String {
 struct Lower<'a> {
     root: &'a Value,
     schemas: BTreeMap<String, &'a Value>,
+    root_defs: BTreeMap<String, &'a Value>,
     /// component key → model name, only for model-worthy components
     component_model: BTreeMap<String, String>,
+    /// JSON pointer for `$defs` (root `#/$defs/...` or nested `.../$defs/...`) → model name
+    defs_models: BTreeMap<String, String>,
     /// model name → component key (for implicit discriminator mappings)
     model_source: BTreeMap<String, String>,
     models: BTreeMap<String, Model>,
@@ -166,6 +175,9 @@ fn non_empty_object<'v>(v: &'v Value, key: &str) -> Option<&'v Map<String, Value
 
 /// Is this schema exclusively the JSON `null` type?
 fn is_null_schema(v: &Value) -> bool {
+    if v.get("const").is_some_and(Value::is_null) {
+        return true;
+    }
     match v.get("type") {
         Some(Value::String(t)) => t == "null",
         Some(Value::Array(a)) => !a.is_empty() && a.iter().all(|t| t.as_str() == Some("null")),
@@ -174,6 +186,107 @@ fn is_null_schema(v: &Value) -> bool {
             .and_then(Value::as_array)
             .is_some_and(|a| !a.is_empty() && a.iter().all(Value::is_null)),
     }
+}
+
+fn value_to_enum_literal(v: &Value) -> EnumLiteral {
+    match v {
+        Value::String(s) => EnumLiteral::Str(s.clone()),
+        Value::Bool(b) => EnumLiteral::Bool(*b),
+        Value::Number(n) => match n.as_i64() {
+            Some(i) => EnumLiteral::Int(i),
+            None => EnumLiteral::Num(n.to_string()),
+        },
+        other => EnumLiteral::Str(other.to_string()),
+    }
+}
+
+fn extract_constraints(schema: &Value) -> SchemaConstraints {
+    let Some(obj) = schema.as_object() else {
+        return SchemaConstraints::default();
+    };
+    let mut c = SchemaConstraints {
+        min_length: obj.get("minLength").and_then(Value::as_u64),
+        max_length: obj.get("maxLength").and_then(Value::as_u64),
+        pattern: obj
+            .get("pattern")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        minimum: None,
+        maximum: None,
+        exclusive_minimum: None,
+        exclusive_maximum: None,
+        min_items: obj.get("minItems").and_then(Value::as_u64),
+        max_items: obj.get("maxItems").and_then(Value::as_u64),
+        unique_items: bool_field(schema, "uniqueItems"),
+        format: obj
+            .get("format")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        content_media_type: obj
+            .get("contentMediaType")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        content_encoding: obj
+            .get("contentEncoding")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    };
+    // OpenAPI 3.1 / JSON Schema 2020-12: exclusiveMinimum/Maximum are numbers;
+    // OpenAPI 3.0: exclusiveMinimum/Maximum are booleans modifying minimum/maximum.
+    let raw_min = obj
+        .get("minimum")
+        .and_then(Value::as_number)
+        .map(|n| n.to_string());
+    match obj.get("exclusiveMinimum") {
+        Some(Value::Number(n)) => {
+            c.exclusive_minimum = Some(n.to_string());
+            c.minimum = raw_min;
+        }
+        Some(Value::Bool(true)) => {
+            c.exclusive_minimum = raw_min;
+        }
+        _ => {
+            c.minimum = raw_min;
+        }
+    }
+    let raw_max = obj
+        .get("maximum")
+        .and_then(Value::as_number)
+        .map(|n| n.to_string());
+    match obj.get("exclusiveMaximum") {
+        Some(Value::Number(n)) => {
+            c.exclusive_maximum = Some(n.to_string());
+            c.maximum = raw_max;
+        }
+        Some(Value::Bool(true)) => {
+            c.exclusive_maximum = raw_max;
+        }
+        _ => {
+            c.maximum = raw_max;
+        }
+    }
+    c
+}
+
+fn is_binary_content_media(media_type: Option<&str>, encoding: Option<&str>) -> bool {
+    if encoding.is_some_and(|e| e.eq_ignore_ascii_case("binary")) {
+        return true;
+    }
+    if encoding.is_some() {
+        // e.g. contentEncoding: base64 -> stays a JSON string wire type
+        return false;
+    }
+    let Some(mt) = media_type else {
+        return false;
+    };
+    let lc = mt.to_ascii_lowercase();
+    let base = lc.split(';').next().unwrap_or("").trim();
+    base == "application/octet-stream"
+        || base.starts_with("image/")
+        || base.starts_with("audio/")
+        || base.starts_with("video/")
+        || base == "application/pdf"
+        || base == "application/zip"
 }
 
 /// Declared type list (without "null") plus nullability from 3.0 `nullable` / 3.1 type arrays.
@@ -260,10 +373,18 @@ impl<'a> Lower<'a> {
                 schemas.insert(k.clone(), v);
             }
         }
+        let mut root_defs = BTreeMap::new();
+        if let Some(m) = root.get("$defs").and_then(Value::as_object) {
+            for (k, v) in m {
+                root_defs.insert(k.clone(), v);
+            }
+        }
         Lower {
             root,
             schemas,
+            root_defs,
             component_model: BTreeMap::new(),
+            defs_models: BTreeMap::new(),
             model_source: BTreeMap::new(),
             models: BTreeMap::new(),
             taken: BTreeSet::new(),
@@ -298,6 +419,9 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        if declared_types(schema).0.len() > 1 {
+            return true;
+        }
         non_empty_object(schema, "properties").is_some()
     }
 
@@ -322,6 +446,27 @@ impl<'a> Lower<'a> {
             self.model_source.insert(name.clone(), key.clone());
             self.component_model.insert(key, name);
         }
+        let def_keys: Vec<(String, bool)> = self
+            .root_defs
+            .iter()
+            .map(|(k, v)| (k.clone(), Self::is_model_worthy(v)))
+            .collect();
+        for (key, worthy) in def_keys {
+            if !worthy {
+                continue;
+            }
+            let mut base = pascal_case(&key);
+            if base.is_empty() {
+                base = "DefModel".to_string();
+            }
+            if base.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                base = format!("Model{base}");
+            }
+            let name = dedupe(&base, &mut self.taken);
+            let ptr = format!("#/$defs/{key}");
+            self.model_source.insert(name.clone(), key);
+            self.defs_models.insert(ptr, name);
+        }
     }
 
     fn build_component_models(&mut self) -> Result<()> {
@@ -335,6 +480,19 @@ impl<'a> Lower<'a> {
                 continue;
             };
             let model = self.model_from_schema(&name, &key, schema, 0)?;
+            self.models.insert(name, model);
+        }
+        let root_def_list: Vec<(String, String)> = self
+            .defs_models
+            .iter()
+            .map(|(ptr, n)| (ptr.clone(), n.clone()))
+            .collect();
+        for (ptr, name) in root_def_list {
+            let key = ptr.strip_prefix("#/$defs/").unwrap_or(&ptr);
+            let Some(schema) = self.root_defs.get(key).copied() else {
+                continue;
+            };
+            let model = self.model_from_schema(&name, &ptr, schema, 0)?;
             self.models.insert(name, model);
         }
         Ok(())
@@ -358,7 +516,8 @@ impl<'a> Lower<'a> {
         } else if non_empty_array(schema, "allOf").is_none()
             && non_empty_object(schema, "properties").is_none()
             && (non_empty_array(schema, "oneOf").is_some()
-                || non_empty_array(schema, "anyOf").is_some())
+                || non_empty_array(schema, "anyOf").is_some()
+                || declared_types(schema).0.len() > 1)
         {
             ModelKind::Union(self.union_model(name, schema, depth)?)
         } else {
@@ -374,7 +533,28 @@ impl<'a> Lower<'a> {
     }
 
     fn union_model(&mut self, name: &str, schema: &'a Value, depth: usize) -> Result<UnionModel> {
-        let (kind, key, label) = if non_empty_array(schema, "oneOf").is_some() {
+        let has_one_of = non_empty_array(schema, "oneOf").is_some();
+        let has_any_of = non_empty_array(schema, "anyOf").is_some();
+        if !has_one_of && !has_any_of {
+            // OpenAPI 3.1 multi-type array, e.g. `type: ["string", "integer"]`
+            let (types, _) = declared_types(schema);
+            let constraints = extract_constraints(schema);
+            let mut variants = Vec::new();
+            for (idx, t_str) in types.iter().enumerate() {
+                let hint = Hint::new(&format!("{name}Variant{idx}"));
+                let kind = self.single_type_kind(t_str, schema, &hint, depth + 1)?;
+                let tref = TypeRef::new(kind).with_constraints(constraints.clone());
+                if !variants.contains(&tref) {
+                    variants.push(tref);
+                }
+            }
+            return Ok(UnionModel {
+                kind: UnionKind::AnyOf,
+                variants,
+                discriminator: None,
+            });
+        }
+        let (kind, key, label) = if has_one_of {
             (UnionKind::OneOf, "oneOf", "OneOf")
         } else {
             (UnionKind::AnyOf, "anyOf", "AnyOf")
@@ -516,9 +696,12 @@ impl<'a> Lower<'a> {
                 let has_explicit_type = pschema.as_object().is_some_and(|o| {
                     o.contains_key("$ref")
                         || o.contains_key("type")
+                        || o.contains_key("const")
                         || o.contains_key("properties")
                         || o.contains_key("additionalProperties")
                         || o.contains_key("items")
+                        || o.contains_key("prefixItems")
+                        || o.contains_key("contentMediaType")
                         || o.contains_key("enum")
                         || o.contains_key("allOf")
                         || o.contains_key("oneOf")
@@ -595,20 +778,41 @@ impl<'a> Lower<'a> {
             return Ok(TypeRef::any());
         };
         let (types, mut nullable) = declared_types(schema);
+        let constraints = extract_constraints(schema);
 
         if let Some(r) = obj.get("$ref").and_then(Value::as_str) {
-            return self.ref_type(r, hint, depth, nullable);
+            let mut resolved = self.ref_type(r, hint, depth, nullable)?;
+            if !constraints.is_empty() && resolved.constraints.is_none() {
+                resolved = resolved.with_constraints(constraints);
+            }
+            return Ok(resolved);
+        }
+
+        if let Some(const_val) = obj.get("const") {
+            if const_val.is_null() {
+                return Ok(TypeRef::any().nullable(true).with_constraints(constraints));
+            }
+            let lit = value_to_enum_literal(const_val);
+            return Ok(TypeRef::new(TypeKind::Const(lit))
+                .nullable(nullable)
+                .with_constraints(constraints));
         }
 
         if let Some(parts) = non_empty_array(schema, "allOf") {
             let only_ref = parts.len() == 1 && non_empty_object(schema, "properties").is_none();
             if only_ref {
                 if let Some(first) = parts.first() {
-                    return Ok(self.schema_type(first, hint, depth + 1)?.nullable(nullable));
+                    let mut t = self.schema_type(first, hint, depth + 1)?.nullable(nullable);
+                    if !constraints.is_empty() && t.constraints.is_none() {
+                        t = t.with_constraints(constraints);
+                    }
+                    return Ok(t);
                 }
             }
             let name = self.hoist(&hint.object, schema, depth + 1)?;
-            return Ok(TypeRef::new(TypeKind::Model(name)).nullable(nullable));
+            return Ok(TypeRef::new(TypeKind::Model(name))
+                .nullable(nullable)
+                .with_constraints(constraints));
         }
 
         for key in ["oneOf", "anyOf"] {
@@ -619,13 +823,21 @@ impl<'a> Lower<'a> {
                     nullable = true;
                 }
                 return match non_null.as_slice() {
-                    [] => Ok(TypeRef::any().nullable(true)),
-                    [single] => Ok(self
-                        .schema_type(single, hint, depth + 1)?
-                        .nullable(nullable)),
+                    [] => Ok(TypeRef::any().nullable(true).with_constraints(constraints)),
+                    [single] => {
+                        let mut t = self
+                            .schema_type(single, hint, depth + 1)?
+                            .nullable(nullable);
+                        if !constraints.is_empty() && t.constraints.is_none() {
+                            t = t.with_constraints(constraints);
+                        }
+                        Ok(t)
+                    }
                     _ => {
                         let name = self.hoist(&hint.object, schema, depth + 1)?;
-                        Ok(TypeRef::new(TypeKind::Model(name)).nullable(nullable))
+                        Ok(TypeRef::new(TypeKind::Model(name))
+                            .nullable(nullable)
+                            .with_constraints(constraints))
                     }
                 };
             }
@@ -647,36 +859,66 @@ impl<'a> Lower<'a> {
                         values: vals,
                     },
                 };
-                return Ok(TypeRef::new(TypeKind::Enum(Box::new(e))).nullable(nullable || has_null));
+                return Ok(TypeRef::new(TypeKind::Enum(Box::new(e)))
+                    .nullable(nullable || has_null)
+                    .with_constraints(constraints));
             }
-            return Ok(TypeRef::any().nullable(true));
+            return Ok(TypeRef::any().nullable(true).with_constraints(constraints));
         }
 
         if types.len() > 1 {
-            return Ok(TypeRef::any().nullable(nullable));
+            let name = self.hoist(&hint.object, schema, depth + 1)?;
+            return Ok(TypeRef::new(TypeKind::Model(name))
+                .nullable(nullable)
+                .with_constraints(constraints));
         }
         let ty = match types.first().map(String::as_str) {
             Some(t) => t.to_string(),
             None => {
                 if obj.contains_key("properties") || obj.contains_key("additionalProperties") {
                     "object".to_string()
-                } else if obj.contains_key("items") {
+                } else if obj.contains_key("items") || obj.contains_key("prefixItems") {
                     "array".to_string()
+                } else if obj.contains_key("contentMediaType")
+                    || obj.contains_key("contentEncoding")
+                {
+                    "string".to_string()
                 } else {
                     String::new()
                 }
             }
         };
+        let kind = self.single_type_kind(&ty, schema, hint, depth)?;
+        Ok(TypeRef::new(kind)
+            .nullable(nullable)
+            .with_constraints(constraints))
+    }
+
+    fn single_type_kind(
+        &mut self,
+        ty: &str,
+        schema: &'a Value,
+        hint: &Hint,
+        depth: usize,
+    ) -> Result<TypeKind> {
+        let Some(obj) = schema.as_object() else {
+            return Ok(TypeKind::Any);
+        };
         let format = str_field(schema, "format").unwrap_or("");
-        let kind = match ty.as_str() {
-            "string" => match format {
-                "date" => TypeKind::Date,
-                "date-time" => TypeKind::DateTime,
-                "uuid" => TypeKind::Uuid,
-                "decimal" => TypeKind::Decimal,
-                "binary" => TypeKind::Binary,
-                _ => TypeKind::String,
-            },
+        let kind = match ty {
+            "string" => {
+                let cm = str_field(schema, "contentMediaType");
+                let ce = str_field(schema, "contentEncoding");
+                match format {
+                    "date" => TypeKind::Date,
+                    "date-time" => TypeKind::DateTime,
+                    "uuid" => TypeKind::Uuid,
+                    "decimal" => TypeKind::Decimal,
+                    "binary" => TypeKind::Binary,
+                    _ if is_binary_content_media(cm, ce) => TypeKind::Binary,
+                    _ => TypeKind::String,
+                }
+            }
             "integer" => match format {
                 "int64" => TypeKind::Long,
                 _ => TypeKind::Integer,
@@ -690,17 +932,29 @@ impl<'a> Lower<'a> {
             },
             "boolean" => TypeKind::Boolean,
             "array" => {
-                let inner = match obj.get("items") {
-                    Some(items) => {
+                if let Some(prefix_items) = non_empty_array(schema, "prefixItems") {
+                    let mut elems = Vec::with_capacity(prefix_items.len());
+                    for (idx, item) in prefix_items.iter().enumerate() {
                         let h = Hint {
-                            object: format!("{}Inner", hint.object),
-                            enumeration: hint.enumeration.clone(),
+                            object: format!("{}Item{idx}", hint.object),
+                            enumeration: format!("{}Item{idx}Enum", hint.object),
                         };
-                        self.schema_type(items, &h, depth + 1)?
+                        elems.push(self.schema_type(item, &h, depth + 1)?);
                     }
-                    None => TypeRef::any(),
-                };
-                TypeKind::Array(Box::new(inner))
+                    TypeKind::Tuple(elems)
+                } else {
+                    let inner = match obj.get("items") {
+                        Some(items) => {
+                            let h = Hint {
+                                object: format!("{}Inner", hint.object),
+                                enumeration: hint.enumeration.clone(),
+                            };
+                            self.schema_type(items, &h, depth + 1)?
+                        }
+                        None => TypeRef::any(),
+                    };
+                    TypeKind::Array(Box::new(inner))
+                }
             }
             "object" => {
                 if non_empty_object(schema, "properties").is_some() {
@@ -721,7 +975,7 @@ impl<'a> Lower<'a> {
             }
             _ => TypeKind::Any,
         };
-        Ok(TypeRef::new(kind).nullable(nullable))
+        Ok(kind)
     }
 
     fn ref_type(&mut self, r: &str, hint: &Hint, depth: usize, nullable: bool) -> Result<TypeRef> {
@@ -731,6 +985,31 @@ impl<'a> Lower<'a> {
             }
             if !self.schemas.contains_key(&comp) {
                 return Err(GeneratorError::UnresolvedRef(r.to_string()));
+            }
+        }
+        if let Some(model) = self.defs_models.get(r) {
+            return Ok(TypeRef::new(TypeKind::Model(model.clone())).nullable(nullable));
+        }
+        // Nested `$defs` (e.g. `#/components/schemas/Order/$defs/LineItem`): hoist model-worthy defs
+        // so recursive local `$defs` compile cleanly as named models.
+        if let Some(def_seg) = r.rsplit_once("/$defs/").map(|(_, name)| name) {
+            if !def_seg.is_empty() && !def_seg.contains('/') {
+                let target = resolve_pointer(self.root, r)?;
+                if Self::is_model_worthy(target) {
+                    let mut base = pascal_case(def_seg);
+                    if base.is_empty() {
+                        base = "DefModel".to_string();
+                    }
+                    if base.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+                        base = format!("Model{base}");
+                    }
+                    let name = dedupe(&base, &mut self.taken);
+                    self.defs_models.insert(r.to_string(), name.clone());
+                    self.model_source.insert(name.clone(), def_seg.to_string());
+                    let model = self.model_from_schema(&name, r, target, depth + 1)?;
+                    self.models.insert(name.clone(), model);
+                    return Ok(TypeRef::new(TypeKind::Model(name)).nullable(nullable));
+                }
             }
         }
         // Alias (or non-component pointer): inline the target, guarding against cycles.
@@ -1173,7 +1452,13 @@ fn classify_body(ct: &str, schema: Option<&Value>) -> BodyKind {
         return BodyKind::FormUrlEncoded;
     }
     let schema_binary = schema
-        .map(|s| str_field(s, "format") == Some("binary"))
+        .map(|s| {
+            str_field(s, "format") == Some("binary")
+                || is_binary_content_media(
+                    str_field(s, "contentMediaType"),
+                    str_field(s, "contentEncoding"),
+                )
+        })
         .unwrap_or(false);
     if base.starts_with("text/") && !schema_binary {
         return BodyKind::Text;

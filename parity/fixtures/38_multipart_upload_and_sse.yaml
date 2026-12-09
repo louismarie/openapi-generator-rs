@@ -1,0 +1,100 @@
+openapi: 3.1.0
+info:
+  title: Media Upload & SSE Streaming API
+  description: multipart/form-data binary uploads, raw binary transfer, and text/event-stream Server-Sent Events (SSE).
+  version: 1.0.0
+servers:
+  - url: https://media.example.com/v1
+paths:
+  /assets/upload:
+    post:
+      operationId: uploadAsset
+      tags: [assets]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, title]
+              properties:
+                file:
+                  type: string
+                  contentMediaType: application/octet-stream
+                attachments:
+                  type: array
+                  items:
+                    type: string
+                    format: binary
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                isPublic:
+                  type: boolean
+      responses:
+        '201':
+          description: Uploaded asset metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetMetadata'
+  /assets/{assetId}/raw:
+    get:
+      operationId: downloadAssetRaw
+      tags: [assets]
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Binary payload
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+  /assets/{assetId}/events:
+    get:
+      operationId: streamAssetEvents
+      tags: [streaming]
+      parameters:
+        - name: assetId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: sinceEventId
+          in: query
+          schema:
+            type: [string, 'null']
+      responses:
+        '200':
+          description: Server-Sent Events stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+components:
+  schemas:
+    AssetMetadata:
+      type: object
+      required: [id, title, sizeBytes, contentType]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+          minimum: 0
+        contentType:
+          type: string
+        checksumSha256:
+          type: [string, 'null']
+          pattern: '^[a-f0-9]{64}$'

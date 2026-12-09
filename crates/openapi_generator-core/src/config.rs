@@ -502,7 +502,10 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
         return FileKind::Readme;
     }
     match target {
-        Target::TypescriptFetch | Target::TypescriptAxios | Target::TypescriptTanstackQuery => {
+        Target::TypescriptFetch
+        | Target::TypescriptAxios
+        | Target::TypescriptTanstackQuery
+        | Target::TypescriptZod => {
             if rel == "models/index.ts" {
                 FileKind::ModelIndex
             } else if rel.starts_with("models/") && rel.ends_with(".ts") {
@@ -528,7 +531,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Go => {
+        Target::Go | Target::GoServer => {
             if rel.starts_with("model_") && rel.ends_with(".go") {
                 FileKind::Model
             } else if rel.starts_with("api_") && rel.ends_with(".go") {
@@ -636,7 +639,9 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         Target::TypescriptFetch
         | Target::TypescriptAxios
         | Target::TypescriptTanstackQuery
+        | Target::TypescriptZod
         | Target::Go
+        | Target::GoServer
         | Target::Java
         | Target::Php => {
             let mut out = String::from("/*\n");
@@ -690,7 +695,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
     }
     let block = format!("{trimmed}\n");
     match target {
-        Target::Go => {
+        Target::Go | Target::GoServer => {
             if trimmed.starts_with("//go:build") || trimmed.starts_with("// +build") {
                 return format!("{block}\n{content}");
             }
@@ -722,6 +727,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         Target::TypescriptFetch
         | Target::TypescriptAxios
         | Target::TypescriptTanstackQuery
+        | Target::TypescriptZod
         | Target::Rust
         | Target::RustAxum
         | Target::Java => {

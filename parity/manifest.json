@@ -2,7 +2,20 @@
   "repo": "openapi-generator-rs",
   "upstream": "OpenAPITools/openapi-generator (Java/JVM)",
   "oracle_cmd": "docker run --rm --network none openapitools/openapi-generator-cli generate -i /spec -g <target> -o /out",
-  "targets": ["typescript-fetch", "typescript-axios", "python", "go", "rust", "rust-axum", "python-fastapi"],
+  "targets": [
+    "typescript-fetch",
+    "typescript-axios",
+    "typescript-tanstack-query",
+    "typescript-zod",
+    "python",
+    "go",
+    "go-server",
+    "rust",
+    "rust-axum",
+    "python-fastapi",
+    "java",
+    "php"
+  ],
   "cases": [
     {
       "id": "01_petstore_crud",
@@ -213,6 +226,36 @@
       "category": "Swagger 2.0 Quirks",
       "description": "Swagger 2.0 basePath '/', collectionFormat multi|csv|pipes|ssv, formData file upload, 204 & text/plain responses",
       "fixture": "fixtures/35_swagger2_torture_quirks.yaml"
+    },
+    {
+      "id": "36_openapi31_json_schema_2020_12",
+      "category": "OpenAPI 3.1 / 2020-12",
+      "description": "Full JSON Schema 2020-12: nullable & multi-type arrays, const literals, prefixItems tuples, numeric exclusiveMinimum/Maximum, $defs (root/nested/recursive), contentMediaType/contentEncoding, webhooks & jsonSchemaDialect",
+      "fixture": "fixtures/36_openapi31_json_schema_2020_12.yaml"
+    },
+    {
+      "id": "37_security_all_schemes_and_optout",
+      "category": "Security Matrix + Opt-Out",
+      "description": "All 4 security schemes (bearerAuth, apiKey header/query/cookie, basicAuth, oauth2) with global security and per-operation security: [] opt-out",
+      "fixture": "fixtures/37_security_all_schemes_and_optout.yaml"
+    },
+    {
+      "id": "38_multipart_upload_and_sse",
+      "category": "Multipart & SSE Streaming",
+      "description": "OpenAPI 3.1 multipart/form-data binary uploads with contentMediaType, raw binary downloads & text/event-stream Server-Sent Events",
+      "fixture": "fixtures/38_multipart_upload_and_sse.yaml"
+    },
+    {
+      "id": "39_multifile_openapi31_bundle",
+      "category": "Multi-File 3.1 Bundle",
+      "description": "Multi-file OpenAPI 3.1.0 spec spanning relative schema and path files with prefixItems, const, and numeric bounds for bundle/validate verification",
+      "fixture": "fixtures/39_multifile_openapi31_bundle/openapi.yaml"
+    },
+    {
+      "id": "40_enterprise_cloud_platform_31",
+      "category": "Enterprise 3.1 (Stripe/K8s)",
+      "description": "Stripe/Kubernetes-scale OpenAPI 3.1.0 platform combining payments, clusters, webhooks, $defs, const discriminators, prefixItems tuples, multi-type unions, all auth schemes, multipart zip upload & SSE logs",
+      "fixture": "fixtures/40_enterprise_cloud_platform_31.yaml"
     }
   ]
 }

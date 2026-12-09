@@ -1,0 +1,144 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
+info:
+  title: OpenAPI 3.1 JSON Schema 2020-12 Showcase
+  description: Exercises type arrays (nullable + multi-type unions), const literals, prefixItems tuples, numeric exclusiveMinimum/Maximum, $defs, contentMediaType/contentEncoding, and webhooks.
+  version: 3.1.0
+servers:
+  - url: https://api31.example.com/v2
+$defs:
+  GeoPoint:
+    type: array
+    prefixItems:
+      - type: number
+        minimum: -90
+        maximum: 90
+      - type: number
+        minimum: -180
+        maximum: 180
+    items: false
+  TagTree:
+    type: object
+    required: [label]
+    properties:
+      label:
+        type: string
+        minLength: 1
+        maxLength: 64
+        pattern: '^[a-z0-9_-]+$'
+      children:
+        type: array
+        items:
+          $ref: '#/$defs/TagTree'
+paths:
+  /records:
+    get:
+      operationId: listRecords
+      tags: [records]
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            exclusiveMinimum: 0
+            exclusiveMaximum: 501
+      responses:
+        '200':
+          description: Records list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TelemetryRecord'
+    post:
+      operationId: createRecord
+      tags: [records]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryRecord'
+      responses:
+        '201':
+          description: Created record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryRecord'
+webhooks:
+  recordIngested:
+    post:
+      operationId: onRecordIngested
+      tags: [webhooks]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryEvent'
+      responses:
+        '200':
+          description: Acknowledged
+components:
+  schemas:
+    Identifier:
+      type: [string, integer]
+    TelemetryRecord:
+      type: object
+      $defs:
+        LocalMetric:
+          type: object
+          required: [name, value]
+          properties:
+            name:
+              type: string
+              minLength: 1
+            value:
+              type: number
+              exclusiveMinimum: 0
+              exclusiveMaximum: 10000
+      required: [schemaVersion, id, coordinates, metrics]
+      properties:
+        schemaVersion:
+          const: '2026-01'
+        protocolCode:
+          const: 31
+        verified:
+          const: true
+        id:
+          $ref: '#/components/schemas/Identifier'
+        externalId:
+          type: [string, integer, 'null']
+        note:
+          type: [string, 'null']
+          maxLength: 280
+        coordinates:
+          $ref: '#/$defs/GeoPoint'
+        sampleTuple:
+          type: array
+          prefixItems:
+            - type: string
+            - type: integer
+            - type: boolean
+        thumbnailBase64:
+          type: string
+          contentEncoding: base64
+          contentMediaType: image/png
+        tagTree:
+          $ref: '#/$defs/TagTree'
+        metrics:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/TelemetryRecord/$defs/LocalMetric'
+    TelemetryEvent:
+      type: object
+      required: [eventType, record]
+      properties:
+        eventType:
+          const: 'telemetry.ingested'
+        record:
+          $ref: '#/components/schemas/TelemetryRecord'

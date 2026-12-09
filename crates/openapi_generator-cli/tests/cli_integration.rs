@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_ten_targets() {
+fn cli_list_outputs_all_twelve_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -22,8 +22,10 @@ fn cli_list_outputs_all_ten_targets() {
     assert!(text.contains("typescript-fetch"));
     assert!(text.contains("typescript-axios"));
     assert!(text.contains("typescript-tanstack-query"));
+    assert!(text.contains("typescript-zod"));
     assert!(text.contains("python"));
     assert!(text.contains("go"));
+    assert!(text.contains("go-server"));
     assert!(text.contains("rust"));
     assert!(text.contains("rust-axum"));
     assert!(text.contains("python-fastapi"));
@@ -66,8 +68,10 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
         ("typescript-fetch", "runtime.ts"),
         ("typescript-axios", "common.ts"),
         ("typescript-tanstack-query", "hooks/queryKeys.ts"),
+        ("typescript-zod", "auth.ts"),
         ("python", "openapi_client/__init__.py"),
         ("go", "go.mod"),
+        ("go-server", "router.go"),
         ("rust", "Cargo.toml"),
         ("rust-axum", "src/router.rs"),
         ("python-fastapi", "src/openapi_server/main.py"),
@@ -370,6 +374,153 @@ fn cli_diff_detects_breaking_vs_non_breaking_exit_codes() {
     let parsed: serde_json::Value =
         serde_json::from_slice(&res_break.stdout).expect("valid json diff output");
     assert_eq!(parsed["breaking"][0]["code"], "enum-value-removed");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cli_bundle_resolves_multifile_and_blocks_traversal_and_validate_catches_lint_errors() {
+    let base = std::env::temp_dir().join("openapi-generator-rs-cli-bundle-validate-test");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    // 1. `bundle <spec> -o <out.yaml>` and `<out.json>` on multi-file OpenAPI 3.1 fixture 39
+    let entry = fixture("39_multifile_openapi31_bundle/openapi.yaml");
+    let out_yaml = base.join("bundled.yaml");
+    let out_json = base.join("bundled.json");
+
+    let b_yaml = Command::new(bin())
+        .args([
+            "bundle",
+            entry.to_str().unwrap(),
+            "-o",
+            out_yaml.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b_yaml.status.success(),
+        "bundle yaml failed: {}",
+        String::from_utf8_lossy(&b_yaml.stderr)
+    );
+    let yaml_text = std::fs::read_to_string(&out_yaml).unwrap();
+    assert!(yaml_text.contains("Deployment"));
+    assert!(!yaml_text.contains("../schemas/models.yaml"));
+
+    let b_json = Command::new(bin())
+        .args([
+            "bundle",
+            entry.to_str().unwrap(),
+            "-o",
+            out_json.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        b_json.status.success(),
+        "bundle json failed: {}",
+        String::from_utf8_lossy(&b_json.stderr)
+    );
+    let parsed_json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&out_json).unwrap()).unwrap();
+    assert!(parsed_json["components"]["schemas"]["Deployment"].is_object());
+
+    // 2. Positional `validate <spec>` succeeds on bundled output
+    let v_ok = Command::new(bin())
+        .args(["validate", out_yaml.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        v_ok.status.success(),
+        "validate bundled yaml failed: {}",
+        String::from_utf8_lossy(&v_ok.stdout)
+    );
+
+    // 3. `bundle` strictly blocks `../` path traversal escapes
+    let nested = base.join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        base.join("secret.yaml"),
+        "components:\n  schemas:\n    Secret:\n      type: object\n      properties:\n        val:\n          type: string\n",
+    )
+    .unwrap();
+    let escape_spec = nested.join("escape.yaml");
+    std::fs::write(
+        &escape_spec,
+        "openapi: 3.1.0\ninfo:\n  title: Escape\n  version: 1.0.0\npaths: {}\ncomponents:\n  schemas:\n    Leak:\n      $ref: '../secret.yaml#/components/schemas/Secret'\n",
+    )
+    .unwrap();
+    let b_escape = Command::new(bin())
+        .args([
+            "bundle",
+            escape_spec.to_str().unwrap(),
+            "-o",
+            base.join("leaked.yaml").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !b_escape.status.success(),
+        "bundle MUST reject ../ path traversal escapes"
+    );
+    assert!(!base.join("leaked.yaml").exists());
+
+    // 4. `validate <spec>` catches duplicate routes, bad schema types, invalid bounds & dangling refs with locations
+    let bad_lint = base.join("lint_errors.yaml");
+    std::fs::write(
+        &bad_lint,
+        r#"openapi: 3.1.0
+info:
+  title: Bad Lint Spec
+  version: 1.0.0
+paths:
+  /pets/{petId}:
+    get:
+      operationId: dupOp
+      parameters:
+        - name: petId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: ok
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MissingModel'
+  /pets/{id}:
+    get:
+      operationId: dupOp
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: bogus_type
+            minLength: 10
+            maxLength: 2
+      responses:
+        '200':
+          description: ok
+"#,
+    )
+    .unwrap();
+    let v_bad = Command::new(bin())
+        .args(["validate", bad_lint.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        !v_bad.status.success(),
+        "validate MUST exit non-zero on lint errors"
+    );
+    let out_txt = String::from_utf8_lossy(&v_bad.stdout);
+    assert!(out_txt.contains("duplicate route"), "stdout: {out_txt}");
+    assert!(out_txt.contains("not unique"), "stdout: {out_txt}");
+    assert!(out_txt.contains("cannot be resolved"), "stdout: {out_txt}");
+    assert!(out_txt.contains("bogus_type"), "stdout: {out_txt}");
+    assert!(out_txt.contains("minLength"), "stdout: {out_txt}");
 
     let _ = std::fs::remove_dir_all(&base);
 }

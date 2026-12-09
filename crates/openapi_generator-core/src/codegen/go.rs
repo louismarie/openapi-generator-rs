@@ -37,6 +37,10 @@ const GO_RESERVED_SYMBOLS: &[&str] = &[
     "PtrTime",
     "ServerConfiguration",
     "ServerVariable",
+    "WithAPIKey",
+    "WithBasicAuth",
+    "WithBearerAuth",
+    "WithOAuth2",
     "contextKey",
     "formFile",
     "parameterAddToHeaderOrQuery",
@@ -284,12 +288,19 @@ impl<'a> Go<'a> {
                 let elem = self.go_elem_type(inner, api_enums);
                 format!("[]{elem}")
             }
+            TypeKind::Tuple(_) => "[]interface{}".to_string(),
             TypeKind::Map(inner) => {
                 let elem = self.go_elem_type(inner, api_enums);
                 format!("map[string]{elem}")
             }
             TypeKind::Model(n) => self.model_name(n),
             TypeKind::Enum(e) => self.inline_enum_go_name(&e.name, api_enums),
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(_) => "string".to_string(),
+                EnumLiteral::Int(_) => "int64".to_string(),
+                EnumLiteral::Num(_) => "float64".to_string(),
+                EnumLiteral::Bool(_) => "bool".to_string(),
+            },
         }
     }
 
@@ -456,6 +467,51 @@ impl<'a> Go<'a> {
         c.dedent();
         c.line("}");
         c.line("return cfg");
+        c.dedent();
+        c.line("}");
+        c.blank();
+        c.line("// WithBearerAuth returns a context carrying a Bearer access token.");
+        c.line("func WithBearerAuth(ctx context.Context, token string) context.Context {");
+        c.indent();
+        c.line("return context.WithValue(ctx, ContextAccessToken, token)");
+        c.dedent();
+        c.line("}");
+        c.blank();
+        c.line("// WithOAuth2 returns a context carrying an OAuth2 access token.");
+        c.line("func WithOAuth2(ctx context.Context, token string) context.Context {");
+        c.indent();
+        c.line("return context.WithValue(ctx, ContextOAuth2, token)");
+        c.dedent();
+        c.line("}");
+        c.blank();
+        c.line("// WithBasicAuth returns a context carrying HTTP Basic credentials.");
+        c.line(
+            "func WithBasicAuth(ctx context.Context, username, password string) context.Context {",
+        );
+        c.indent();
+        c.line("return context.WithValue(ctx, ContextBasicAuth, BasicAuth{UserName: username, Password: password})");
+        c.dedent();
+        c.line("}");
+        c.blank();
+        c.line(
+            "// WithAPIKey returns a context carrying an API key for the given security scheme.",
+        );
+        c.line(
+            "func WithAPIKey(ctx context.Context, scheme, key, prefix string) context.Context {",
+        );
+        c.indent();
+        c.line("keys := make(map[string]APIKey)");
+        c.line("if existing, ok := ctx.Value(ContextAPIKeys).(map[string]APIKey); ok {");
+        c.indent();
+        c.line("for k, v := range existing {");
+        c.indent();
+        c.line("keys[k] = v");
+        c.dedent();
+        c.line("}");
+        c.dedent();
+        c.line("}");
+        c.line("keys[scheme] = APIKey{Key: key, Prefix: prefix}");
+        c.line("return context.WithValue(ctx, ContextAPIKeys, keys)");
         c.dedent();
         c.line("}");
         c.blank();
@@ -2161,6 +2217,7 @@ fn is_go_nilable(kind: &TypeKind) -> bool {
     matches!(
         kind,
         TypeKind::Array(_)
+            | TypeKind::Tuple(_)
             | TypeKind::Map(_)
             | TypeKind::FreeFormObject
             | TypeKind::Any

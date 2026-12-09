@@ -1,0 +1,161 @@
+openapi: 3.1.0
+info:
+  title: Auth Matrix API
+  description: All 4 security schemes (bearerAuth, apiKey in header/query/cookie, basicAuth, oauth2) with global security and per-operation security opt-out.
+  version: 1.0.0
+servers:
+  - url: https://auth.example.com/v1
+security:
+  - bearerAuth: []
+paths:
+  /public/status:
+    get:
+      operationId: getPublicStatus
+      tags: [public]
+      security: []
+      responses:
+        '200':
+          description: Public status (no auth required)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+  /me:
+    get:
+      operationId: getCurrentUser
+      tags: [account]
+      responses:
+        '200':
+          description: Authenticated user via global bearerAuth
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+  /admin/audit:
+    get:
+      operationId: listAuditLogs
+      tags: [admin]
+      security:
+        - basicAuth: []
+        - apiKeyHeader: []
+      responses:
+        '200':
+          description: Audit log entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AuditEntry'
+  /export/csv:
+    get:
+      operationId: exportCsv
+      tags: [exports]
+      security:
+        - apiKeyQuery: []
+      responses:
+        '200':
+          description: CSV text
+          content:
+            text/plain:
+              schema:
+                type: string
+  /session/whoami:
+    get:
+      operationId: sessionWhoami
+      tags: [session]
+      security:
+        - apiKeyCookie: []
+      responses:
+        '200':
+          description: Session user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+  /oauth/scopes:
+    get:
+      operationId: listOAuthScopes
+      tags: [oauth]
+      security:
+        - oauth2Auth: [read:profile, write:data]
+      responses:
+        '200':
+          description: Granted scopes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-API-Key
+    apiKeyQuery:
+      type: apiKey
+      in: query
+      name: api_key
+    apiKeyCookie:
+      type: apiKey
+      in: cookie
+      name: session_key
+    basicAuth:
+      type: http
+      scheme: basic
+    oauth2Auth:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.example.com/oauth/authorize
+          tokenUrl: https://auth.example.com/oauth/token
+          scopes:
+            read:profile: Read user profile
+            write:data: Write user data
+        clientCredentials:
+          tokenUrl: https://auth.example.com/oauth/token
+          scopes:
+            admin:all: Full access
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          const: ok
+        uptimeSeconds:
+          type: integer
+          format: int64
+    UserProfile:
+      type: object
+      required: [id, email]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        roles:
+          type: array
+          items:
+            type: string
+    AuditEntry:
+      type: object
+      required: [id, action, createdAt]
+      properties:
+        id:
+          type: string
+        action:
+          type: string
+        actor:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time

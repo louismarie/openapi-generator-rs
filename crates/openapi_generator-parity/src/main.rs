@@ -251,6 +251,110 @@ fn write_sdk(dir: &Path, sdk: &GeneratedSdk) -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+const AMBIENT_ZOD_DTS: &str = r#"declare module 'zod' {
+    export namespace z {
+        export interface ZodType<Output = unknown, Def = unknown, Input = Output> {
+            readonly _output: Output;
+            readonly _def: Def;
+            readonly _input: Input;
+            optional(): ZodOptional<this>;
+            nullable(): ZodNullable<this>;
+            parse(data: unknown): Output;
+            safeParse(data: unknown): { success: true; data: Output } | { success: false; error: unknown };
+        }
+        export type ZodTypeAny = ZodType<any, any, any>;
+        export type TypeOf<T extends ZodTypeAny> = T extends ZodType<infer O, any, any> ? O : never;
+        export { TypeOf as infer };
+
+        export interface ZodOptional<T extends ZodTypeAny> extends ZodType<TypeOf<T> | undefined> {
+            readonly _optional: true;
+        }
+        export interface ZodNullable<T extends ZodTypeAny> extends ZodType<TypeOf<T> | null> {
+            readonly _nullable: true;
+        }
+
+        export interface ZodString extends ZodType<string> {
+            min(n: number): this;
+            max(n: number): this;
+            regex(re: RegExp): this;
+            email(): this;
+            url(): this;
+            uuid(): this;
+            datetime(): this;
+            date(): this;
+        }
+        export interface ZodNumber extends ZodType<number> {
+            int(): this;
+            min(n: number): this;
+            max(n: number): this;
+            gt(n: number): this;
+            lt(n: number): this;
+            gte(n: number): this;
+            lte(n: number): this;
+        }
+        export interface ZodBoolean extends ZodType<boolean> {}
+        export interface ZodUnknown extends ZodType<unknown> {}
+        export interface ZodVoid extends ZodType<void> {}
+        export interface ZodLiteral<T extends string | number | boolean> extends ZodType<T> {}
+        export interface ZodEnum<T extends readonly [string, ...string[]]> extends ZodType<T[number]> {}
+        export interface ZodArray<T extends ZodTypeAny> extends ZodType<Array<TypeOf<T>>> {
+            min(n: number): this;
+            max(n: number): this;
+        }
+        export type TupleOutput<T extends readonly ZodTypeAny[]> = {
+            -readonly [K in keyof T]: T[K] extends ZodTypeAny ? TypeOf<T[K]> : never;
+        };
+        export interface ZodTuple<T extends readonly ZodTypeAny[]> extends ZodType<TupleOutput<T>> {}
+        export interface ZodRecord<V extends ZodTypeAny> extends ZodType<Record<string, TypeOf<V>>> {}
+
+        type OptionalKeys<T extends Record<string, ZodTypeAny>> = {
+            [K in keyof T]: T[K] extends ZodOptional<any> ? K : never;
+        }[keyof T];
+        type RequiredKeys<T extends Record<string, ZodTypeAny>> = Exclude<keyof T, OptionalKeys<T>>;
+        export type ObjectOutput<T extends Record<string, ZodTypeAny>> =
+            { [K in RequiredKeys<T>]: TypeOf<T[K]> } &
+            { [K in OptionalKeys<T>]?: TypeOf<T[K]> };
+
+        export interface ZodObject<T extends Record<string, ZodTypeAny>> extends ZodType<ObjectOutput<T>> {
+            passthrough(): ZodType<ObjectOutput<T> & Record<string, unknown>>;
+            catchall<C extends ZodTypeAny>(schema: C): ZodType<ObjectOutput<T> & Record<string, unknown>>;
+        }
+        export interface ZodUnion<T extends readonly [ZodTypeAny, ZodTypeAny, ...ZodTypeAny[]]>
+            extends ZodType<TypeOf<T[number]>> {}
+        export interface ZodLazy<T extends ZodTypeAny> extends ZodType<TypeOf<T>> {}
+
+        export function string(): ZodString;
+        export function number(): ZodNumber;
+        export function boolean(): ZodBoolean;
+        export function unknown(): ZodUnknown;
+        export function any(): ZodType<any>;
+        export function void_(): ZodVoid;
+        export { void_ as void };
+        export function literal<T extends string | number | boolean>(val: T): ZodLiteral<T>;
+        export function enum_<U extends string, T extends readonly [U, ...U[]]>(values: T): ZodEnum<T>;
+        export { enum_ as enum };
+        export function array<T extends ZodTypeAny>(schema: T): ZodArray<T>;
+        export function tuple<T extends [] | [ZodTypeAny, ...ZodTypeAny[]]>(items: T): ZodTuple<T>;
+        export function record<V extends ZodTypeAny>(key: ZodType<string>, value: V): ZodRecord<V>;
+        export function object<T extends Record<string, ZodTypeAny>>(shape: T): ZodObject<T>;
+        export function union<T extends readonly [ZodTypeAny, ZodTypeAny, ...ZodTypeAny[]]>(
+            options: T,
+        ): ZodUnion<T>;
+        export function lazy<T extends ZodTypeAny>(getter: () => T): ZodLazy<T>;
+        export function instanceof_<T extends new (...args: any[]) => any>(cls: T): ZodType<InstanceType<T>>;
+        export { instanceof_ as instanceof };
+    }
+    export { z };
+    export default z;
+}
+"#;
+
+fn check_typescript_zod(dir: &Path, tsc_bin: &Path) -> Result<(), String> {
+    // Provide offline ambient `zod` type defs for strict verification without network fetches.
+    fs::write(dir.join("__ambient_zod.d.ts"), AMBIENT_ZOD_DTS).map_err(|e| e.to_string())?;
+    check_typescript(dir, tsc_bin)
+}
+
 fn check_typescript(dir: &Path, tsc_bin: &Path) -> Result<(), String> {
     let tsconfig = serde_json::json!({
         "compilerOptions": {
@@ -534,26 +638,28 @@ fn check_go_structural(dir: &Path) -> Result<(), String> {
 
 fn check_go_batch_docker(
     tmp_root: &Path,
-    case_ids: &[String],
+    go_entries: &[(String, String)], // (case_id, target_name)
     image: &str,
-) -> BTreeMap<String, Result<(), String>> {
+) -> BTreeMap<(String, String), Result<(), String>> {
     let mut results = BTreeMap::new();
     let abs_root = match fs::canonicalize(tmp_root) {
         Ok(p) => p,
         Err(e) => {
-            for id in case_ids {
-                results.insert(id.clone(), Err(format!("canonicalize failed: {e}")));
+            for entry in go_entries {
+                results.insert(entry.clone(), Err(format!("canonicalize failed: {e}")));
             }
             return results;
         }
     };
     let script = r#"
-for d in "$@"; do
-  if out=$(cd "/work/$d/go" && go build ./... 2>&1 && go vet ./... 2>&1); then
-    echo "===OK:$d==="
+for key in "$@"; do
+  id="${key%%::*}"
+  tgt="${key#*::}"
+  if out=$(cd "/work/$id/$tgt" && go build ./... 2>&1 && go vet ./... 2>&1); then
+    echo "===OK:$key==="
   else
-    echo "===FAIL:$d==="
-    printf '%s\n' "$out" | head -n 12 | sed "s/^/ERR:$d: /"
+    echo "===FAIL:$key==="
+    printf '%s\n' "$out" | head -n 12 | sed "s/^/ERR:$key: /"
   fi
 done
 "#;
@@ -575,8 +681,8 @@ done
         script,
         "--",
     ]);
-    for id in case_ids {
-        cmd.arg(id);
+    for (id, tgt) in go_entries {
+        cmd.arg(format!("{id}::{tgt}"));
     }
     match cmd.output() {
         Ok(out) => {
@@ -584,34 +690,35 @@ done
             let mut ok_set = BTreeSet::new();
             let mut errs: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for line in stdout.lines() {
-                if let Some(id) = line
+                if let Some(key) = line
                     .strip_prefix("===OK:")
                     .and_then(|s| s.strip_suffix("==="))
                 {
-                    ok_set.insert(id.to_string());
+                    ok_set.insert(key.to_string());
                 } else if let Some(rest) = line.strip_prefix("ERR:") {
-                    if let Some((id, msg)) = rest.split_once(": ") {
-                        errs.entry(id.to_string())
+                    if let Some((key, msg)) = rest.split_once(": ") {
+                        errs.entry(key.to_string())
                             .or_default()
                             .push(msg.to_string());
                     }
                 }
             }
-            for id in case_ids {
-                if ok_set.contains(id) {
-                    results.insert(id.clone(), Ok(()));
+            for (id, tgt) in go_entries {
+                let key = format!("{id}::{tgt}");
+                if ok_set.contains(&key) {
+                    results.insert((id.clone(), tgt.clone()), Ok(()));
                 } else {
                     let snippet = errs
-                        .get(id)
+                        .get(&key)
                         .map(|lines| lines.join(" | "))
                         .unwrap_or_else(|| "go build/vet failed".to_string());
-                    results.insert(id.clone(), Err(snippet));
+                    results.insert((id.clone(), tgt.clone()), Err(snippet));
                 }
             }
         }
         Err(e) => {
-            for id in case_ids {
-                results.insert(id.clone(), Err(format!("docker go failed: {e}")));
+            for entry in go_entries {
+                results.insert(entry.clone(), Err(format!("docker go failed: {e}")));
             }
         }
     }
@@ -1510,7 +1617,10 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
         fields: BTreeSet::new(),
     };
     match target {
-        Target::TypescriptFetch | Target::TypescriptAxios | Target::TypescriptTanstackQuery => {
+        Target::TypescriptFetch
+        | Target::TypescriptAxios
+        | Target::TypescriptTanstackQuery
+        | Target::TypescriptZod => {
             if let Ok(rd) = fs::read_dir(out_dir.join("models")) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -1576,7 +1686,7 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Go => {
+        Target::Go | Target::GoServer => {
             if let Ok(rd) = fs::read_dir(out_dir) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -1977,7 +2087,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `python`, `go`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `python`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `php`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
@@ -1987,7 +2097,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
     md.push_str("### Compiler & Runtime Verification Gates\n\n");
     md.push_str(&format!(
-        "- **TypeScript (`typescript-fetch` + `typescript-axios` + `typescript-tanstack-query`, `tsc --noEmit --strict`):** {}\n",
+        "- **TypeScript (`typescript-fetch` + `typescript-axios` + `typescript-tanstack-query` + `typescript-zod`, `tsc --noEmit --strict`):** {}\n",
         report.tsc_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
@@ -1998,7 +2108,10 @@ fn render_parity_md(report: &ParityReport) -> String {
         "- **Python (`python` + `python-fastapi`, `py_compile` + AST/import + `library=pydantic-v2` + live runtime):** {}\n",
         report.python_version.as_deref().unwrap_or("unavailable")
     ));
-    md.push_str(&format!("- **Go:** {}\n", report.go_check_mode));
+    md.push_str(&format!(
+        "- **Go (`go` + `go-server`, Go 1.22+ `net/http`):** {}\n",
+        report.go_check_mode
+    ));
     md.push_str(&format!("- **Java 21:** {}\n", report.java_check_mode));
     md.push_str(&format!("- **PHP 8.2+:** {}\n", report.php_check_mode));
     md.push_str(&format!(
@@ -2007,9 +2120,9 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `python` | `go` | `rust` | `rust-axum` | `python-fastapi` | `java` | `php` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `python` | `go` | `go-server` | `rust` | `rust-axum` | `python-fastapi` | `java` | `php` |\n",
     );
-    md.push_str("|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|\n");
+    md.push_str("|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|\n");
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
             match c.targets.iter().find(|t| t.target == name) {
@@ -2025,7 +2138,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
@@ -2034,8 +2147,10 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("typescript-fetch"),
             cell("typescript-axios"),
             cell("typescript-tanstack-query"),
+            cell("typescript-zod"),
             cell("python"),
             cell("go"),
+            cell("go-server"),
             cell("rust"),
             cell("rust-axum"),
             cell("python-fastapi"),
@@ -2050,7 +2165,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             report.runtime_tests.iter().filter(|r| r.passed).count(),
             report.runtime_tests.len(),
         ));
-        md.push_str("All 5 primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, a live generated `rust-axum` server binary is driven end-to-end by generated `typescript-fetch` and `python` clients, **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
+        md.push_str("All 5 primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, live generated `rust-axum` AND `go-server` (Go 1.22+ `net/http`) server binaries are driven end-to-end by generated `typescript-fetch` and `python` clients, **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -2230,7 +2345,7 @@ fn run_verify(
     fs::create_dir_all(&tmp_root)?;
 
     let mut cases = Vec::new();
-    let mut go_case_ids = Vec::new();
+    let mut go_entries: Vec<(String, String)> = Vec::new();
     let mut java_case_ids = Vec::new();
     let mut php_case_ids = Vec::new();
     let mut rust_crate_entries: Vec<(String, String, String)> = Vec::new();
@@ -2303,6 +2418,17 @@ fn run_verify(
                         "tsc not found (install in oracle/node_modules or PATH)".to_string(),
                     ),
                 },
+                Target::TypescriptZod => match tsc_bin.as_deref() {
+                    Some(bin) => match check_typescript_zod(&out_dir, bin) {
+                        Ok(()) => (true, "tsc ✓".to_string(), "ok".to_string()),
+                        Err(e) => (false, "tsc ✗".to_string(), e),
+                    },
+                    None => (
+                        false,
+                        "tsc missing".to_string(),
+                        "tsc not found (install in oracle/node_modules or PATH)".to_string(),
+                    ),
+                },
                 Target::Python => match check_python(&out_dir, &ir) {
                     Ok(()) => (
                         true,
@@ -2319,7 +2445,7 @@ fn run_verify(
                     ),
                     Err(e) => (false, "fastapi ✗".to_string(), e),
                 },
-                Target::Go => {
+                Target::Go | Target::GoServer => {
                     if local_go {
                         match check_go_local(&out_dir) {
                             Ok(()) => (true, "go build+vet ✓".to_string(), "ok".to_string()),
@@ -2328,7 +2454,7 @@ fn run_verify(
                     } else {
                         match check_go_structural(&out_dir) {
                             Ok(()) => {
-                                go_case_ids.push(c.id.clone());
+                                go_entries.push((c.id.clone(), target.name().to_string()));
                                 (true, "go structural ✓".to_string(), "ok".to_string())
                             }
                             Err(e) => (false, "go ✗".to_string(), e),
@@ -2426,27 +2552,31 @@ fn run_verify(
         });
     }
 
-    // Batch Docker Go build+vet check across all fixtures when local `go` is absent.
+    // Batch Docker Go build+vet check across all fixtures (both `go` + `go-server`) when local `go` is absent.
     if !local_go {
         if let Some(ref img) = docker_go_img {
-            if !go_case_ids.is_empty() {
+            if !go_entries.is_empty() {
                 println!(
-                    "Running batch `go build ./... && go vet ./...` across {} Go SDKs via Docker ({img})...",
-                    go_case_ids.len()
+                    "Running batch `go build ./... && go vet ./...` across {} Go packages (go + go-server) via Docker ({img})...",
+                    go_entries.len()
                 );
-                let docker_go = check_go_batch_docker(&tmp_root, &go_case_ids, img);
+                let docker_go = check_go_batch_docker(&tmp_root, &go_entries, img);
                 for case in &mut cases {
-                    if let Some(go_res) = case.targets.iter_mut().find(|t| t.target == "go") {
-                        if let Some(verdict) = docker_go.get(&case.id) {
-                            match verdict {
-                                Ok(()) => {
-                                    go_res.compiler_check = "go build+vet ✓".to_string();
-                                    go_res.detail = "ok".to_string();
-                                }
-                                Err(e) => {
-                                    go_res.passed = false;
-                                    go_res.compiler_check = "go build+vet ✗".to_string();
-                                    go_res.detail = e.clone();
+                    for tgt in ["go", "go-server"] {
+                        if let Some(go_res) = case.targets.iter_mut().find(|t| t.target == tgt) {
+                            if let Some(verdict) =
+                                docker_go.get(&(case.id.clone(), tgt.to_string()))
+                            {
+                                match verdict {
+                                    Ok(()) => {
+                                        go_res.compiler_check = "go build+vet ✓".to_string();
+                                        go_res.detail = "ok".to_string();
+                                    }
+                                    Err(e) => {
+                                        go_res.passed = false;
+                                        go_res.compiler_check = "go build+vet ✗".to_string();
+                                        go_res.detail = e.clone();
+                                    }
                                 }
                             }
                         }
@@ -2557,7 +2687,7 @@ fn run_verify(
     let runtime_tests = if skip_runtime {
         Vec::new()
     } else {
-        println!("Running live runtime contract & client<->server interop tests (TS-fetch, TS-axios, Python, Go, Rust, rust-axum<->TS+Python)...");
+        println!("Running live runtime contract & client<->server interop tests (TS-fetch, TS-axios, Python, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python)...");
         let res =
             run_runtime_contract_suite(tsc_bin.as_deref(), local_go, docker_go_img.as_deref());
         for rt in &res {
@@ -2591,9 +2721,12 @@ fn run_verify(
         ];
         for (fid, rel) in live_targets {
             for target in Target::ALL {
-                // `typescript-tanstack-query` is an openapi-generator-rs native target with no
-                // built-in upstream `openapitools/openapi-generator-cli` generator name.
-                if target == Target::TypescriptTanstackQuery {
+                // Native openapi-generator-rs targets (`typescript-tanstack-query`, `typescript-zod`,
+                // `go-server` Go 1.22 net/http) have no 1:1 upstream JVM generator surface match.
+                if matches!(
+                    target,
+                    Target::TypescriptTanstackQuery | Target::TypescriptZod | Target::GoServer
+                ) {
                     continue;
                 }
                 println!("Live oracle comparing `{fid}` ({target})...");
@@ -2744,7 +2877,10 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
         );
         for (fid, rel) in targets {
             for target in Target::ALL {
-                if target == Target::TypescriptTanstackQuery {
+                if matches!(
+                    target,
+                    Target::TypescriptTanstackQuery | Target::TypescriptZod | Target::GoServer
+                ) {
                     continue;
                 }
                 let cmp = run_single_live_oracle(fid, rel, target, &opts, &uid_gid)?;

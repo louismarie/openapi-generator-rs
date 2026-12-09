@@ -288,9 +288,19 @@ impl<'a> Ts<'a> {
             TypeKind::Any => "any".to_string(),
             TypeKind::FreeFormObject => "{ [key: string]: any; }".to_string(),
             TypeKind::Array(inner) => format!("Array<{}>", self.ts_type(inner)),
+            TypeKind::Tuple(items) => {
+                let parts: Vec<String> = items.iter().map(|i| self.ts_type(i)).collect();
+                format!("[{}]", parts.join(", "))
+            }
             TypeKind::Map(inner) => format!("{{ [key: string]: {}; }}", self.ts_type(inner)),
             TypeKind::Model(n) => self.model_name(n),
             TypeKind::Enum(e) => e.name.clone(),
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(s) => ts_string(s),
+                EnumLiteral::Int(i) => i.to_string(),
+                EnumLiteral::Num(n) => n.clone(),
+                EnumLiteral::Bool(b) => b.to_string(),
+            },
         };
         if t.nullable && !matches!(t.kind, TypeKind::Any) {
             format!("{base} | null")
@@ -303,6 +313,7 @@ impl<'a> Ts<'a> {
         match &t.kind {
             TypeKind::Date | TypeKind::DateTime | TypeKind::Model(_) => true,
             TypeKind::Array(i) | TypeKind::Map(i) => self.needs_conv(i),
+            TypeKind::Tuple(items) => items.iter().any(|i| self.needs_conv(i)),
             _ => false,
         }
     }
@@ -321,6 +332,17 @@ impl<'a> Ts<'a> {
                     "(({expr} as Array<any>).map(({v}: any) => {}))",
                     self.from_json(i, &v, depth + 1)
                 )
+            }
+            TypeKind::Tuple(items) if items.iter().any(|i| self.needs_conv(i)) => {
+                let parts: Vec<String> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, item)| {
+                        let slot = format!("({expr} as Array<any>)[{idx}]");
+                        self.from_json(item, &slot, depth + 1)
+                    })
+                    .collect();
+                format!("[{}] as {}", parts.join(", "), self.ts_type(t))
             }
             TypeKind::Map(i) if self.needs_conv(i) => {
                 let v = format!("item{depth}");
@@ -357,6 +379,17 @@ impl<'a> Ts<'a> {
                     self.to_json(i, &v, depth + 1)
                 )
             }
+            TypeKind::Tuple(items) if items.iter().any(|i| self.needs_conv(i)) => {
+                let parts: Vec<String> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, item)| {
+                        let slot = format!("({expr} as Array<any>)[{idx}]");
+                        self.to_json(item, &slot, depth + 1)
+                    })
+                    .collect();
+                format!("[{}]", parts.join(", "))
+            }
             TypeKind::Map(i) if self.needs_conv(i) => {
                 let v = format!("item{depth}");
                 format!(
@@ -377,6 +410,7 @@ impl<'a> Ts<'a> {
         match &t.kind {
             TypeKind::Map(i) => self.needs_conv(i) || self.uses_map_values(i),
             TypeKind::Array(i) => self.uses_map_values(i),
+            TypeKind::Tuple(items) => items.iter().any(|i| self.uses_map_values(i)),
             _ => false,
         }
     }
@@ -1448,10 +1482,15 @@ impl<'a> Ts<'a> {
                 }
                 SecurityScheme::OAuth2 | SecurityScheme::OpenIdConnect => {
                     c.line("if (this.configuration && this.configuration.accessToken) {");
+                    c.indent();
                     c.line(format!(
-                        "    headerParameters[\"Authorization\"] = await this.configuration.accessToken({}, []);",
+                        "const tokenString = await this.configuration.accessToken({}, []);",
                         ts_string(scheme_name)
                     ));
+                    c.line("if (tokenString) {");
+                    c.line("    headerParameters[\"Authorization\"] = tokenString.startsWith('Bearer ') ? tokenString : `Bearer ${tokenString}`;");
+                    c.line("}");
+                    c.dedent();
                     c.line("}");
                 }
                 SecurityScheme::Basic => {

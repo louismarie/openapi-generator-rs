@@ -152,12 +152,17 @@ fn describe_type(ty: &TypeRef) -> String {
         TypeKind::Any => "any".to_string(),
         TypeKind::FreeFormObject => "object".to_string(),
         TypeKind::Array(inner) => format!("array<{}>", describe_type(inner)),
+        TypeKind::Tuple(items) => {
+            let parts: Vec<String> = items.iter().map(describe_type).collect();
+            format!("tuple<{}>", parts.join(", "))
+        }
         TypeKind::Map(inner) => format!("map<{}>", describe_type(inner)),
         TypeKind::Model(name) => name.clone(),
         TypeKind::Enum(e) => {
             let vals: Vec<String> = e.values.values.iter().map(EnumLiteral::as_text).collect();
             format!("enum[{}]", vals.join(","))
         }
+        TypeKind::Const(lit) => format!("const({})", lit.as_text()),
     };
     if ty.nullable {
         format!("{base}|null")

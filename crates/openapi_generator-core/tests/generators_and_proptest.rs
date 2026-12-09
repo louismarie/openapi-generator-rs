@@ -1070,3 +1070,98 @@ fn diff_optional_to_required_and_enum_addition_vs_removal() {
     assert!(codes.contains("param-serialization-changed"));
     assert!(codes.contains("body-became-required"));
 }
+
+#[test]
+fn pass5_openapi31_typescript_zod_and_go_server_targets() {
+    let opts = GeneratorOptions::default();
+
+    // Target parsing for both new targets + aliases
+    assert_eq!(
+        Target::from_name("typescript-zod").unwrap(),
+        Target::TypescriptZod
+    );
+    assert_eq!(Target::from_name("zod").unwrap(), Target::TypescriptZod);
+    assert_eq!(Target::from_name("go-server").unwrap(), Target::GoServer);
+    assert_eq!(Target::ALL.len(), 12);
+
+    // Fixture 36: OpenAPI 3.1.0 JSON Schema 2020-12 full feature coverage
+    let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
+    assert!(validate(&f36).is_valid(), "{:?}", validate(&f36).errors);
+    let ir36 = build_ir(&f36).unwrap();
+    assert_eq!(
+        ir36.json_schema_dialect.as_deref(),
+        Some("https://spec.openapis.org/oas/3.1/dialect/base")
+    );
+    assert!(ir36.models.contains_key("Identifier"));
+    assert!(ir36.models.contains_key("TagTree"));
+    assert!(ir36.models.contains_key("LocalMetric"));
+    assert!(ir36.operations.iter().any(|op| op.is_webhook));
+
+    // Verify all 12 targets generate deterministically for fixtures 36..=40
+    for rel in [
+        "36_openapi31_json_schema_2020_12.yaml",
+        "37_security_all_schemes_and_optout.yaml",
+        "38_multipart_upload_and_sse.yaml",
+        "39_multifile_openapi31_bundle/openapi.yaml",
+        "40_enterprise_cloud_platform_31.yaml",
+    ] {
+        let doc = load_fixture(rel);
+        assert!(
+            validate(&doc).is_valid(),
+            "{rel}: {:?}",
+            validate(&doc).errors
+        );
+        for target in Target::ALL {
+            let a = generate(&doc, target, &opts).unwrap();
+            let b = generate(&doc, target, &opts).unwrap();
+            assert_eq!(a, b, "non-deterministic output for {rel} / {target}");
+            assert!(!a.files.is_empty());
+        }
+    }
+
+    // Verify typescript-zod emits idiomatic Zod schemas + constraints + recursive z.lazy
+    let zod36 = generate(&f36, Target::TypescriptZod, &opts).unwrap();
+    let telemetry_ts = zod36.files.get("models/TelemetryRecord.ts").unwrap();
+    assert!(telemetry_ts.contains("z.literal('2026-01')"));
+    assert!(telemetry_ts.contains("z.literal(31)"));
+    assert!(telemetry_ts.contains("z.literal(true)"));
+    assert!(telemetry_ts.contains("z.tuple(["));
+    assert!(telemetry_ts.contains(".nullable()"));
+    assert!(telemetry_ts.contains("z.infer<typeof TelemetryRecordSchema>"));
+    let tag_tree_ts = zod36.files.get("models/TagTree.ts").unwrap();
+    assert!(tag_tree_ts.contains("z.lazy(() =>"));
+    assert!(tag_tree_ts.contains(".regex(new RegExp("));
+    let metric_ts = zod36.files.get("models/LocalMetric.ts").unwrap();
+    assert!(metric_ts.contains(".gt(0)"));
+    assert!(metric_ts.contains(".lt(10000)"));
+
+    // Verify typescript-zod respects security: [] opt-out in fixture 37
+    let f37 = load_fixture("37_security_all_schemes_and_optout.yaml");
+    let zod37 = generate(&f37, Target::TypescriptZod, &opts).unwrap();
+    let pub_api = zod37.files.get("apis/PublicApi.ts").unwrap();
+    assert!(pub_api.contains("security: [],"));
+    let auth_ts = zod37.files.get("auth.ts").unwrap();
+    assert!(auth_ts.contains("createBearerAuthHeaders"));
+    assert!(auth_ts.contains("createBasicAuthHeaders"));
+    assert!(auth_ts.contains("createApiKeyAuth"));
+    assert!(auth_ts.contains("createOAuth2Headers"));
+
+    // Verify go-server emits Go 1.22 pattern ServeMux routing + Validate() + auth helpers
+    let f01 = load_fixture("01_petstore_crud.yaml");
+    let go_srv01 = generate(&f01, Target::GoServer, &opts).unwrap();
+    assert!(go_srv01.files.get("go.mod").unwrap().contains("go 1.22"));
+    let pet_api_go = go_srv01.files.get("api_pet.go").unwrap();
+    assert!(pet_api_go.contains("\"GET /pets/{petId}\""));
+    assert!(pet_api_go.contains("r.PathValue(\"petId\")"));
+    assert!(pet_api_go.contains("DecodeJSONRequest"));
+    let srv_go = go_srv01.files.get("server.go").unwrap();
+    assert!(srv_go.contains("DefaultErrorHandler"));
+    assert!(srv_go.contains("ExtractBearerAuth"));
+    assert!(srv_go.contains("ExtractAPIKey"));
+    assert!(srv_go.contains("ExtractBasicAuth"));
+    assert!(srv_go.contains("ExtractOAuth2Auth"));
+
+    let go_srv36 = generate(&f36, Target::GoServer, &opts).unwrap();
+    let metric_go = go_srv36.files.get("model_local_metric.go").unwrap();
+    assert!(metric_go.contains("func (o *LocalMetric) Validate() error"));
+}

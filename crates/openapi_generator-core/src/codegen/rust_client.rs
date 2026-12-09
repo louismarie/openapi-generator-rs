@@ -384,6 +384,19 @@ impl<'a> Rs<'a> {
             TypeKind::Array(inner) => {
                 format!("Vec<{}>", self.rs_elem_type(inner, api_enums))
             }
+            TypeKind::Tuple(items) => {
+                if items.is_empty() || items.len() > 12 {
+                    "Vec<serde_json::Value>".to_string()
+                } else if items.len() == 1 {
+                    format!("({},)", self.rs_elem_type(&items[0], api_enums))
+                } else {
+                    let parts: Vec<String> = items
+                        .iter()
+                        .map(|i| self.rs_elem_type(i, api_enums))
+                        .collect();
+                    format!("({})", parts.join(", "))
+                }
+            }
             TypeKind::Map(inner) => {
                 format!(
                     "std::collections::BTreeMap<String, {}>",
@@ -399,6 +412,12 @@ impl<'a> Rs<'a> {
                 }
             }
             TypeKind::Enum(e) => self.inline_enum_rs_name(&e.name, api_enums),
+            TypeKind::Const(lit) => match lit {
+                EnumLiteral::Str(_) => "String".to_string(),
+                EnumLiteral::Int(_) => "i64".to_string(),
+                EnumLiteral::Num(_) => "f64".to_string(),
+                EnumLiteral::Bool(_) => "bool".to_string(),
+            },
         }
     }
 
@@ -511,6 +530,34 @@ impl<'a> Rs<'a> {
         c.line("pub fn new(base_path: impl Into<String>) -> Self {");
         c.indent();
         c.line("Self { base_path: base_path.into(), ..Self::default() }");
+        c.dedent();
+        c.line("}");
+        c.blank();
+        c.line("pub fn with_bearer_token(mut self, token: impl Into<String>) -> Self {");
+        c.indent();
+        c.line("self.bearer_access_token = Some(token.into());");
+        c.line("self");
+        c.dedent();
+        c.line("}");
+        c.blank();
+        c.line("pub fn with_oauth2_token(mut self, token: impl Into<String>) -> Self {");
+        c.indent();
+        c.line("self.bearer_access_token = Some(token.into());");
+        c.line("self");
+        c.dedent();
+        c.line("}");
+        c.blank();
+        c.line("pub fn with_basic_auth(mut self, username: impl Into<String>, password: Option<String>) -> Self {");
+        c.indent();
+        c.line("self.basic_auth = Some((username.into(), password));");
+        c.line("self");
+        c.dedent();
+        c.line("}");
+        c.blank();
+        c.line("pub fn with_api_key(mut self, scheme: impl Into<String>, key: impl Into<String>, prefix: Option<String>) -> Self {");
+        c.indent();
+        c.line("self.api_keys.insert(scheme.into(), ApiKey { prefix, key: key.into() });");
+        c.line("self");
         c.dedent();
         c.line("}");
         c.blank();
@@ -1739,6 +1786,7 @@ impl<'a> Rs<'a> {
             | TypeKind::Double
             | TypeKind::Number
             | TypeKind::Boolean
+            | TypeKind::Const(_)
             | TypeKind::Enum(_) => format!("format!(\"{{{var}}}\")"),
             TypeKind::Model(n) if self.is_enum_model(n) => format!("format!(\"{{{var}}}\")"),
             TypeKind::Array(elem) => {

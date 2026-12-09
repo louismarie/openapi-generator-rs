@@ -711,6 +711,27 @@ fn emit_parse_expr(
                 dq_string(label)
             )
         }
+        TypeKind::Tuple(_) => {
+            let rust_ty = rs.rs_base_type(ty, api_enums, false);
+            format!(
+                "crate::server::parse_json_str::<{rust_ty}>({raw_var}, {})",
+                dq_string(label)
+            )
+        }
+        TypeKind::Const(lit) => match lit {
+            EnumLiteral::Str(_) => {
+                format!("Ok::<String, crate::server::ServerError>({raw_var}.to_string())")
+            }
+            EnumLiteral::Int(_) => {
+                format!("crate::server::parse_i64({raw_var}, {})", dq_string(label))
+            }
+            EnumLiteral::Num(_) => {
+                format!("crate::server::parse_f64({raw_var}, {})", dq_string(label))
+            }
+            EnumLiteral::Bool(_) => {
+                format!("crate::server::parse_bool({raw_var}, {})", dq_string(label))
+            }
+        },
         TypeKind::Map(inner) => {
             let inner_ty = rs.rs_elem_type(inner, api_enums);
             format!(

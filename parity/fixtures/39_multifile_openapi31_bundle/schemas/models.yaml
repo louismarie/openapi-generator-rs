@@ -1,0 +1,43 @@
+components:
+  schemas:
+    DeploymentState:
+      type: string
+      enum: [queued, building, live, failed]
+    RegionPair:
+      type: array
+      prefixItems:
+        - type: string
+        - type: integer
+    Deployment:
+      type: object
+      required: [id, name, state, regionSlot]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          minLength: 2
+          maxLength: 63
+        state:
+          $ref: '#/components/schemas/DeploymentState'
+        regionSlot:
+          $ref: '#/components/schemas/RegionPair'
+        replicas:
+          type: integer
+          exclusiveMinimum: 0
+          exclusiveMaximum: 100
+        commitSha:
+          type: [string, 'null']
+    CreateDeploymentInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 2
+          maxLength: 63
+        replicas:
+          type: integer
+          minimum: 1
+          maximum: 50

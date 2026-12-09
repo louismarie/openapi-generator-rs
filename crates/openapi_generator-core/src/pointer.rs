@@ -92,21 +92,35 @@ pub fn schema_component_name(reference: &str) -> Option<String> {
 
 /// Collect every `$ref` string in the document, in deterministic document order.
 pub fn collect_refs(root: &Value) -> Vec<String> {
+    collect_refs_with_paths(root)
+        .into_iter()
+        .map(|(_, r)| r)
+        .collect()
+}
+
+/// Collect every `(location_path, $ref)` pair in deterministic document order.
+pub fn collect_refs_with_paths(root: &Value) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let mut stack: Vec<&Value> = vec![root];
-    while let Some(v) = stack.pop() {
+    let mut stack: Vec<(String, &Value)> = vec![("#".to_string(), root)];
+    while let Some((path, v)) = stack.pop() {
         match v {
             Value::Object(m) => {
                 if let Some(r) = m.get("$ref").and_then(Value::as_str) {
-                    out.push(r.to_string());
+                    out.push((path.clone(), r.to_string()));
                 }
-                for child in m.values().rev() {
-                    stack.push(child);
+                for (k, child) in m.iter().rev() {
+                    let child_path = if path == "#" {
+                        format!("#/{k}")
+                    } else {
+                        format!("{path}/{k}")
+                    };
+                    stack.push((child_path, child));
                 }
             }
             Value::Array(a) => {
-                for child in a.iter().rev() {
-                    stack.push(child);
+                for (idx, child) in a.iter().enumerate().rev() {
+                    let child_path = format!("{path}/{idx}");
+                    stack.push((child_path, child));
                 }
             }
             _ => {}

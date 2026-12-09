@@ -1,0 +1,509 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
+info:
+  title: Enterprise Cloud & Billing Platform (OpenAPI 3.1)
+  description: Realistic Stripe/Kubernetes-scale OpenAPI 3.1.0 specification combining billing, clusters, deployments, webhooks, $defs, const discriminators, prefixItems tuples, multi-type unions, all auth schemes with security opt-out, multipart uploads, and SSE log streaming.
+  version: 2026-12-01
+servers:
+  - url: https://api.cloudplatform.example.com/v2
+security:
+  - bearerAuth: []
+$defs:
+  CursorPageInfo:
+    type: object
+    required: [hasMore]
+    properties:
+      hasMore:
+        type: boolean
+      nextCursor:
+        type: [string, 'null']
+      totalEstimate:
+        type: [integer, 'null']
+        minimum: 0
+  ResourceRange:
+    type: array
+    prefixItems:
+      - type: integer
+        minimum: 0
+      - type: integer
+        minimum: 1
+  LabelMap:
+    type: object
+    additionalProperties:
+      type: string
+  QuantityValue:
+    type: [string, integer]
+paths:
+  /healthz:
+    get:
+      operationId: healthz
+      tags: [system]
+      security: []
+      responses:
+        '200':
+          description: Cluster gateway health
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthCheckResponse'
+  /v2/payment_intents:
+    get:
+      operationId: listPaymentIntents
+      tags: [payments]
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: [string, 'null']
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            exclusiveMinimum: 0
+            exclusiveMaximum: 101
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/PaymentStatus'
+      responses:
+        '200':
+          description: Paginated payment intents
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentIntentPage'
+    post:
+      operationId: createPaymentIntent
+      tags: [payments]
+      security:
+        - bearerAuth: []
+        - apiKeyHeader: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentIntentRequest'
+      responses:
+        '201':
+          description: Created payment intent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentIntent'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformError'
+  /v2/payment_intents/{intentId}/capture:
+    post:
+      operationId: capturePaymentIntent
+      tags: [payments]
+      parameters:
+        - name: intentId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CaptureRequest'
+      responses:
+        '200':
+          description: Captured payment intent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentIntent'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlatformError'
+  /v2/clusters:
+    get:
+      operationId: listClusters
+      tags: [clusters]
+      security:
+        - oauth2Auth: [clusters:read]
+        - bearerAuth: []
+      parameters:
+        - name: region
+          in: query
+          schema:
+            type: string
+        - name: labels
+          in: query
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Cluster list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterPage'
+    post:
+      operationId: createCluster
+      tags: [clusters]
+      security:
+        - oauth2Auth: [clusters:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterSpec'
+      responses:
+        '201':
+          description: Created cluster
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterResource'
+  /v2/clusters/{clusterId}/manifests:
+    post:
+      operationId: uploadClusterManifestBundle
+      tags: [clusters]
+      parameters:
+        - name: clusterId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [archive, namespace]
+              properties:
+                archive:
+                  type: string
+                  contentMediaType: application/zip
+                namespace:
+                  type: string
+                  minLength: 1
+                  maxLength: 63
+                  pattern: '^[a-z0-9-]+$'
+                dryRun:
+                  type: boolean
+      responses:
+        '202':
+          description: Manifest bundle accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RolloutStatus'
+  /v2/clusters/{clusterId}/logs:
+    get:
+      operationId: streamClusterLogs
+      tags: [clusters]
+      security:
+        - apiKeyQuery: []
+        - bearerAuth: []
+      parameters:
+        - name: clusterId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: tailLines
+          in: query
+          schema:
+            type: integer
+            exclusiveMinimum: 0
+            maximum: 5000
+      responses:
+        '200':
+          description: Server-Sent Events log stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+  /v2/audit/events:
+    get:
+      operationId: listAuditEvents
+      tags: [audit]
+      security:
+        - basicAuth: []
+        - apiKeyCookie: []
+      responses:
+        '200':
+          description: Audit events
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PlatformEvent'
+webhooks:
+  paymentSucceeded:
+    post:
+      operationId: webhookPaymentSucceeded
+      tags: [webhooks]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentSucceededEvent'
+      responses:
+        '200':
+          description: Webhook received
+  clusterScaled:
+    post:
+      operationId: webhookClusterScaled
+      tags: [webhooks]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterScaledEvent'
+      responses:
+        '200':
+          description: Webhook received
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Platform-Key
+    apiKeyQuery:
+      type: apiKey
+      in: query
+      name: token
+    apiKeyCookie:
+      type: apiKey
+      in: cookie
+      name: platform_session
+    basicAuth:
+      type: http
+      scheme: basic
+    oauth2Auth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://api.cloudplatform.example.com/oauth/token
+          scopes:
+            clusters:read: Read clusters
+            clusters:write: Mutate clusters
+  schemas:
+    HealthCheckResponse:
+      type: object
+      required: [status, apiVersion]
+      properties:
+        status:
+          const: healthy
+        apiVersion:
+          const: '2026-12-01'
+    Currency:
+      type: string
+      enum: [USD, EUR, GBP, JPY]
+    PaymentStatus:
+      type: string
+      enum: [requires_payment_method, requires_confirmation, processing, succeeded, canceled]
+    Money:
+      type: object
+      required: [amountMinor, currency]
+      properties:
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          $ref: '#/components/schemas/Currency'
+    PaymentIntent:
+      type: object
+      required: [object, id, amount, status, createdAt]
+      properties:
+        object:
+          const: payment_intent
+        id:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Money'
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        customerEmail:
+          type: [string, 'null']
+          format: email
+        metadata:
+          $ref: '#/$defs/LabelMap'
+        createdAt:
+          type: string
+          format: date-time
+    CreatePaymentIntentRequest:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: integer
+          format: int64
+          exclusiveMinimum: 0
+        currency:
+          $ref: '#/components/schemas/Currency'
+        customerEmail:
+          type: [string, 'null']
+          format: email
+        metadata:
+          $ref: '#/$defs/LabelMap'
+    CaptureRequest:
+      type: object
+      properties:
+        amountToCapture:
+          type: [integer, 'null']
+          format: int64
+          exclusiveMinimum: 0
+    PaymentIntentPage:
+      type: object
+      required: [data, pageInfo]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentIntent'
+        pageInfo:
+          $ref: '#/$defs/CursorPageInfo'
+    ObjectMeta:
+      type: object
+      required: [name, namespace, uid]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 63
+        namespace:
+          type: string
+        uid:
+          type: string
+          format: uuid
+        labels:
+          $ref: '#/$defs/LabelMap'
+        annotations:
+          $ref: '#/$defs/LabelMap'
+    ClusterSpec:
+      type: object
+      required: [region, kubernetesVersion, nodeBounds, cpuQuota]
+      properties:
+        region:
+          type: string
+        kubernetesVersion:
+          type: string
+          pattern: '^\d+\.\d+(\.\d+)?$'
+        nodeBounds:
+          $ref: '#/$defs/ResourceRange'
+        cpuQuota:
+          $ref: '#/$defs/QuantityValue'
+        caCertPemBase64:
+          type: [string, 'null']
+          contentEncoding: base64
+          contentMediaType: application/x-pem-file
+    ClusterResource:
+      type: object
+      x-kubernetes-preserve-unknown-fields: true
+      required: [apiVersion, kind, metadata, spec]
+      properties:
+        apiVersion:
+          const: cloud.example.com/v2
+        kind:
+          const: ManagedCluster
+        metadata:
+          $ref: '#/components/schemas/ObjectMeta'
+        spec:
+          $ref: '#/components/schemas/ClusterSpec'
+        parentCluster:
+          oneOf:
+            - $ref: '#/components/schemas/ClusterResource'
+            - type: 'null'
+    ClusterPage:
+      type: object
+      required: [items, pageInfo]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClusterResource'
+        pageInfo:
+          $ref: '#/$defs/CursorPageInfo'
+    RolloutStatus:
+      type: object
+      required: [rolloutId, accepted]
+      properties:
+        rolloutId:
+          type: string
+          format: uuid
+        accepted:
+          type: boolean
+        readyReplicas:
+          type: integer
+          minimum: 0
+    PaymentSucceededEvent:
+      type: object
+      required: [type, id, payload]
+      properties:
+        type:
+          const: payment_intent.succeeded
+        id:
+          type: string
+          format: uuid
+        payload:
+          $ref: '#/components/schemas/PaymentIntent'
+    ClusterScaledEvent:
+      type: object
+      required: [type, id, clusterId, replicaBounds]
+      properties:
+        type:
+          const: cluster.scaled
+        id:
+          type: string
+          format: uuid
+        clusterId:
+          type: string
+        replicaBounds:
+          $ref: '#/$defs/ResourceRange'
+    PlatformEvent:
+      oneOf:
+        - $ref: '#/components/schemas/PaymentSucceededEvent'
+        - $ref: '#/components/schemas/ClusterScaledEvent'
+      discriminator:
+        propertyName: type
+        mapping:
+          payment_intent.succeeded: '#/components/schemas/PaymentSucceededEvent'
+          cluster.scaled: '#/components/schemas/ClusterScaledEvent'
+    PlatformError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: [string, 'null']

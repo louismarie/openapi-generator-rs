@@ -72,6 +72,25 @@ export class Configuration {
     get credentials(): RequestCredentials | undefined {
         return this.configuration.credentials;
     }
+
+    static withBearerAuth(token: string | (() => string | Promise<string>), basePath?: string): Configuration {
+        return new Configuration({
+            basePath,
+            accessToken: typeof token === 'function' ? () => token() : token,
+        });
+    }
+
+    static withApiKey(apiKey: string | ((name: string) => string | Promise<string>), basePath?: string): Configuration {
+        return new Configuration({ basePath, apiKey });
+    }
+
+    static withBasicAuth(username: string, password: string, basePath?: string): Configuration {
+        return new Configuration({ basePath, username, password });
+    }
+
+    static withOAuth2(token: string | ((name?: string, scopes?: string[]) => string | Promise<string>), basePath?: string): Configuration {
+        return new Configuration({ basePath, accessToken: token });
+    }
 }
 
 export const DefaultConfig = new Configuration();
