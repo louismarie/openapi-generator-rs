@@ -545,7 +545,14 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Rust | Target::RustAxum | Target::RustCli => {
+        Target::GoCli => {
+            if rel.starts_with("internal/cli/commands_") && rel.ends_with(".go") {
+                FileKind::Api
+            } else {
+                FileKind::Supporting
+            }
+        }
+        Target::Rust | Target::RustAxum | Target::RustCli | Target::RustMcpServer => {
             if rel == "src/models/mod.rs" {
                 FileKind::ModelIndex
             } else if rel.starts_with("src/models/") && rel.ends_with(".rs") {
@@ -649,6 +656,7 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         | Target::TypescriptMcpServer
         | Target::Go
         | Target::GoServer
+        | Target::GoCli
         | Target::Java
         | Target::JavaHttpClient
         | Target::JavaServer
@@ -684,7 +692,7 @@ fn format_header_comment(raw: &str, target: Target) -> String {
             out.push('\n');
             out
         }
-        Target::Rust | Target::RustAxum | Target::RustCli => {
+        Target::Rust | Target::RustAxum | Target::RustCli | Target::RustMcpServer => {
             let mut out = String::new();
             for line in trimmed.lines() {
                 if line.is_empty() {
@@ -708,7 +716,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
     }
     let block = format!("{trimmed}\n");
     match target {
-        Target::Go | Target::GoServer => {
+        Target::Go | Target::GoServer | Target::GoCli => {
             if trimmed.starts_with("//go:build") || trimmed.starts_with("// +build") {
                 return format!("{block}\n{content}");
             }
@@ -749,6 +757,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         | Target::Rust
         | Target::RustAxum
         | Target::RustCli
+        | Target::RustMcpServer
         | Target::Java
         | Target::JavaHttpClient
         | Target::JavaServer => {

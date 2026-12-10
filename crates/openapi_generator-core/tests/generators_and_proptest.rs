@@ -1082,7 +1082,7 @@ fn pass5_openapi31_typescript_zod_and_go_server_targets() {
     );
     assert_eq!(Target::from_name("zod").unwrap(), Target::TypescriptZod);
     assert_eq!(Target::from_name("go-server").unwrap(), Target::GoServer);
-    assert_eq!(Target::ALL.len(), 20);
+    assert_eq!(Target::ALL.len(), 22);
 
     // Fixture 36: OpenAPI 3.1.0 JSON Schema 2020-12 full feature coverage
     let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
@@ -1188,7 +1188,7 @@ fn pass6_python_httpx_java_server_and_fixtures_41_to_45() {
         Target::from_name("java21-server").unwrap(),
         Target::JavaServer
     );
-    assert_eq!(Target::ALL.len(), 20);
+    assert_eq!(Target::ALL.len(), 22);
 
     // Verify all 14 targets generate deterministically for fixtures 41..=45
     for rel in [
@@ -1310,7 +1310,7 @@ fn pass7_typescript_node_server_php_server_and_fixtures_46_to_50() {
     );
     assert_eq!(Target::from_name("php-server").unwrap(), Target::PhpServer);
     assert_eq!(Target::from_name("php8-server").unwrap(), Target::PhpServer);
-    assert_eq!(Target::ALL.len(), 20);
+    assert_eq!(Target::ALL.len(), 22);
 
     // Verify all 16 targets generate deterministically for fixtures 46..=50
     for rel in [
@@ -1414,7 +1414,7 @@ fn pass8_typescript_mcp_server_java_httpclient_and_fixtures_51_to_56() {
         Target::from_name("java-native").unwrap(),
         Target::JavaHttpClient
     );
-    assert_eq!(Target::ALL.len(), 20);
+    assert_eq!(Target::ALL.len(), 22);
 
     // Verify all 18 targets generate deterministically for fixtures 51..=56
     for rel in [
@@ -1504,7 +1504,7 @@ fn pass9_python_stdlib_server_rust_cli_and_fixtures_57_to_60() {
     );
     assert_eq!(Target::from_name("rust-cli").unwrap(), Target::RustCli);
     assert_eq!(Target::from_name("rs-cli").unwrap(), Target::RustCli);
-    assert_eq!(Target::ALL.len(), 20);
+    assert_eq!(Target::ALL.len(), 22);
 
     // Verify all 20 targets generate deterministically for fixtures 57..=60
     for rel in [
@@ -1566,4 +1566,127 @@ fn pass9_python_stdlib_server_rust_cli_and_fixtures_57_to_60() {
     assert!(cli_rs.contains("\"get-pet-by-id\""));
     assert!(cli_rs.contains("\"delete-pet\""));
     assert!(cli_rs.contains("to_string_pretty"));
+}
+
+#[test]
+fn pass10_rust_mcp_server_go_cli_arazzo_and_fixtures_61_to_64() {
+    use openapi_generator_core::{
+        validate_arazzo_path, validate_arazzo_with_sources, validate_single_runtime_expression,
+        LoadOptions,
+    };
+    use std::collections::BTreeMap;
+
+    let opts = GeneratorOptions::default();
+
+    // Target parsing + aliases
+    assert_eq!(
+        Target::from_name("rust-mcp-server").unwrap(),
+        Target::RustMcpServer
+    );
+    assert_eq!(
+        Target::from_name("rs-mcp-server").unwrap(),
+        Target::RustMcpServer
+    );
+    assert_eq!(
+        Target::from_name("rust-mcp").unwrap(),
+        Target::RustMcpServer
+    );
+    assert_eq!(Target::from_name("go-cli").unwrap(), Target::GoCli);
+    assert_eq!(Target::from_name("golang-cli").unwrap(), Target::GoCli);
+    assert_eq!(Target::ALL.len(), 22);
+
+    // Verify all 22 targets generate deterministically for fixtures 61..=64 (including OpenAPI 3.1.1!)
+    for rel in [
+        "61_energy_grid_smart_metering_311.yaml",
+        "62_clinical_trials_ecrf_audit.yaml",
+        "63_cloud_kms_envelope_encryption.yaml",
+        "64_multitenant_eventbus_webhooks_311.yaml",
+    ] {
+        let doc = load_fixture(rel);
+        assert!(
+            validate(&doc).is_valid(),
+            "{rel}: {:?}",
+            validate(&doc).errors
+        );
+        for target in Target::ALL {
+            let a = generate(&doc, target, &opts).unwrap();
+            let b = generate(&doc, target, &opts).unwrap();
+            assert_eq!(a, b, "non-deterministic output for {rel} / {target}");
+            assert!(!a.files.is_empty());
+        }
+    }
+
+    // Verify OpenAPI 3.1.1 document version is preserved in IR
+    let f61 = load_fixture("61_energy_grid_smart_metering_311.yaml");
+    let ir61 = build_ir(&f61).unwrap();
+    assert_eq!(ir61.openapi, "3.1.1");
+
+    // Verify rust-mcp-server emits zero-extra-dep Rust STDIO MCP JSON-RPC 2.0 server
+    let f01 = load_fixture("01_petstore_crud.yaml");
+    let rmcp = generate(&f01, Target::RustMcpServer, &opts).unwrap();
+    let cargo = rmcp.files.get("Cargo.toml").unwrap();
+    assert!(cargo.contains("[[bin]]"));
+    assert!(cargo.contains("serde = "));
+    assert!(cargo.contains("serde_json = "));
+    assert!(!cargo.contains("tokio"));
+    assert!(!cargo.contains("reqwest"));
+    assert!(rmcp
+        .files
+        .get("src/main.rs")
+        .unwrap()
+        .contains("#![forbid(unsafe_code)]"));
+    let mcp_rs = rmcp.files.get("src/mcp.rs").unwrap();
+    assert!(mcp_rs.contains("\"initialize\""));
+    assert!(mcp_rs.contains("\"tools/list\""));
+    assert!(mcp_rs.contains("\"tools/call\""));
+    assert!(mcp_rs.contains("resolve_json_schema"));
+    assert!(rmcp.files.contains_key("src/schemas.rs"));
+    let pet_tools = rmcp.files.get("src/apis/pet_api.rs").unwrap();
+    assert!(pet_tools.contains("createPet"));
+    assert!(pet_tools.contains("inputSchema"));
+
+    // Verify go-cli emits zero-external-dep Go 1.22 CLI package with cmd/<pkg>/main.go
+    let gcli = generate(&f01, Target::GoCli, &opts).unwrap();
+    let gomod = gcli.files.get("go.mod").unwrap();
+    assert!(gomod.contains("go 1.22"));
+    assert!(!gomod.contains("require "));
+    assert!(gcli.files.contains_key("cmd/openapicli/main.go"));
+    let runtime_go = gcli.files.get("internal/cli/runtime.go").unwrap();
+    assert!(runtime_go.contains("--base-url"));
+    assert!(runtime_go.contains("--bearer-token"));
+    assert!(runtime_go.contains("--api-key"));
+    assert!(runtime_go.contains("--body-json"));
+    assert!(runtime_go.contains("json.Indent"));
+    let pet_cmds = gcli.files.get("internal/cli/commands_pet.go").unwrap();
+    assert!(pet_cmds.contains("\"create-pet\""));
+    assert!(pet_cmds.contains("\"list-pets\""));
+    assert!(pet_cmds.contains("\"get-pet-by-id\""));
+    assert!(pet_cmds.contains("\"--path-pet-id\""));
+
+    // Verify Arazzo 1.0.0 cross-spec validator on fixture file + adversarial malformed inputs
+    let arazzo_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../parity/fixtures/arazzo_petstore_workflow.yaml");
+    let report = validate_arazzo_path(&arazzo_path, &LoadOptions::default()).unwrap();
+    assert!(report.is_valid(), "arazzo errors: {:?}", report.errors);
+    assert_eq!(report.sources_count, 1);
+    assert_eq!(report.workflows_count, 1);
+    assert_eq!(report.steps_count, 3);
+    assert!(validate_single_runtime_expression("$response.body#/id").is_ok());
+    assert!(validate_single_runtime_expression("$response.body#invalid").is_err());
+
+    // Malformed Arazzo input never panics and returns errors
+    let bad_report = validate_arazzo_with_sources(&json!({"arazzo": "9.9.9"}), &BTreeMap::new());
+    assert!(!bad_report.is_valid());
+}
+
+proptest! {
+    #[test]
+    fn arazzo_validator_never_panics_on_arbitrary_json_strings(s in ".{0,256}") {
+        use openapi_generator_core::{validate_arazzo_with_sources, validate_single_runtime_expression};
+        use std::collections::BTreeMap;
+        let _ = validate_single_runtime_expression(&s);
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&s) {
+            let _ = validate_arazzo_with_sources(&val, &BTreeMap::new());
+        }
+    }
 }

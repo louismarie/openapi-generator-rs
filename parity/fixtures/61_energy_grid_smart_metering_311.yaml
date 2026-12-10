@@ -1,0 +1,459 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Energy Grid Smart-Metering & Dynamic Tariffs API
+  summary: OpenAPI 3.1.1 smart-grid telemetry, interval readings, dynamic time-of-use tariffs, and demand-response dispatch.
+  description: Production utility grid platform using OpenAPI 3.1.1 with JSON Schema 2020-12 `prefixItems` tariff windows, `const`-discriminated pricing tiers, nullable type arrays, and demand-response webhooks.
+  version: 2.1.0
+servers:
+  - url: https://grid.energy.example.io/v2
+security:
+  - gridBearer: []
+tags:
+  - name: meters
+  - name: readings
+  - name: tariffs
+  - name: demand_response
+paths:
+  /meters:
+    get:
+      tags: [meters]
+      operationId: listSmartMeters
+      summary: List provisioned smart meters by substation or operational status
+      parameters:
+        - name: substationId
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/MeterStatus'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+      responses:
+        '200':
+          description: Page of smart meters
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeterPage'
+    post:
+      tags: [meters]
+      operationId: registerSmartMeter
+      summary: Register and commission a new AMI smart meter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterMeterRequest'
+      responses:
+        '201':
+          description: Meter registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartMeter'
+        '422':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GridProblem'
+  /meters/{meterId}:
+    parameters:
+      - name: meterId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [meters]
+      operationId: getSmartMeter
+      summary: Retrieve smart meter hardware profile and firmware metadata
+      responses:
+        '200':
+          description: Smart meter details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartMeter'
+        '404':
+          description: Meter not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GridProblem'
+    patch:
+      tags: [meters]
+      operationId: updateSmartMeterStatus
+      summary: Transition meter operational state or bind a new tariff plan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMeterRequest'
+      responses:
+        '200':
+          description: Updated meter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SmartMeter'
+  /meters/{meterId}/readings/batch:
+    parameters:
+      - name: meterId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [readings]
+      operationId: ingestIntervalReadings
+      summary: Ingest 15-minute kWh import/export and power-factor interval readings
+      parameters:
+        - name: X-Gateway-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IntervalReadingBatch'
+      responses:
+        '202':
+          description: Batch accepted for settlement aggregation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestAck'
+  /tariffs:
+    get:
+      tags: [tariffs]
+      operationId: listTariffPlans
+      summary: List active time-of-use, tiered, and real-time dynamic tariffs
+      parameters:
+        - name: regionCode
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Tariff catalog
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TariffPlan'
+    post:
+      tags: [tariffs]
+      operationId: createTariffPlan
+      summary: Publish a new dynamic or time-of-use tariff plan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TariffPlan'
+      responses:
+        '201':
+          description: Tariff plan created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TariffPlan'
+  /demand-response/events:
+    post:
+      tags: [demand_response]
+      operationId: dispatchDemandResponseEvent
+      summary: Dispatch a peak-shaving load curtailment signal to enrolled meters
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DemandResponseDispatch'
+      responses:
+        '201':
+          description: Dispatch scheduled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DemandResponseStatus'
+webhooks:
+  peakLoadCurtailmentAlert:
+    post:
+      tags: [demand_response]
+      operationId: onPeakLoadCurtailmentAlert
+      summary: Outbound webhook fired when grid frequency drops below threshold
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CurtailmentWebhookPayload'
+      responses:
+        '200':
+          description: Webhook acknowledged
+components:
+  securitySchemes:
+    gridBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    meterApiKey:
+      type: apiKey
+      in: header
+      name: X-Grid-API-Key
+  schemas:
+    MeterStatus:
+      type: string
+      enum: [provisioning, active, disconnected, tamper_alert, decommissioned]
+    MeterPhase:
+      type: string
+      enum: [single_phase, split_phase, three_phase]
+    SmartMeter:
+      type: object
+      required: [meterId, serialNumber, substationId, phase, status, installedAt]
+      properties:
+        meterId:
+          type: string
+        serialNumber:
+          type: string
+        substationId:
+          type: string
+        phase:
+          $ref: '#/components/schemas/MeterPhase'
+        status:
+          $ref: '#/components/schemas/MeterStatus'
+        tariffPlanId:
+          type: [string, 'null']
+        firmwareVersion:
+          type: [string, 'null']
+        coordinates:
+          type: array
+          prefixItems:
+            - type: number
+            - type: number
+        installedAt:
+          type: string
+          format: date-time
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    MeterPage:
+      type: object
+      required: [items, totalCount]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SmartMeter'
+        totalCount:
+          type: integer
+        nextCursor:
+          type: [string, 'null']
+    RegisterMeterRequest:
+      type: object
+      required: [serialNumber, substationId, phase]
+      properties:
+        serialNumber:
+          type: string
+        substationId:
+          type: string
+        phase:
+          $ref: '#/components/schemas/MeterPhase'
+        tariffPlanId:
+          type: [string, 'null']
+    UpdateMeterRequest:
+      type: object
+      properties:
+        status:
+          $ref: '#/components/schemas/MeterStatus'
+        tariffPlanId:
+          type: [string, 'null']
+        firmwareVersion:
+          type: [string, 'null']
+    IntervalReading:
+      type: object
+      required: [intervalStart, intervalEnd, importKwh, exportKwh, voltageVolts]
+      properties:
+        intervalStart:
+          type: string
+          format: date-time
+        intervalEnd:
+          type: string
+          format: date-time
+        importKwh:
+          type: number
+          format: double
+          minimum: 0
+        exportKwh:
+          type: number
+          format: double
+          minimum: 0
+        voltageVolts:
+          type: number
+          format: double
+        powerFactor:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+    IntervalReadingBatch:
+      type: object
+      required: [gatewayId, readings]
+      properties:
+        gatewayId:
+          type: string
+        readings:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/IntervalReading'
+    IngestAck:
+      type: object
+      required: [acceptedCount, rejectedCount, batchId]
+      properties:
+        acceptedCount:
+          type: integer
+        rejectedCount:
+          type: integer
+        batchId:
+          type: string
+          format: uuid
+    TimeOfUseRule:
+      type: object
+      required: [kind, rateCentsPerKwh, hourWindow]
+      properties:
+        kind:
+          const: time_of_use
+        rateCentsPerKwh:
+          type: number
+          format: double
+        hourWindow:
+          type: array
+          prefixItems:
+            - type: integer
+            - type: integer
+    FlatRateRule:
+      type: object
+      required: [kind, rateCentsPerKwh]
+      properties:
+        kind:
+          const: flat_rate
+        rateCentsPerKwh:
+          type: number
+          format: double
+    DynamicSpotRule:
+      type: object
+      required: [kind, marketHub, adderCentsPerKwh, capCentsPerKwh]
+      properties:
+        kind:
+          const: dynamic_spot
+        marketHub:
+          type: string
+        adderCentsPerKwh:
+          type: number
+          format: double
+        capCentsPerKwh:
+          type: number
+          format: double
+    PricingRule:
+      oneOf:
+        - $ref: '#/components/schemas/TimeOfUseRule'
+        - $ref: '#/components/schemas/FlatRateRule'
+        - $ref: '#/components/schemas/DynamicSpotRule'
+      discriminator:
+        propertyName: kind
+        mapping:
+          time_of_use: '#/components/schemas/TimeOfUseRule'
+          flat_rate: '#/components/schemas/FlatRateRule'
+          dynamic_spot: '#/components/schemas/DynamicSpotRule'
+    TariffPlan:
+      type: object
+      required: [planId, name, regionCode, currency, effectiveFrom, rules]
+      properties:
+        planId:
+          type: string
+        name:
+          type: string
+        regionCode:
+          type: string
+        currency:
+          type: string
+        effectiveFrom:
+          type: string
+          format: date
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/PricingRule'
+    DemandResponseDispatch:
+      type: object
+      required: [substationId, targetReductionKw, startsAt, durationMinutes]
+      properties:
+        substationId:
+          type: string
+        targetReductionKw:
+          type: number
+          format: double
+        startsAt:
+          type: string
+          format: date-time
+        durationMinutes:
+          type: integer
+          minimum: 5
+        mandatory:
+          type: boolean
+    DemandResponseStatus:
+      type: object
+      required: [eventId, substationId, enrolledMeters, state]
+      properties:
+        eventId:
+          type: string
+        substationId:
+          type: string
+        enrolledMeters:
+          type: integer
+        state:
+          type: string
+          enum: [scheduled, active, completed, cancelled]
+    CurtailmentWebhookPayload:
+      type: object
+      required: [eventId, gridFrequencyHz, substationId, dispatchedAt]
+      properties:
+        eventId:
+          type: string
+        gridFrequencyHz:
+          type: number
+          format: double
+        substationId:
+          type: string
+        dispatchedAt:
+          type: string
+          format: date-time
+    GridProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: [string, 'null']
+        instance:
+          type: [string, 'null']

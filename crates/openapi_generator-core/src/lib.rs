@@ -3,18 +3,20 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 //! # openapi_generator-core
 //!
-//! Pure Rust OpenAPI 3.0 / 3.1 / Swagger 2.0 engine: YAML/JSON loading, multi-file and
-//! JSON-Pointer `$ref` resolution with cycle detection and path-traversal sandboxing, a
-//! language-neutral IR, validation, breaking-change diffing, built-in OpenAPI mock server, and
-//! twenty production SDK, CLI & server generators (`typescript-fetch`, `typescript-axios`,
-//! `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`,
-//! `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`,
-//! `rust`, `rust-axum`, `rust-cli`, `python-fastapi`, `java`, `java-httpclient`, `java-server`,
-//! `php`, `php-server`).
+//! Pure Rust OpenAPI 3.0 / 3.1.1 / Swagger 2.0 & Arazzo 1.0.0 engine: YAML/JSON loading,
+//! multi-file and JSON-Pointer `$ref` resolution with cycle detection and path-traversal
+//! sandboxing, a language-neutral IR, OpenAPI & Arazzo validation, breaking-change diffing,
+//! built-in OpenAPI mock server, and twenty-two production SDK, CLI, MCP & server generators
+//! (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`,
+//! `typescript-node-server`, `typescript-mcp-server`, `python`, `python-httpx`,
+//! `python-stdlib-server`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`,
+//! `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`,
+//! `php-server`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
 
+pub mod arazzo;
 pub mod bundle;
 pub mod codegen;
 pub mod config;
@@ -29,6 +31,10 @@ pub mod pointer;
 pub mod swagger2;
 pub mod validate;
 
+pub use arazzo::{
+    validate_arazzo_path, validate_arazzo_with_sources, validate_json_pointer,
+    validate_single_runtime_expression, ArazzoValidationReport,
+};
 pub use bundle::{load_spec_from_path, LoadOptions};
 pub use config::{
     load_generator_config, load_openapitools_config, parse_generator_config_str,
@@ -64,9 +70,11 @@ pub enum Target {
     PythonStdlibServer,
     Go,
     GoServer,
+    GoCli,
     Rust,
     RustAxum,
     RustCli,
+    RustMcpServer,
     PythonFastapi,
     Java,
     JavaHttpClient,
@@ -76,7 +84,7 @@ pub enum Target {
 }
 
 impl Target {
-    pub const ALL: [Target; 20] = [
+    pub const ALL: [Target; 22] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
         Target::TypescriptTanstackQuery,
@@ -88,9 +96,11 @@ impl Target {
         Target::PythonStdlibServer,
         Target::Go,
         Target::GoServer,
+        Target::GoCli,
         Target::Rust,
         Target::RustAxum,
         Target::RustCli,
+        Target::RustMcpServer,
         Target::PythonFastapi,
         Target::Java,
         Target::JavaHttpClient,
@@ -112,9 +122,11 @@ impl Target {
             Target::PythonStdlibServer => "python-stdlib-server",
             Target::Go => "go",
             Target::GoServer => "go-server",
+            Target::GoCli => "go-cli",
             Target::Rust => "rust",
             Target::RustAxum => "rust-axum",
             Target::RustCli => "rust-cli",
+            Target::RustMcpServer => "rust-mcp-server",
             Target::PythonFastapi => "python-fastapi",
             Target::Java => "java",
             Target::JavaHttpClient => "java-httpclient",
@@ -157,6 +169,9 @@ impl Target {
             Target::GoServer => {
                 "Go 1.22+ net/http server with pattern ServeMux router, servicer interfaces, JSON decoder/validator & typed errors"
             }
+            Target::GoCli => {
+                "Zero-external-dependency Go 1.22+ CLI client (cmd/<pkg>/main.go, subcommand per operationId, --base-url/--bearer-token/--api-key/--path-*/--query-*/--body-json, formatted JSON stdout, non-zero exit on 4xx/5xx)"
+            }
             Target::Rust => {
                 "Rust client with serde models, typed API structs and reqwest-compatible transport"
             }
@@ -165,6 +180,9 @@ impl Target {
             }
             Target::RustCli => {
                 "Standalone zero-extra-dep Rust CLI client for any OpenAPI spec (subcommand per operationId, --base-url/--bearer-token/--api-key/--path-*/--query-*/--body-json, pretty JSON stdout, non-zero exit on 4xx/5xx)"
+            }
+            Target::RustMcpServer => {
+                "Standalone zero-extra-dep Rust STDIO Model Context Protocol (MCP) JSON-RPC 2.0 server (initialize, tools/list with resolved JSON Schema inputSchema, tools/call forwarding live over stdlib TCP HTTP)"
             }
             Target::PythonFastapi => {
                 "Python FastAPI server stubs with Pydantic v2 models, APIRouter endpoints and abstract service interfaces"
@@ -210,9 +228,13 @@ impl Target {
             | "python-http-server" => Ok(Target::PythonStdlibServer),
             "go" | "golang" => Ok(Target::Go),
             "go-server" | "golang-server" | "go-http-server" => Ok(Target::GoServer),
+            "go-cli" | "golang-cli" | "cli-go" => Ok(Target::GoCli),
             "rust" | "rs" => Ok(Target::Rust),
             "rust-axum" | "axum" => Ok(Target::RustAxum),
             "rust-cli" | "rs-cli" | "cli-rust" => Ok(Target::RustCli),
+            "rust-mcp-server" | "rs-mcp-server" | "rust-mcp" | "mcp-rust" => {
+                Ok(Target::RustMcpServer)
+            }
             "python-fastapi" | "fastapi" => Ok(Target::PythonFastapi),
             "java" | "java21" => Ok(Target::Java),
             "java-httpclient" | "java-native" | "java21-httpclient" | "java-async" => {
@@ -379,9 +401,11 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::PythonStdlibServer => codegen::python_stdlib_server::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
         Target::GoServer => codegen::go_server::generate(ir, opts),
+        Target::GoCli => codegen::go_cli::generate(ir, opts),
         Target::Rust => codegen::rust_client::generate(ir, opts),
         Target::RustAxum => codegen::rust_axum::generate(ir, opts),
         Target::RustCli => codegen::rust_cli::generate(ir, opts),
+        Target::RustMcpServer => codegen::rust_mcp_server::generate(ir, opts),
         Target::PythonFastapi => codegen::python_fastapi::generate(ir, opts),
         Target::Java => codegen::java::generate(ir, opts),
         Target::JavaHttpClient => codegen::java_httpclient::generate(ir, opts),

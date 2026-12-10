@@ -1,6 +1,7 @@
 //! Target generators and shared emission helpers.
 
 pub mod go;
+pub mod go_cli;
 pub mod go_server;
 pub mod java;
 pub mod java_httpclient;
@@ -14,6 +15,7 @@ pub mod python_stdlib_server;
 pub mod rust_axum;
 pub mod rust_cli;
 pub mod rust_client;
+pub mod rust_mcp_server;
 pub mod typescript_axios;
 pub mod typescript_fetch;
 pub mod typescript_mcp_server;

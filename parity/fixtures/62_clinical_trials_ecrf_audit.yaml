@@ -1,0 +1,439 @@
+openapi: 3.0.3
+info:
+  title: Clinical Trials eCRF & 21 CFR Part 11 Audit Trail API
+  description: Electronic Data Capture (EDC) API for Phase I-III clinical studies supporting subject enrollment, eCRF visit submissions, electronic investigator signatures, discrepancy queries, and immutable 21 CFR Part 11 audit trails.
+  version: 1.4.0
+servers:
+  - url: https://edc.clinical.example.org/api/v1
+security:
+  - edcOAuth: [studies:read]
+tags:
+  - name: studies
+  - name: subjects
+  - name: ecrfs
+  - name: audit
+paths:
+  /studies/{studyId}/subjects:
+    parameters:
+      - name: studyId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [subjects]
+      operationId: listStudySubjects
+      summary: List enrolled clinical trial subjects for a study and site
+      parameters:
+        - name: siteCode
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/SubjectStatus'
+      responses:
+        '200':
+          description: Subject list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TrialSubject'
+    post:
+      tags: [subjects]
+      operationId: enrollSubject
+      summary: Enroll a screened participant into the clinical study
+      security:
+        - edcOAuth: [subjects:write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnrollSubjectRequest'
+      responses:
+        '201':
+          description: Subject enrolled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrialSubject'
+  /studies/{studyId}/subjects/{subjectId}/ecrfs:
+    parameters:
+      - name: studyId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: subjectId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [ecrfs]
+      operationId: submitEcrfForm
+      summary: Submit or amend an electronic Case Report Form (eCRF) with change reason
+      security:
+        - edcOAuth: [ecrfs:write]
+      parameters:
+        - name: X-Audit-Reason
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EcrfSubmissionRequest'
+      responses:
+        '201':
+          description: eCRF recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EcrfRecord'
+  /studies/{studyId}/ecrfs/{ecrfId}/sign:
+    parameters:
+      - name: studyId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: ecrfId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [ecrfs]
+      operationId: signEcrfRecord
+      summary: Apply a 21 CFR Part 11 electronic signature by the Principal Investigator
+      security:
+        - edcOAuth: [ecrfs:sign]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ElectronicSignatureRequest'
+      responses:
+        '200':
+          description: Signed eCRF record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EcrfRecord'
+  /studies/{studyId}/ecrfs/{ecrfId}/queries:
+    parameters:
+      - name: studyId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: ecrfId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [ecrfs]
+      operationId: openDiscrepancyQuery
+      summary: Open a data monitoring discrepancy query on a specific eCRF field
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenQueryRequest'
+      responses:
+        '201':
+          description: Query opened
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscrepancyQuery'
+  /studies/{studyId}/audit-trail:
+    parameters:
+      - name: studyId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [audit]
+      operationId: listAuditTrailEntries
+      summary: Export immutable hash-chained audit trail entries for regulatory inspection
+      parameters:
+        - name: entityType
+          in: query
+          schema:
+            $ref: '#/components/schemas/AuditEntityType'
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+      responses:
+        '200':
+          description: Immutable audit trail page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditTrailPage'
+  /studies/{studyId}/summary:
+    parameters:
+      - name: studyId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [studies]
+      operationId: getStudySummary
+      summary: Fetch study enrollment, SDV verification progress, and open query counts
+      responses:
+        '200':
+          description: Study summary metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudySummary'
+components:
+  securitySchemes:
+    edcOAuth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.clinical.example.org/oauth/token
+          scopes:
+            studies:read: Read study metadata and audit logs
+            subjects:write: Enroll and update subjects
+            ecrfs:write: Submit and edit eCRF visit data
+            ecrfs:sign: Apply Principal Investigator e-signatures
+  schemas:
+    SubjectStatus:
+      type: string
+      enum: [screened, randomized, active, completed, withdrawn, screen_failed]
+    AuditEntityType:
+      type: string
+      enum: [subject, ecrf, signature, query, adverse_event]
+    EcrfLockState:
+      type: string
+      enum: [draft, submitted, verified, signed, frozen, locked]
+    TrialSubject:
+      type: object
+      required: [subjectId, studyId, siteCode, status, enrolledAt]
+      properties:
+        subjectId:
+          type: string
+        studyId:
+          type: string
+        siteCode:
+          type: string
+        armCode:
+          type: string
+          nullable: true
+        status:
+          $ref: '#/components/schemas/SubjectStatus'
+        consentVersion:
+          type: string
+        enrolledAt:
+          type: string
+          format: date-time
+    EnrollSubjectRequest:
+      type: object
+      required: [siteCode, screeningNumber, consentVersion]
+      properties:
+        siteCode:
+          type: string
+        screeningNumber:
+          type: string
+        consentVersion:
+          type: string
+        armCode:
+          type: string
+          nullable: true
+    FieldMeasurement:
+      type: object
+      required: [fieldCode, value]
+      properties:
+        fieldCode:
+          type: string
+        value:
+          type: string
+        unit:
+          type: string
+          nullable: true
+        abnormalFlag:
+          type: boolean
+    EcrfSubmissionRequest:
+      type: object
+      required: [visitCode, formCode, measurements]
+      properties:
+        visitCode:
+          type: string
+        formCode:
+          type: string
+        visitDate:
+          type: string
+          format: date
+        measurements:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldMeasurement'
+    ElectronicSignature:
+      type: object
+      required: [signerId, signerRole, meaning, signedAt, contentSha256]
+      properties:
+        signerId:
+          type: string
+        signerRole:
+          type: string
+        meaning:
+          type: string
+        signedAt:
+          type: string
+          format: date-time
+        contentSha256:
+          type: string
+    ElectronicSignatureRequest:
+      type: object
+      required: [signerId, meaning, mfaToken]
+      properties:
+        signerId:
+          type: string
+        meaning:
+          type: string
+        mfaToken:
+          type: string
+    EcrfRecord:
+      type: object
+      required: [ecrfId, studyId, subjectId, visitCode, formCode, version, lockState, measurements, updatedAt]
+      properties:
+        ecrfId:
+          type: string
+        studyId:
+          type: string
+        subjectId:
+          type: string
+        visitCode:
+          type: string
+        formCode:
+          type: string
+        version:
+          type: integer
+        lockState:
+          $ref: '#/components/schemas/EcrfLockState'
+        measurements:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldMeasurement'
+        signature:
+          $ref: '#/components/schemas/ElectronicSignature'
+        updatedAt:
+          type: string
+          format: date-time
+    OpenQueryRequest:
+      type: object
+      required: [fieldCode, message, severity]
+      properties:
+        fieldCode:
+          type: string
+        message:
+          type: string
+        severity:
+          type: string
+          enum: [minor, major, critical]
+    DiscrepancyQuery:
+      type: object
+      required: [queryId, ecrfId, fieldCode, message, status, createdAt]
+      properties:
+        queryId:
+          type: string
+        ecrfId:
+          type: string
+        fieldCode:
+          type: string
+        message:
+          type: string
+        status:
+          type: string
+          enum: [open, answered, closed, cancelled]
+        createdAt:
+          type: string
+          format: date-time
+    AuditTrailEntry:
+      type: object
+      required: [sequenceNumber, entryId, entityType, entityId, actorId, action, reason, occurredAt, previousHash, entryHash]
+      properties:
+        sequenceNumber:
+          type: integer
+          format: int64
+        entryId:
+          type: string
+          format: uuid
+        entityType:
+          $ref: '#/components/schemas/AuditEntityType'
+        entityId:
+          type: string
+        actorId:
+          type: string
+        action:
+          type: string
+        reason:
+          type: string
+        oldValue:
+          type: string
+          nullable: true
+        newValue:
+          type: string
+          nullable: true
+        occurredAt:
+          type: string
+          format: date-time
+        previousHash:
+          type: string
+        entryHash:
+          type: string
+    AuditTrailPage:
+      type: object
+      required: [entries, chainVerified]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditTrailEntry'
+        chainVerified:
+          type: boolean
+        nextCursor:
+          type: string
+          nullable: true
+    StudySummary:
+      type: object
+      required: [studyId, protocolTitle, phase, enrolledSubjects, signedEcrfs, openQueries]
+      properties:
+        studyId:
+          type: string
+        protocolTitle:
+          type: string
+        phase:
+          type: string
+          enum: [phase_1, phase_2, phase_3, phase_4]
+        enrolledSubjects:
+          type: integer
+        signedEcrfs:
+          type: integer
+        openQueries:
+          type: integer

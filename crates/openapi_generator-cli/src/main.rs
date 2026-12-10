@@ -3,8 +3,8 @@
 use clap::{Parser, Subcommand};
 use openapi_generator_core::{
     diff_paths, generate, load_generator_config, load_openapitools_config, load_spec_from_path,
-    parse_key_value_list, parse_spec, serve_blocking, validate, BatchGeneratorEntry,
-    GeneratorOptions, LoadOptions, MockEngine, Target, TemplateOverrides,
+    parse_key_value_list, parse_spec, serve_blocking, validate, validate_arazzo_path,
+    BatchGeneratorEntry, GeneratorOptions, LoadOptions, MockEngine, Target, TemplateOverrides,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,7 +30,7 @@ enum Command {
         #[arg(short = 'i', long = "input-spec")]
         input: Option<PathBuf>,
 
-        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`, `rust`, `rust-axum`, `rust-cli`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`).
+        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`, `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`).
         #[arg(short = 'g', long = "generator-name")]
         generator: Option<String>,
 
@@ -161,6 +161,25 @@ enum Command {
         /// Compatibility flag (prints recommendations/warnings).
         #[arg(long)]
         recommend: bool,
+    },
+
+    /// Validate an OpenAPI Initiative Arazzo 1.0.0 multi-step API workflow specification and cross-spec operation links.
+    ValidateArazzo {
+        /// Path to the Arazzo 1.0.0 workflow specification file (positional).
+        #[arg(value_name = "WORKFLOW")]
+        workflow: Option<PathBuf>,
+
+        /// Path to the Arazzo 1.0.0 workflow specification file (`-i` / `--input-spec`).
+        #[arg(short = 'i', long = "input-spec")]
+        input: Option<PathBuf>,
+
+        /// Output format (`text` or `json`).
+        #[arg(long, default_value = "text")]
+        format: String,
+
+        /// Allow relative OpenAPI `sourceDescriptions` outside the workflow's directory.
+        #[arg(long = "allow-outside-root")]
+        allow_outside_root: bool,
     },
 
     /// Detect breaking API changes between two Swagger 2.0 / OpenAPI 3.0 / 3.1 specifications (exits 1 on breaking changes).
@@ -572,6 +591,55 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 Ok(ExitCode::SUCCESS)
             } else {
                 println!("Validation failed with {} error(s).", report.errors.len());
+                Ok(ExitCode::from(1))
+            }
+        }
+        Command::ValidateArazzo {
+            workflow,
+            input,
+            format,
+            allow_outside_root,
+        } => {
+            let path = input.or(workflow).ok_or_else(|| {
+                "missing Arazzo workflow path (pass <WORKFLOW> or -i <WORKFLOW>)".to_string()
+            })?;
+            let load_opts = LoadOptions {
+                allow_outside_root,
+                ..LoadOptions::default()
+            };
+            let report = validate_arazzo_path(&path, &load_opts).map_err(|e| e.to_string())?;
+            if format.eq_ignore_ascii_case("json") {
+                let json = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
+                println!("{json}");
+            } else {
+                for w in &report.warnings {
+                    eprintln!("warning: {w}");
+                }
+                if report.is_valid() {
+                    println!(
+                        "Valid Arazzo {} workflow `{}` ({} source(s), {} workflow(s), {} step(s), {} warning(s)).",
+                        report.arazzo_version.as_deref().unwrap_or("1.0.0"),
+                        path.display(),
+                        report.sources_count,
+                        report.workflows_count,
+                        report.steps_count,
+                        report.warnings.len(),
+                    );
+                } else {
+                    eprintln!(
+                        "Invalid Arazzo workflow `{}` ({} error(s), {} warning(s)):",
+                        path.display(),
+                        report.errors.len(),
+                        report.warnings.len(),
+                    );
+                    for err in &report.errors {
+                        eprintln!("  - {err}");
+                    }
+                }
+            }
+            if report.is_valid() {
+                Ok(ExitCode::SUCCESS)
+            } else {
                 Ok(ExitCode::from(1))
             }
         }

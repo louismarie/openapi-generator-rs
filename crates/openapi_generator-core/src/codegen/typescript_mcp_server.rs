@@ -305,7 +305,7 @@ fn emit_tag_tools_file(
     (c.finish(), op_map)
 }
 
-fn operation_to_tool_json(op: &Operation, tool_name: &str) -> Value {
+pub(crate) fn operation_to_tool_json(op: &Operation, tool_name: &str) -> Value {
     let mut used_args = BTreeSet::new();
     let mut schema_props = Map::new();
     let mut required_args: Vec<Value> = Vec::new();
@@ -500,7 +500,7 @@ fn build_tool_description(op: &Operation) -> String {
     }
 }
 
-fn model_to_json_schema(model: &Model) -> Value {
+pub(crate) fn model_to_json_schema(model: &Model) -> Value {
     let mut obj = Map::new();
     if let Some(d) = &model.description {
         let trimmed = d.trim();

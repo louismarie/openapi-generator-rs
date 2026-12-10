@@ -771,6 +771,16 @@ pub fn run_runtime_contract_suite(
     // 15. Generated `rust-cli` standalone binary <-> live generated `rust-axum` HTTP server!
     results.push(run_rust_cli_rust_axum_live(&tmp_root));
 
+    // 16. Generated `rust-mcp-server` standalone STDIO MCP binary <-> live generated `rust-axum` HTTP server!
+    results.push(run_rust_mcp_server_rust_axum_live(&tmp_root));
+
+    // 17. Generated `go-cli` standalone binary <-> live generated `go-server` HTTP server!
+    results.push(run_go_cli_go_server_live(
+        &tmp_root,
+        local_go,
+        docker_go_img,
+    ));
+
     results
 }
 
@@ -9305,6 +9315,1230 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             requests_verified: 0,
             elapsed_ms,
             detail: format!("rust-cli <-> rust-axum failed: {e}"),
+        },
+    }
+}
+
+/// 16th live runtime suite: compiles BOTH the generated `rust-mcp-server` standalone STDIO MCP
+/// binary AND a generated `rust-axum` HTTP server offline, boots the live `rust-axum` server,
+/// spawns the `rust-mcp-server` binary over stdio pipes, and runs `initialize` -> `ping` ->
+/// `tools/list` -> `tools/call` full CRUD round-trip (including 404 error handling)!
+fn run_rust_mcp_server_rust_axum_live(tmp_root: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-rust-mcp-server<->rust-axum".to_string();
+    let target_label = "rust-mcp-server<->rust-axum".to_string();
+
+    let base_dir = tmp_root.join("interop-rust-mcp-axum");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let axum_dir = base_dir.join("axum_petstore");
+    let mcp_dir = base_dir.join("petstore_mcp");
+    let srv_bin_dir = base_dir.join("server_bin");
+
+    let axum_opts = GeneratorOptions {
+        package_name: Some("rt_rsmcp_axum_petstore".to_string()),
+        ..GeneratorOptions::default()
+    };
+    let mcp_opts = GeneratorOptions {
+        package_name: Some("rt_petstore_mcp_server".to_string()),
+        ..GeneratorOptions::default()
+    };
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::RustAxum,
+        &axum_opts,
+        &axum_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::RustMcpServer,
+            &mcp_opts,
+            &mcp_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    let ws_toml = r#"[workspace]
+resolver = "2"
+members = [
+    "axum_petstore",
+    "server_bin",
+    "petstore_mcp",
+]
+"#;
+    let srv_toml = r#"[package]
+name = "rt_rsmcp_axum_server_bin"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rt_rsmcp_axum_petstore = { path = "../axum_petstore" }
+"#;
+    let srv_main = r#"#![forbid(unsafe_code)]
+
+use rt_rsmcp_axum_petstore::apis::pet_api::{
+    CreatePetResponse, DeletePetPathParams, DeletePetQueryParams, DeletePetResponse,
+    GetPetByIdPathParams, GetPetByIdResponse, ListPetsHeaderParams, ListPetsQueryParams,
+    ListPetsResponse, PetApi, ReplacePetPathParams, ReplacePetResponse,
+    UpdatePetStatusHeaderParams, UpdatePetStatusPathParams, UpdatePetStatusResponse,
+};
+use rt_rsmcp_axum_petstore::apis::store_api::{
+    GetInventoryResponse, PlaceOrderResponse, StoreApi,
+};
+use rt_rsmcp_axum_petstore::models::{NewPet, Order, Pet, PetStatus, PetStatusUpdate};
+use rt_rsmcp_axum_petstore::server::{Json, Path, Query, ServerError};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct StoreState {
+    next_pet_id: i64,
+    next_order_id: i64,
+    pets: BTreeMap<i64, Pet>,
+    orders: BTreeMap<i64, Order>,
+}
+
+#[derive(Default)]
+struct PetstoreServer {
+    state: Mutex<StoreState>,
+}
+
+impl PetApi for PetstoreServer {
+    fn list_pets(
+        &self,
+        query: Query<ListPetsQueryParams>,
+        _headers: ListPetsHeaderParams,
+    ) -> Result<ListPetsResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let mut out: Vec<Pet> = guard
+            .pets
+            .values()
+            .filter(|pet| match &query.0.status {
+                Some(statuses) if !statuses.is_empty() => pet
+                    .status
+                    .as_ref()
+                    .is_some_and(|st| statuses.contains(st)),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        if let Some(lim) = query.0.limit {
+            if lim >= 0 {
+                out.truncate(lim as usize);
+            }
+        }
+        Ok(ListPetsResponse::Status200(out))
+    }
+
+    fn create_pet(&self, body: Json<NewPet>) -> Result<CreatePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.next_pet_id += 1;
+        let id = guard.next_pet_id;
+        let req = body.0;
+        let mut pet = Pet::new(id, req.name, req.photo_urls.unwrap_or_default());
+        pet.category = req.category;
+        pet.tags = req.tags;
+        pet.status = req.status.or(Some(PetStatus::Available));
+        guard.pets.insert(id, pet.clone());
+        Ok(CreatePetResponse::Status201(pet))
+    }
+
+    fn get_pet_by_id(
+        &self,
+        path: Path<GetPetByIdPathParams>,
+    ) -> Result<GetPetByIdResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        match guard.pets.get(&path.0.pet_id) {
+            Some(p) => Ok(GetPetByIdResponse::Status200(p.clone())),
+            None => Ok(GetPetByIdResponse::Status404),
+        }
+    }
+
+    fn replace_pet(
+        &self,
+        path: Path<ReplacePetPathParams>,
+        body: Json<NewPet>,
+    ) -> Result<ReplacePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let id = path.0.pet_id;
+        let req = body.0;
+        let mut pet = Pet::new(id, req.name, req.photo_urls.unwrap_or_default());
+        pet.category = req.category;
+        pet.tags = req.tags;
+        pet.status = req.status.or(Some(PetStatus::Available));
+        guard.pets.insert(id, pet.clone());
+        Ok(ReplacePetResponse::Status200(pet))
+    }
+
+    fn delete_pet(
+        &self,
+        path: Path<DeletePetPathParams>,
+        _query: Query<DeletePetQueryParams>,
+    ) -> Result<DeletePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.pets.remove(&path.0.pet_id);
+        Ok(DeletePetResponse::Status204)
+    }
+
+    fn update_pet_status(
+        &self,
+        path: Path<UpdatePetStatusPathParams>,
+        headers: UpdatePetStatusHeaderParams,
+        body: Json<PetStatusUpdate>,
+    ) -> Result<UpdatePetStatusResponse, ServerError> {
+        if headers.if_match.is_empty() {
+            return Err(ServerError::bad_request("missing If-Match header"));
+        }
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let Some(pet) = guard.pets.get_mut(&path.0.pet_id) else {
+            return Err(ServerError::not_found("pet not found"));
+        };
+        pet.status = Some(body.0.status);
+        Ok(UpdatePetStatusResponse::Status200(pet.clone()))
+    }
+}
+
+impl StoreApi for PetstoreServer {
+    fn get_inventory(&self) -> Result<GetInventoryResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let mut counts: BTreeMap<String, i32> = BTreeMap::new();
+        for pet in guard.pets.values() {
+            if let Some(st) = &pet.status {
+                *counts.entry(st.to_string()).or_insert(0) += 1;
+            }
+        }
+        Ok(GetInventoryResponse::Status200(counts))
+    }
+
+    fn place_order(&self, body: Json<Order>) -> Result<PlaceOrderResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.next_order_id += 1;
+        let oid = guard.next_order_id;
+        let mut order = body.0;
+        if order.id.is_none() {
+            order.id = Some(oid);
+        }
+        guard.orders.insert(oid, order.clone());
+        Ok(PlaceOrderResponse::Status200(order))
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let srv = Arc::new(PetstoreServer::default());
+    let app = rt_rsmcp_axum_petstore::router::new(srv);
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    println!("PORT={port}");
+    std::io::stdout().flush()?;
+    rt_rsmcp_axum_petstore::server::serve(listener, app)?;
+    Ok(())
+}
+"#;
+
+    let _ = fs::create_dir_all(srv_bin_dir.join("src"));
+    let _ = fs::write(base_dir.join("Cargo.toml"), ws_toml);
+    let _ = fs::write(srv_bin_dir.join("Cargo.toml"), srv_toml);
+    let _ = fs::write(srv_bin_dir.join("src/main.rs"), srv_main);
+    let _ = fs::copy("Cargo.lock", base_dir.join("Cargo.lock"));
+
+    let target_dir = PathBuf::from("parity/tmp/rust-check-target");
+    let _ = fs::create_dir_all(&target_dir);
+    let abs_target = fs::canonicalize(&target_dir).unwrap_or(target_dir);
+
+    let build = Command::new("cargo")
+        .args(["build", "--workspace", "--offline"])
+        .current_dir(&base_dir)
+        .env("CARGO_TARGET_DIR", &abs_target)
+        .env("RUSTFLAGS", "-D warnings")
+        .output();
+
+    match build {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!(
+                    "cargo build rust-mcp-server + rust-axum failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+            };
+        }
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to run cargo build: {e}"),
+            };
+        }
+    }
+
+    let srv_bin = abs_target.join("debug/rt_rsmcp_axum_server_bin");
+    let mcp_bin = abs_target.join("debug/rt_petstore_mcp_server");
+
+    let mut srv_child = match Command::new(&srv_bin)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn rust-axum server: {e}"),
+            };
+        }
+    };
+
+    let stop_child = |c: &mut std::process::Child| {
+        let _ = c.kill();
+        let _ = c.wait();
+    };
+
+    let port = srv_child.stdout.take().and_then(|stdout| {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line.trim()
+            .strip_prefix("PORT=")
+            .and_then(|p| p.parse::<u16>().ok())
+    });
+    let Some(port) = port else {
+        stop_child(&mut srv_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "rust-axum server failed to report bound port".to_string(),
+        };
+    };
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    // Spawn the generated `rust-mcp-server` binary over STDIO pipes
+    let mut mcp_child = match Command::new(&mcp_bin)
+        .args([
+            "--base-url",
+            &base_url,
+            "--bearer-token",
+            "rust-mcp-live-token",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            stop_child(&mut srv_child);
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn rust-mcp-server binary: {e}"),
+            };
+        }
+    };
+
+    let res: Result<usize, String> = (|| {
+        let mut mcp_in = mcp_child
+            .stdin
+            .take()
+            .ok_or_else(|| "missing mcp stdin pipe".to_string())?;
+        let mcp_out = mcp_child
+            .stdout
+            .take()
+            .ok_or_else(|| "missing mcp stdout pipe".to_string())?;
+        let mut reader = BufReader::new(mcp_out);
+
+        let mut rpc = |req: &Value| -> Result<Value, String> {
+            let line = serde_json::to_string(req).map_err(|e| e.to_string())?;
+            writeln!(mcp_in, "{line}").map_err(|e| format!("write mcp stdin: {e}"))?;
+            mcp_in
+                .flush()
+                .map_err(|e| format!("flush mcp stdin: {e}"))?;
+            if req.get("id").is_none() {
+                return Ok(Value::Null);
+            }
+            let mut reply = String::new();
+            let n = reader
+                .read_line(&mut reply)
+                .map_err(|e| format!("read mcp stdout: {e}"))?;
+            if n == 0 {
+                return Err("rust-mcp-server closed stdout unexpectedly".to_string());
+            }
+            serde_json::from_str(&reply)
+                .map_err(|e| format!("invalid JSON-RPC response `{reply}`: {e}"))
+        };
+
+        // 1. initialize
+        let init = rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": { "name": "parity-harness", "version": "1.0" } }
+        }))?;
+        if init["result"]["protocolVersion"].as_str() != Some("2024-11-05")
+            || init["result"]["serverInfo"]["name"].as_str() != Some("rt_petstore_mcp_server")
+        {
+            return Err(format!("unexpected initialize response: {init}"));
+        }
+
+        // Send notifications/initialized (no id -> must emit NO response!)
+        let _ = rpc(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
+
+        // 2. ping (verifies notification produced no spurious response)
+        let ping = rpc(&json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }))?;
+        if ping["id"].as_i64() != Some(2) || !ping["result"].is_object() {
+            return Err(format!("unexpected ping response: {ping}"));
+        }
+
+        // 3. tools/list (verifies all 8 tools + resolved inputSchema)
+        let list = rpc(&json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }))?;
+        let tools = list["result"]["tools"]
+            .as_array()
+            .ok_or_else(|| format!("missing tools array in {list}"))?;
+        if tools.len() != 8 {
+            return Err(format!(
+                "expected 8 Petstore MCP tools, got {}",
+                tools.len()
+            ));
+        }
+        let create_tool = tools
+            .iter()
+            .find(|t| t["name"].as_str() == Some("createPet"))
+            .ok_or_else(|| "createPet tool missing from tools/list".to_string())?;
+        if create_tool["inputSchema"]["properties"]["newPet"]["properties"]["name"]["type"].as_str()
+            != Some("string")
+        {
+            return Err(format!(
+                "createPet inputSchema did not resolve NewPet $ref: {}",
+                create_tool["inputSchema"]
+            ));
+        }
+
+        // 4. tools/call: createPet #1 (McpRusty, available)
+        let c1 = rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "createPet",
+                "arguments": {
+                    "newPet": {
+                        "name": "McpRusty",
+                        "photoUrls": ["https://img.example.com/rusty.png"],
+                        "status": "available"
+                    }
+                }
+            }
+        }))?;
+        if c1["result"]["isError"].as_bool() != Some(false) {
+            return Err(format!("createPet #1 failed: {c1}"));
+        }
+        let p1: Value = serde_json::from_str(
+            c1["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default(),
+        )
+        .map_err(|e| format!("parse createPet #1 text: {e}"))?;
+        if p1["id"].as_i64() != Some(1) || p1["name"].as_str() != Some("McpRusty") {
+            return Err(format!("unexpected createPet #1 body: {p1}"));
+        }
+
+        // 5. tools/call: createPet #2 (McpFerris, pending)
+        let c2 = rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "createPet",
+                "arguments": {
+                    "newPet": {
+                        "name": "McpFerris",
+                        "photoUrls": ["https://img.example.com/ferris.png"],
+                        "status": "pending"
+                    }
+                }
+            }
+        }))?;
+        if c2["result"]["isError"].as_bool() != Some(false) {
+            return Err(format!("createPet #2 failed: {c2}"));
+        }
+        let p2: Value = serde_json::from_str(
+            c2["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default(),
+        )
+        .map_err(|e| format!("parse createPet #2 text: {e}"))?;
+        if p2["id"].as_i64() != Some(2) {
+            return Err(format!("unexpected createPet #2 body: {p2}"));
+        }
+
+        // 6. tools/call: listPets (filtered by status=['available'])
+        let lp = rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "listPets",
+                "arguments": { "limit": 10, "status": ["available"] }
+            }
+        }))?;
+        if lp["result"]["isError"].as_bool() != Some(false) {
+            return Err(format!("listPets failed: {lp}"));
+        }
+        let avail: Vec<Value> = serde_json::from_str(
+            lp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default(),
+        )
+        .map_err(|e| format!("parse listPets text: {e}"))?;
+        if avail.len() != 1 || avail[0]["name"].as_str() != Some("McpRusty") {
+            return Err(format!("unexpected listPets filtered result: {avail:?}"));
+        }
+
+        // 7. tools/call: getPetById (petId=1)
+        let gp = rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": { "name": "getPetById", "arguments": { "petId": 1 } }
+        }))?;
+        if gp["result"]["isError"].as_bool() != Some(false) {
+            return Err(format!("getPetById(1) failed: {gp}"));
+        }
+        let got: Value = serde_json::from_str(
+            gp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default(),
+        )
+        .map_err(|e| format!("parse getPetById text: {e}"))?;
+        if got["name"].as_str() != Some("McpRusty") {
+            return Err(format!("unexpected getPetById(1): {got}"));
+        }
+
+        // 8. tools/call: updatePetStatus (PATCH /pets/1 with If-Match)
+        let up = rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "updatePetStatus",
+                "arguments": {
+                    "petId": 1,
+                    "ifMatch": "\"etag-rsmcp-1\"",
+                    "petStatusUpdate": { "status": "sold", "reason": "adopted via Rust MCP" }
+                }
+            }
+        }))?;
+        if up["result"]["isError"].as_bool() != Some(false) {
+            return Err(format!("updatePetStatus failed: {up}"));
+        }
+        let patched: Value = serde_json::from_str(
+            up["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_default(),
+        )
+        .map_err(|e| format!("parse updatePetStatus text: {e}"))?;
+        if patched["status"].as_str() != Some("sold") {
+            return Err(format!("unexpected updatePetStatus body: {patched}"));
+        }
+
+        // 9. tools/call: deletePet (DELETE /pets/2?hard=true -> 204)
+        let dp = rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "deletePet", "arguments": { "petId": 2, "hard": true } }
+        }))?;
+        if dp["result"]["isError"].as_bool() != Some(false) {
+            return Err(format!("deletePet(2) failed: {dp}"));
+        }
+
+        // 10. tools/call: getPetById(2) -> HTTP 404 surfaces as MCP isError=true
+        let nf = rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": { "name": "getPetById", "arguments": { "petId": 2 } }
+        }))?;
+        let nf_text = nf["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default();
+        if nf["result"]["isError"].as_bool() != Some(true) || !nf_text.contains("404") {
+            return Err(format!(
+                "expected MCP isError=true with 404 on deleted pet #2, got {nf}"
+            ));
+        }
+
+        drop(mcp_in);
+        let status = mcp_child
+            .wait()
+            .map_err(|e| format!("wait rust-mcp-server: {e}"))?;
+        if !status.success() {
+            return Err(format!("rust-mcp-server exited non-zero: {status}"));
+        }
+
+        Ok(10)
+    })();
+
+    stop_child(&mut mcp_child);
+    stop_child(&mut srv_child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match res {
+        Ok(reqs) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: reqs,
+            elapsed_ms,
+            detail: format!(
+                "{reqs} live STDIO JSON-RPC 2.0 -> HTTP checks verified: standalone generated rust-mcp-server binary (initialize, notifications/initialized, ping, tools/list with resolved inputSchema, tools/call createPet x2, filtered listPets, getPetById, updatePetStatus, deletePet, 404 isError) <-> live generated rust-axum server"
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("rust-mcp-server <-> rust-axum failed: {e}"),
+        },
+    }
+}
+
+/// 17th live runtime suite: compiles BOTH the generated `go-cli` standalone binary AND a
+/// generated `go-server` (Go 1.22+ `net/http`) binary offline, boots the live `go-server`,
+/// and invokes the compiled `go-cli` binary as a real subprocess (`--help`, `create-pet` x2,
+/// `list-pets`, filtered `list-pets`, `get-pet-by-id`, `update-pet-status`, `delete-pet`, and
+/// `404` non-zero exit code)!
+fn run_go_cli_go_server_live(
+    tmp_root: &Path,
+    local_go: bool,
+    docker_go_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-go-cli<->go-server".to_string();
+    let target_label = "go-cli<->go-server".to_string();
+
+    if !local_go && docker_go_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "neither local `go` nor Docker golang image available".to_string(),
+        };
+    }
+
+    let base_dir = tmp_root.join("interop-go-cli-server");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let go_srv_pkg_dir = base_dir.join("server/petserver");
+    let go_cli_dir = base_dir.join("cli");
+
+    let mut srv_props = BTreeMap::new();
+    srv_props.insert(
+        "moduleName".to_string(),
+        "example.com/gocliinterop/petserver".to_string(),
+    );
+    let srv_opts = GeneratorOptions {
+        package_name: Some("petserver".to_string()),
+        additional_properties: srv_props,
+        ..GeneratorOptions::default()
+    };
+
+    let mut cli_props = BTreeMap::new();
+    cli_props.insert(
+        "moduleName".to_string(),
+        "example.com/gocliinterop/petcli".to_string(),
+    );
+    let cli_opts = GeneratorOptions {
+        package_name: Some("petcli".to_string()),
+        additional_properties: cli_props,
+        ..GeneratorOptions::default()
+    };
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::GoServer,
+        &srv_opts,
+        &go_srv_pkg_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::GoCli,
+            &cli_opts,
+            &go_cli_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    let srv_mod = r#"module example.com/gocliinterop/cmd
+
+go 1.22
+
+require example.com/gocliinterop/petserver v0.0.0
+
+replace example.com/gocliinterop/petserver => ./petserver
+"#;
+    let srv_main = r#"package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"sync"
+
+	"example.com/gocliinterop/petserver"
+)
+
+type petstoreImpl struct {
+	mu          sync.Mutex
+	nextPetID   int64
+	nextOrderID int64
+	pets        map[int64]petserver.Pet
+	orders      map[int64]petserver.Order
+}
+
+func newPetstoreImpl() *petstoreImpl {
+	return &petstoreImpl{
+		pets:   make(map[int64]petserver.Pet),
+		orders: make(map[int64]petserver.Order),
+	}
+}
+
+func (s *petstoreImpl) ListPets(_ context.Context, params petserver.ListPetsParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]int64, 0, len(s.pets))
+	for id := range s.pets {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+
+	out := make([]petserver.Pet, 0, len(ids))
+	for _, id := range ids {
+		p := s.pets[id]
+		if len(params.Status) > 0 {
+			matched := false
+			for _, want := range params.Status {
+				if p.Status != nil && *p.Status == want {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	if params.Limit != nil && int(*params.Limit) < len(out) {
+		out = out[:int(*params.Limit)]
+	}
+	return petserver.ListPets200Response(out), nil
+}
+
+func (s *petstoreImpl) CreatePet(_ context.Context, body petserver.NewPet) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextPetID++
+	id := s.nextPetID
+	st := petserver.PET_STATUS_AVAILABLE
+	if body.Status != nil {
+		st = *body.Status
+	}
+	photos := body.PhotoUrls
+	if photos == nil {
+		photos = []string{}
+	}
+	pet := petserver.Pet{
+		Id:        id,
+		Name:      body.Name,
+		Category:  body.Category,
+		PhotoUrls: photos,
+		Tags:      body.Tags,
+		Status:    &st,
+	}
+	s.pets[id] = pet
+	return petserver.CreatePet201Response(pet), nil
+}
+
+func (s *petstoreImpl) GetPetById(_ context.Context, params petserver.GetPetByIdParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pet, ok := s.pets[params.PetId]
+	if !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	return petserver.GetPetById200Response(pet), nil
+}
+
+func (s *petstoreImpl) ReplacePet(_ context.Context, params petserver.ReplacePetParams, body petserver.NewPet) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := petserver.PET_STATUS_AVAILABLE
+	if body.Status != nil {
+		st = *body.Status
+	}
+	pet := petserver.Pet{
+		Id:        params.PetId,
+		Name:      body.Name,
+		Category:  body.Category,
+		PhotoUrls: body.PhotoUrls,
+		Tags:      body.Tags,
+		Status:    &st,
+	}
+	s.pets[params.PetId] = pet
+	return petserver.ReplacePet200Response(pet), nil
+}
+
+func (s *petstoreImpl) UpdatePetStatus(_ context.Context, params petserver.UpdatePetStatusParams, body petserver.PetStatusUpdate) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pet, ok := s.pets[params.PetId]
+	if !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	st := body.Status
+	pet.Status = &st
+	s.pets[params.PetId] = pet
+	return petserver.UpdatePetStatus200Response(pet), nil
+}
+
+func (s *petstoreImpl) DeletePet(_ context.Context, params petserver.DeletePetParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pets[params.PetId]; !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	delete(s.pets, params.PetId)
+	return petserver.DeletePet204Response(), nil
+}
+
+func (s *petstoreImpl) GetInventory(_ context.Context) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counts := make(map[string]int32)
+	for _, p := range s.pets {
+		if p.Status != nil {
+			counts[string(*p.Status)]++
+		}
+	}
+	return petserver.GetInventory200Response(counts), nil
+}
+
+func (s *petstoreImpl) PlaceOrder(_ context.Context, body petserver.Order) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextOrderID++
+	id := s.nextOrderID
+	body.Id = &id
+	s.orders[id] = body
+	return petserver.PlaceOrder200Response(body), nil
+}
+
+func main() {
+	impl := newPetstoreImpl()
+	mux := petserver.NewRouter(
+		petserver.NewPetAPIController(impl),
+		petserver.NewStoreAPIController(impl),
+	)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
+		os.Exit(1)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	fmt.Printf("PORT=%d\n", port)
+	_ = os.Stdout.Sync()
+	if err := http.Serve(ln, mux); err != nil {
+		fmt.Fprintf(os.Stderr, "serve failed: %v\n", err)
+		os.Exit(1)
+	}
+}
+"#;
+
+    let srv_root = base_dir.join("server");
+    if let Err(e) = fs::write(srv_root.join("go.mod"), srv_mod)
+        .and_then(|_| fs::write(srv_root.join("main.go"), srv_main))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write Go server harness: {e}"),
+        };
+    }
+
+    let srv_bin_name = if cfg!(windows) {
+        "go_srv_bin.exe"
+    } else {
+        "go_srv_bin"
+    };
+    let cli_bin_name = if cfg!(windows) {
+        "go_cli_bin.exe"
+    } else {
+        "go_cli_bin"
+    };
+    let srv_bin_path = base_dir.join(srv_bin_name);
+    let cli_bin_path = base_dir.join(cli_bin_name);
+
+    let build_res: Result<(), String> = if local_go {
+        (|| {
+            let b1 = Command::new("go")
+                .args(["build", "-o"])
+                .arg(&srv_bin_path)
+                .arg(".")
+                .current_dir(&srv_root)
+                .env("CGO_ENABLED", "0")
+                .output()
+                .map_err(|e| format!("go build server: {e}"))?;
+            if !b1.status.success() {
+                return Err(format!(
+                    "go-server build failed: {}",
+                    String::from_utf8_lossy(&b1.stderr).trim()
+                ));
+            }
+            let b2 = Command::new("go")
+                .args(["build", "-o"])
+                .arg(&cli_bin_path)
+                .arg("./cmd/petcli")
+                .current_dir(&go_cli_dir)
+                .env("CGO_ENABLED", "0")
+                .output()
+                .map_err(|e| format!("go build cli: {e}"))?;
+            if b2.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "go-cli build failed: {}",
+                    String::from_utf8_lossy(&b2.stderr).trim()
+                ))
+            }
+        })()
+    } else {
+        let img = docker_go_img.unwrap_or("golang:1.26-bookworm");
+        let abs_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
+        let uid_gid = crate::current_uid_gid();
+        let build_script = "set -e; (cd /work/server && go build -o /work/go_srv_bin .); (cd /work/cli && go vet ./... && go build -o /work/go_cli_bin ./cmd/petcli)";
+        Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--user",
+                &uid_gid,
+                "-e",
+                "CGO_ENABLED=0",
+                "-e",
+                "GOCACHE=/tmp/go-build",
+                "-e",
+                "GOPATH=/tmp/go",
+                "-v",
+                &format!("{}:/work", abs_dir.display()),
+                img,
+                "sh",
+                "-c",
+                build_script,
+            ])
+            .output()
+            .map_err(|e| format!("docker go build failed: {e}"))
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "docker go build failed: {}",
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ))
+                }
+            })
+    };
+
+    if let Err(e) = build_res {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    let mut srv_child = match Command::new(&srv_bin_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn go-server binary: {e}"),
+            };
+        }
+    };
+
+    let stop_srv = |c: &mut std::process::Child| {
+        let _ = c.kill();
+        let _ = c.wait();
+    };
+
+    let port = srv_child.stdout.take().and_then(|stdout| {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line.trim()
+            .strip_prefix("PORT=")
+            .and_then(|p| p.parse::<u16>().ok())
+    });
+    let Some(port) = port else {
+        stop_srv(&mut srv_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "go-server did not report bound PORT".to_string(),
+        };
+    };
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    let run_cli = |args: &[&str]| -> Result<(i32, String, String), String> {
+        let out = Command::new(&cli_bin_path)
+            .args(args)
+            .output()
+            .map_err(|e| format!("failed to invoke go-cli binary: {e}"))?;
+        let code = out.status.code().unwrap_or(-1);
+        Ok((
+            code,
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    };
+
+    let res: Result<usize, String> = (|| {
+        // 0. --help lists generated subcommands
+        let (code, stdout, stderr) = run_cli(&["--help"])?;
+        if code != 0 || !stdout.contains("create-pet") || !stdout.contains("list-pets") {
+            return Err(format!(
+                "--help failed (code={code}): stdout={stdout} stderr={stderr}"
+            ));
+        }
+
+        // 1. create-pet #1 (GoGopher, available) with --bearer-token
+        let (code, stdout, stderr) = run_cli(&[
+            "create-pet",
+            "--base-url",
+            &base_url,
+            "--bearer-token",
+            "go-cli-bearer-token",
+            "--body-json",
+            r#"{"name":"GoGopher","photoUrls":["https://img.example.com/gopher.png"],"status":"available"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #1 failed (code={code}): {stderr}"));
+        }
+        let p1: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #1 non-JSON stdout: {e} ({stdout})"))?;
+        if p1["id"].as_i64() != Some(1)
+            || p1["name"].as_str() != Some("GoGopher")
+            || !stdout.contains('\n')
+        {
+            return Err(format!("create-pet #1 unexpected pretty JSON: {stdout}"));
+        }
+
+        // 2. create-pet #2 (GoMarmot, pending) with --api-key (global flags before subcommand)
+        let (code, stdout, stderr) = run_cli(&[
+            "--base-url",
+            &base_url,
+            "--api-key",
+            "go-cli-api-key",
+            "create-pet",
+            "--body-json",
+            r#"{"name":"GoMarmot","photoUrls":["https://img.example.com/marmot.png"],"status":"pending"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #2 failed (code={code}): {stderr}"));
+        }
+        let p2: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #2 non-JSON stdout: {e}"))?;
+        if p2["id"].as_i64() != Some(2) || p2["name"].as_str() != Some("GoMarmot") {
+            return Err(format!("create-pet #2 unexpected payload: {stdout}"));
+        }
+
+        // 3. list-pets --query-limit 10 -> 2 pets
+        let (code, stdout, stderr) =
+            run_cli(&["list-pets", "--base-url", &base_url, "--query-limit", "10"])?;
+        if code != 0 {
+            return Err(format!("list-pets failed (code={code}): {stderr}"));
+        }
+        let all: Vec<Value> =
+            serde_json::from_str(&stdout).map_err(|e| format!("list-pets non-JSON: {e}"))?;
+        if all.len() != 2 {
+            return Err(format!("expected 2 pets from list-pets, got {}", all.len()));
+        }
+
+        // 4. list-pets --query-status available -> 1 pet (GoGopher)
+        let (code, stdout, stderr) = run_cli(&[
+            "list-pets",
+            "--base-url",
+            &base_url,
+            "--query-status",
+            "available",
+        ])?;
+        if code != 0 {
+            return Err(format!("filtered list-pets failed (code={code}): {stderr}"));
+        }
+        let avail: Vec<Value> = serde_json::from_str(&stdout)
+            .map_err(|e| format!("filtered list-pets non-JSON: {e}"))?;
+        if avail.len() != 1 || avail[0]["name"].as_str() != Some("GoGopher") {
+            return Err(format!("filtered list-pets unexpected: {stdout}"));
+        }
+
+        // 5. get-pet-by-id --path-pet-id 1 -> GoGopher
+        let (code, stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+        ])?;
+        if code != 0 {
+            return Err(format!("get-pet-by-id(1) failed (code={code}): {stderr}"));
+        }
+        let got: Value =
+            serde_json::from_str(&stdout).map_err(|e| format!("get-pet-by-id non-JSON: {e}"))?;
+        if got["name"].as_str() != Some("GoGopher") {
+            return Err(format!("get-pet-by-id(1) unexpected: {stdout}"));
+        }
+
+        // 6. update-pet-status --path-pet-id 1 --header-if-match '"etag-go-1"' -> sold
+        let (code, stdout, stderr) = run_cli(&[
+            "update-pet-status",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+            "--header-if-match",
+            "\"etag-go-1\"",
+            "--body-json",
+            r#"{"status":"sold","reason":"adopted via Go CLI"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("update-pet-status failed (code={code}): {stderr}"));
+        }
+        let patched: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("update-pet-status non-JSON: {e}"))?;
+        if patched["status"].as_str() != Some("sold") {
+            return Err(format!("update-pet-status unexpected: {stdout}"));
+        }
+
+        // 7. delete-pet --path-pet-id 2 --query-hard true -> 204 exit 0
+        let (code, _stdout, stderr) = run_cli(&[
+            "delete-pet",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+            "--query-hard",
+            "true",
+        ])?;
+        if code != 0 {
+            return Err(format!("delete-pet(2) failed (code={code}): {stderr}"));
+        }
+
+        // 8. get-pet-by-id --path-pet-id 2 -> 404 non-zero exit code!
+        let (code, _stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+        ])?;
+        if code == 0 || !stderr.contains("404") {
+            return Err(format!(
+                "expected non-zero exit code with HTTP 404 on deleted pet #2, got code={code} stderr={stderr}"
+            ));
+        }
+
+        Ok(8)
+    })();
+
+    stop_srv(&mut srv_child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match res {
+        Ok(reqs) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: reqs,
+            elapsed_ms,
+            detail: format!(
+                "{reqs} live CLI->HTTP requests verified: standalone generated go-cli binary (--help, create-pet x2, list-pets, filtered list-pets, get-pet-by-id, update-pet-status, delete-pet, 404 non-zero exit) <-> live generated go-server (Go 1.22+ net/http)"
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("go-cli <-> go-server failed: {e}"),
         },
     }
 }

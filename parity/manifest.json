@@ -8,14 +8,20 @@
     "typescript-tanstack-query",
     "typescript-zod",
     "typescript-node-server",
+    "typescript-mcp-server",
     "python",
     "python-httpx",
+    "python-stdlib-server",
     "go",
     "go-server",
+    "go-cli",
     "rust",
     "rust-axum",
+    "rust-cli",
+    "rust-mcp-server",
     "python-fastapi",
     "java",
+    "java-httpclient",
     "java-server",
     "php",
     "php-server"
@@ -380,6 +386,30 @@
       "category": "Knowledge Graph & Vector Search 3.1",
       "description": "OpenAPI 3.1.0 knowledge graph & semantic vector search API with batch upserts, NDJSON streaming export, and a recursive allOf/oneOf boolean filter AST",
       "fixture": "fixtures/60_knowledge_graph_vector_search_31.yaml"
+    },
+    {
+      "id": "61_energy_grid_smart_metering_311",
+      "category": "Energy Grid Smart-Metering 3.1.1",
+      "description": "OpenAPI 3.1.1 smart-grid telemetry & dynamic tariffs API with JSON Schema 2020-12 prefixItems windows, const-discriminated pricing tiers, nullable type arrays, and demand-response webhooks",
+      "fixture": "fixtures/61_energy_grid_smart_metering_311.yaml"
+    },
+    {
+      "id": "62_clinical_trials_ecrf_audit",
+      "category": "Clinical Trials eCRF & Audit Trail",
+      "description": "Clinical trials EDC API with subject enrollment, eCRF visit forms, 21 CFR Part 11 Principal Investigator e-signatures, discrepancy queries, and immutable hash-chained audit logs",
+      "fixture": "fixtures/62_clinical_trials_ecrf_audit.yaml"
+    },
+    {
+      "id": "63_cloud_kms_envelope_encryption",
+      "category": "Cloud KMS & Key Rotation",
+      "description": "Cloud KMS envelope encryption & key rotation API with customer-managed keys, DEK generation, AAD encrypt/decrypt, rotation policies, and alias bindings",
+      "fixture": "fixtures/63_cloud_kms_envelope_encryption.yaml"
+    },
+    {
+      "id": "64_multitenant_eventbus_webhooks_311",
+      "category": "Multi-Tenant Event Bus 3.1.1",
+      "description": "OpenAPI 3.1.1 multi-tenant event bus & HMAC webhook delivery API with discriminated retry policies, signing secret rotation, dead-letter queue replay, and outbound webhooks",
+      "fixture": "fixtures/64_multitenant_eventbus_webhooks_311.yaml"
     }
   ]
 }

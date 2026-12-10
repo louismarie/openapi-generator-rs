@@ -1,0 +1,388 @@
+openapi: 3.0.3
+info:
+  title: Cloud KMS Envelope Encryption & Key Rotation API
+  description: Hardware-backed Key Management Service supporting customer-managed keys (CMKs), AES-256-GCM envelope encryption, data key generation, digital signatures, scheduled key rotation, and alias bindings.
+  version: 2.0.0
+servers:
+  - url: https://kms.cloud.example.io/v2
+security:
+  - kmsBearer: []
+tags:
+  - name: keys
+  - name: crypto
+  - name: aliases
+paths:
+  /keys:
+    get:
+      tags: [keys]
+      operationId: listKeys
+      summary: List customer-managed cryptographic keys in the current vault
+      parameters:
+        - name: state
+          in: query
+          schema:
+            $ref: '#/components/schemas/KeyState'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: Key inventory
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyListResponse'
+    post:
+      tags: [keys]
+      operationId: createKey
+      summary: Provision a new symmetric or asymmetric KMS key with optional auto-rotation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKeyRequest'
+      responses:
+        '201':
+          description: Key provisioned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyMetadata'
+  /keys/{keyId}:
+    parameters:
+      - name: keyId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [keys]
+      operationId: describeKey
+      summary: Describe key algorithm, active version, rotation schedule, and protection level
+      responses:
+        '200':
+          description: Key metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyMetadata'
+        '404':
+          description: Key not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KmsError'
+  /keys/{keyId}/rotate:
+    parameters:
+      - name: keyId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [keys]
+      operationId: rotateKey
+      summary: Trigger immediate cryptographic key material rotation and increment primary version
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotateKeyRequest'
+      responses:
+        '200':
+          description: New key version promoted to primary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyVersion'
+  /keys/{keyId}/data-key:
+    parameters:
+      - name: keyId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [crypto]
+      operationId: generateDataKey
+      summary: Generate a fresh plaintext + wrapped DEK pair for client-side envelope encryption
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerateDataKeyRequest'
+      responses:
+        '200':
+          description: Plaintext and encrypted data encryption key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerateDataKeyResponse'
+  /keys/{keyId}/encrypt:
+    parameters:
+      - name: keyId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [crypto]
+      operationId: encryptPayload
+      summary: Encrypt plaintext bytes with AAD encryption context under the primary key version
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EncryptRequest'
+      responses:
+        '200':
+          description: Encrypted ciphertext blob
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EncryptResponse'
+  /crypto/decrypt:
+    post:
+      tags: [crypto]
+      operationId: decryptPayload
+      summary: Decrypt a ciphertext blob using its embedded key version header and AAD context
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecryptRequest'
+      responses:
+        '200':
+          description: Decrypted plaintext
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DecryptResponse'
+        '400':
+          description: Authentication tag or AAD mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KmsError'
+  /aliases:
+    put:
+      tags: [aliases]
+      operationId: upsertKeyAlias
+      summary: Bind or re-point a human-readable alias (e.g. alias/payments-dek) to a keyId
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KeyAlias'
+      responses:
+        '200':
+          description: Alias updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyAlias'
+components:
+  securitySchemes:
+    kmsBearer:
+      type: http
+      scheme: bearer
+    kmsApiKey:
+      type: apiKey
+      in: header
+      name: X-KMS-Token
+  schemas:
+    KeyState:
+      type: string
+      enum: [enabled, disabled, pending_deletion, destroyed]
+    KeySpec:
+      type: string
+      enum: [AES_256_GCM, RSA_4096, ECDSA_P384, ED25519]
+    ProtectionLevel:
+      type: string
+      enum: [software, hsm, external_hsm]
+    KeyUsage:
+      type: string
+      enum: [encrypt_decrypt, sign_verify, wrap_unwrap]
+    RotationPolicy:
+      type: object
+      required: [enabled, periodDays]
+      properties:
+        enabled:
+          type: boolean
+        periodDays:
+          type: integer
+          minimum: 7
+          maximum: 3650
+        nextRotationAt:
+          type: string
+          format: date-time
+          nullable: true
+    KeyVersion:
+      type: object
+      required: [keyId, versionNumber, state, createdAt]
+      properties:
+        keyId:
+          type: string
+        versionNumber:
+          type: integer
+        state:
+          $ref: '#/components/schemas/KeyState'
+        createdAt:
+          type: string
+          format: date-time
+    KeyMetadata:
+      type: object
+      required: [keyId, keySpec, usage, protectionLevel, state, primaryVersion, createdAt]
+      properties:
+        keyId:
+          type: string
+        description:
+          type: string
+          nullable: true
+        keySpec:
+          $ref: '#/components/schemas/KeySpec'
+        usage:
+          $ref: '#/components/schemas/KeyUsage'
+        protectionLevel:
+          $ref: '#/components/schemas/ProtectionLevel'
+        state:
+          $ref: '#/components/schemas/KeyState'
+        primaryVersion:
+          type: integer
+        rotationPolicy:
+          $ref: '#/components/schemas/RotationPolicy'
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+    KeyListResponse:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/KeyMetadata'
+        nextPageToken:
+          type: string
+          nullable: true
+    CreateKeyRequest:
+      type: object
+      required: [keySpec, usage, protectionLevel]
+      properties:
+        description:
+          type: string
+        keySpec:
+          $ref: '#/components/schemas/KeySpec'
+        usage:
+          $ref: '#/components/schemas/KeyUsage'
+        protectionLevel:
+          $ref: '#/components/schemas/ProtectionLevel'
+        rotationPolicy:
+          $ref: '#/components/schemas/RotationPolicy'
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+    RotateKeyRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+        retirePreviousAfterHours:
+          type: integer
+          minimum: 0
+    GenerateDataKeyRequest:
+      type: object
+      required: [keyLengthBytes]
+      properties:
+        keyLengthBytes:
+          type: integer
+          enum: [16, 32]
+        encryptionContext:
+          type: object
+          additionalProperties:
+            type: string
+    GenerateDataKeyResponse:
+      type: object
+      required: [keyId, keyVersion, plaintextBase64, ciphertextBlobBase64]
+      properties:
+        keyId:
+          type: string
+        keyVersion:
+          type: integer
+        plaintextBase64:
+          type: string
+        ciphertextBlobBase64:
+          type: string
+    EncryptRequest:
+      type: object
+      required: [plaintextBase64]
+      properties:
+        plaintextBase64:
+          type: string
+        encryptionContext:
+          type: object
+          additionalProperties:
+            type: string
+    EncryptResponse:
+      type: object
+      required: [keyId, keyVersion, ciphertextBlobBase64]
+      properties:
+        keyId:
+          type: string
+        keyVersion:
+          type: integer
+        ciphertextBlobBase64:
+          type: string
+    DecryptRequest:
+      type: object
+      required: [ciphertextBlobBase64]
+      properties:
+        ciphertextBlobBase64:
+          type: string
+        encryptionContext:
+          type: object
+          additionalProperties:
+            type: string
+    DecryptResponse:
+      type: object
+      required: [keyId, keyVersion, plaintextBase64]
+      properties:
+        keyId:
+          type: string
+        keyVersion:
+          type: integer
+        plaintextBase64:
+          type: string
+    KeyAlias:
+      type: object
+      required: [aliasName, targetKeyId]
+      properties:
+        aliasName:
+          type: string
+        targetKeyId:
+          type: string
+    KmsError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string
+          nullable: true

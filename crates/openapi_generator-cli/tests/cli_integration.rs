@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_twenty_targets() {
+fn cli_list_outputs_all_twenty_two_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -20,7 +20,7 @@ fn cli_list_outputs_all_twenty_targets() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(lines.len(), 20);
+    assert_eq!(lines.len(), 22);
     assert!(text.contains("typescript-fetch"));
     assert!(text.contains("typescript-axios"));
     assert!(text.contains("typescript-tanstack-query"));
@@ -32,15 +32,65 @@ fn cli_list_outputs_all_twenty_targets() {
     assert!(text.contains("python-stdlib-server"));
     assert!(text.contains("go"));
     assert!(text.contains("go-server"));
+    assert!(text.contains("go-cli"));
     assert!(text.contains("rust"));
     assert!(text.contains("rust-axum"));
     assert!(text.contains("rust-cli"));
+    assert!(text.contains("rust-mcp-server"));
     assert!(text.contains("python-fastapi"));
     assert!(text.contains("java"));
     assert!(text.contains("java-httpclient"));
     assert!(text.contains("java-server"));
     assert!(text.contains("php"));
     assert!(text.contains("php-server"));
+}
+
+#[test]
+fn cli_validate_arazzo_accepts_valid_and_rejects_invalid() {
+    let ok = Command::new(bin())
+        .args([
+            "validate-arazzo",
+            fixture("arazzo_petstore_workflow.yaml").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "valid Arazzo workflow should pass: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(stdout.contains("Valid Arazzo 1.0.0 workflow"));
+
+    let ok_json = Command::new(bin())
+        .args([
+            "validate-arazzo",
+            "--format",
+            "json",
+            "-i",
+            fixture("arazzo_petstore_workflow.yaml").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(ok_json.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&ok_json.stdout).unwrap();
+    assert_eq!(parsed["steps_count"], 3);
+    assert_eq!(parsed["errors"].as_array().unwrap().len(), 0);
+
+    let bad_dir = std::env::temp_dir().join("openapi-generator-rs-arazzo-bad");
+    let _ = std::fs::create_dir_all(&bad_dir);
+    let bad_wf = bad_dir.join("broken_arazzo.yaml");
+    std::fs::write(
+        &bad_wf,
+        "arazzo: 1.0.0\ninfo:\n  title: Bad\n  version: 1.0.0\nsourceDescriptions:\n  - name: s\n    url: ./missing.yaml\nworkflows:\n  - workflowId: w\n    steps:\n      - stepId: a\n        operationId: nope\n        outputs:\n          x: '$response.body#badptr'\n",
+    )
+    .unwrap();
+    let fail = Command::new(bin())
+        .args(["validate-arazzo", bad_wf.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!fail.status.success(), "broken Arazzo workflow must fail");
+    let _ = std::fs::remove_dir_all(&bad_dir);
 }
 
 #[test]
@@ -86,9 +136,11 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
         ("python-stdlib-server", "openapi_server/server.py"),
         ("go", "go.mod"),
         ("go-server", "router.go"),
+        ("go-cli", "cmd/openapicli/main.go"),
         ("rust", "Cargo.toml"),
         ("rust-axum", "src/router.rs"),
         ("rust-cli", "src/main.rs"),
+        ("rust-mcp-server", "src/mcp.rs"),
         ("python-fastapi", "src/openapi_server/main.py"),
         ("java", "pom.xml"),
         (

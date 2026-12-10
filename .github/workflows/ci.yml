@@ -41,7 +41,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit, CLI & property tests
         run: cargo test --workspace
-      - name: Parity harness gate (60 fixtures x 20 targets = 1,200 cells + tsc + py_compile/AST + go build/vet + javac + php -l + cargo check -D warnings + 15/15 live HTTP/MCP/CLI & client<->server interop)
+      - name: Parity harness gate (64 fixtures x 22 targets = 1,408 cells + tsc + py_compile/AST + go build/vet + javac + php -l + cargo check -D warnings + 17/17 live HTTP/MCP/CLI/STDIO & client<->server interop)
         run: cargo run --locked -p openapi_generator-parity -- verify --strict
       - name: npm wrapper syntax check
         run: node -c npm/bin/openapi-generator-rs.js
