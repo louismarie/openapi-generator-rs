@@ -1,0 +1,484 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Carbon Accounting & Scope-3 Emissions Ledger API
+  summary: OpenAPI 3.1.1 GHG Protocol Scope 1/2/3 immutable carbon ledger, emission factor resolution, supplier attestations, and CSRD/ISO 14064 assurance exports.
+  description: Production climate-accounting API featuring OpenAPI 3.1.1 const-discriminated GHG calculation methodologies (spend-based, activity-based, supplier-specific), JSON Schema 2020-12 prefixItems fiscal reporting windows, decimal kgCO2e precision, nullable audit timestamps, and assurance webhooks.
+  version: 3.0.0
+servers:
+  - url: https://ledger.carbon.example.io/v3
+security:
+  - carbonApiKey: []
+tags:
+  - name: ledger
+  - name: factors
+  - name: disclosures
+paths:
+  /ledger/entries:
+    get:
+      tags: [ledger]
+      operationId: listEmissionEntries
+      summary: Query immutable GHG ledger entries by reporting period, scope, and Scope-3 category
+      parameters:
+        - name: scope
+          in: query
+          schema:
+            $ref: '#/components/schemas/EmissionScope'
+        - name: scope3Category
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 15
+            example: 4
+        - name: entityId
+          in: query
+          schema:
+            type: string
+            example: org_eu_plant_01
+      responses:
+        '200':
+          description: Paginated carbon ledger entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmissionEntryPage'
+        '400':
+          description: Invalid scope or category filter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+        '500':
+          description: Ledger store unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+    post:
+      tags: [ledger]
+      operationId: recordEmissionEntry
+      summary: Record an idempotent Scope 1/2/3 emission calculation into the append-only carbon ledger
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecordEmissionRequest'
+      responses:
+        '201':
+          description: Carbon ledger entry committed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmissionLedgerEntry'
+        '409':
+          description: Duplicate idempotency key with conflicting activity payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+        '422':
+          description: Unresolved emission factor or invalid methodology parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+        '500':
+          description: Calculation engine failure
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+  /ledger/entries/{entryId}:
+    parameters:
+      - name: entryId
+        in: path
+        required: true
+        schema:
+          type: string
+          example: ghg_01J9CARBON001
+    get:
+      tags: [ledger]
+      operationId: getEmissionEntry
+      summary: Retrieve an immutable carbon ledger entry with lineage hash and factor citation
+      responses:
+        '200':
+          description: Carbon ledger entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmissionLedgerEntry'
+        '404':
+          description: Entry not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+  /factors:
+    get:
+      tags: [factors]
+      operationId: searchEmissionFactors
+      summary: Search published DEFRA, EPA, ecoinvent, and ADEME emission factor registries
+      parameters:
+        - name: source
+          in: query
+          schema:
+            type: string
+            enum: [defra, epa, ecoinvent, ademe, supplier_epd]
+        - name: region
+          in: query
+          schema:
+            type: string
+            example: EU-27
+      responses:
+        '200':
+          description: Matching emission factors
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/EmissionFactor'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+        '500':
+          description: Factor catalog unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+  /disclosures/snapshots:
+    post:
+      tags: [disclosures]
+      operationId: generateDisclosureSnapshot
+      summary: Compile an auditable CSRD ESRS E1 / ISO 14064 disclosure snapshot for a reporting period
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DisclosureSnapshotRequest'
+      responses:
+        '201':
+          description: Signed disclosure snapshot generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DisclosureSnapshot'
+        '422':
+          description: Incomplete boundary data or unverified supplier factors
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+        '500':
+          description: Disclosure compiler error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+webhooks:
+  disclosureAssuranceSigned:
+    post:
+      tags: [disclosures]
+      operationId: onDisclosureAssuranceSigned
+      summary: Webhook emitted when an external auditor signs limited or reasonable assurance on a disclosure snapshot
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssuranceSignedEvent'
+      responses:
+        '200':
+          description: Event received
+        '400':
+          description: Invalid payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+        '500':
+          description: Subscriber failure
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CarbonProblem'
+components:
+  securitySchemes:
+    carbonApiKey:
+      type: apiKey
+      in: header
+      name: X-Carbon-API-Key
+  schemas:
+    EmissionScope:
+      type: string
+      enum: [scope_1, scope_2_location, scope_2_market, scope_3]
+    ReportingPeriod:
+      type: array
+      prefixItems:
+        - type: string
+          format: date
+        - type: string
+          format: date
+      minItems: 2
+      maxItems: 2
+      example: ["2026-01-01", "2026-12-31"]
+    CalculationMethod:
+      oneOf:
+        - $ref: '#/components/schemas/SpendBasedMethod'
+        - $ref: '#/components/schemas/ActivityBasedMethod'
+        - $ref: '#/components/schemas/SupplierSpecificMethod'
+      discriminator:
+        propertyName: methodKind
+        mapping:
+          spend_based: '#/components/schemas/SpendBasedMethod'
+          activity_based: '#/components/schemas/ActivityBasedMethod'
+          supplier_specific: '#/components/schemas/SupplierSpecificMethod'
+    SpendBasedMethod:
+      type: object
+      required: [methodKind, spendAmount, currency, naicsCode]
+      properties:
+        methodKind:
+          const: spend_based
+        spendAmount:
+          type: string
+          format: decimal
+          example: "125000.00"
+        currency:
+          type: string
+          example: EUR
+        naicsCode:
+          type: string
+          example: "484121"
+    ActivityBasedMethod:
+      type: object
+      required: [methodKind, quantity, unit, factorId]
+      properties:
+        methodKind:
+          const: activity_based
+        quantity:
+          type: number
+          format: double
+          example: 14500.5
+        unit:
+          type: string
+          example: tonne_km
+        factorId:
+          type: string
+          example: fac_defra_2026_hgv_diesel
+    SupplierSpecificMethod:
+      type: object
+      required: [methodKind, supplierId, epdCertificateId, primaryKgCo2e]
+      properties:
+        methodKind:
+          const: supplier_specific
+        supplierId:
+          type: string
+          example: sup_nordic_steel_01
+        epdCertificateId:
+          type: string
+          example: EPD-S-P-09912
+        primaryKgCo2e:
+          type: string
+          format: decimal
+          example: "41820.450"
+    RecordEmissionRequest:
+      type: object
+      required: [entityId, scope, reportingPeriod, methodology]
+      properties:
+        entityId:
+          type: string
+          example: org_eu_plant_01
+        scope:
+          $ref: '#/components/schemas/EmissionScope'
+        scope3Category:
+          type: [integer, "null"]
+          minimum: 1
+          maximum: 15
+          example: 4
+        reportingPeriod:
+          $ref: '#/components/schemas/ReportingPeriod'
+        methodology:
+          $ref: '#/components/schemas/CalculationMethod'
+        facilityTags:
+          type: object
+          additionalProperties:
+            type: string
+    EmissionLedgerEntry:
+      type: object
+      required: [entryId, entityId, scope, reportingPeriod, methodology, co2eKg, dataQualityScore, ledgerHash, recordedAt]
+      properties:
+        entryId:
+          type: string
+          example: ghg_01J9CARBON001
+        entityId:
+          type: string
+        scope:
+          $ref: '#/components/schemas/EmissionScope'
+        scope3Category:
+          type: [integer, "null"]
+        reportingPeriod:
+          $ref: '#/components/schemas/ReportingPeriod'
+        methodology:
+          $ref: '#/components/schemas/CalculationMethod'
+        co2eKg:
+          type: string
+          format: decimal
+          example: "1842.750"
+        biogenicCo2Kg:
+          type: [string, "null"]
+          format: decimal
+        dataQualityScore:
+          type: integer
+          minimum: 1
+          maximum: 5
+          example: 2
+        ledgerHash:
+          type: string
+          example: sha256:9f86d081884c7d659a2feaa0c55ad015
+        recordedAt:
+          type: string
+          format: date-time
+        verifiedAt:
+          type: [string, "null"]
+          format: date-time
+    EmissionEntryPage:
+      type: object
+      required: [entries, totalCo2eKg]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/EmissionLedgerEntry'
+        totalCo2eKg:
+          type: string
+          format: decimal
+          example: "128450.250"
+        nextCursor:
+          type: [string, "null"]
+    EmissionFactor:
+      type: object
+      required: [factorId, source, region, unit, kgCo2ePerUnit, validYear]
+      properties:
+        factorId:
+          type: string
+          example: fac_defra_2026_hgv_diesel
+        source:
+          type: string
+          enum: [defra, epa, ecoinvent, ademe, supplier_epd]
+        region:
+          type: string
+          example: EU-27
+        unit:
+          type: string
+          example: tonne_km
+        kgCo2ePerUnit:
+          type: string
+          format: decimal
+          example: "0.10742"
+        validYear:
+          type: integer
+          example: 2026
+    DisclosureSnapshotRequest:
+      type: object
+      required: [organizationId, framework, reportingPeriod]
+      properties:
+        organizationId:
+          type: string
+          example: org_acme_holding
+        framework:
+          type: string
+          enum: [csrd_esrs_e1, iso_14064_1, ghg_protocol_corporate, sbti_net_zero]
+        reportingPeriod:
+          $ref: '#/components/schemas/ReportingPeriod'
+        includeUnverifiedEntries:
+          type: boolean
+          example: false
+    DisclosureSnapshot:
+      type: object
+      required: [snapshotId, organizationId, framework, reportingPeriod, scope1Kg, scope2MarketKg, scope3Kg, merkleRoot, generatedAt]
+      properties:
+        snapshotId:
+          type: string
+          example: snap_esrs_2026_01
+        organizationId:
+          type: string
+        framework:
+          type: string
+          enum: [csrd_esrs_e1, iso_14064_1, ghg_protocol_corporate, sbti_net_zero]
+        reportingPeriod:
+          $ref: '#/components/schemas/ReportingPeriod'
+        scope1Kg:
+          type: string
+          format: decimal
+          example: "412000.000"
+        scope2MarketKg:
+          type: string
+          format: decimal
+          example: "198500.000"
+        scope3Kg:
+          type: string
+          format: decimal
+          example: "2840120.500"
+        scope3ByCategoryKg:
+          type: object
+          additionalProperties:
+            type: string
+        merkleRoot:
+          type: string
+          example: sha256:e3b0c44298fc1c149afbf4c8996fb924
+        generatedAt:
+          type: string
+          format: date-time
+    AssuranceSignedEvent:
+      type: object
+      required: [eventId, snapshotId, assuranceLevel, auditorFirm, signedAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        snapshotId:
+          type: string
+        assuranceLevel:
+          type: string
+          enum: [limited, reasonable]
+        auditorFirm:
+          type: string
+          example: Independent Climate Assurance LLP
+        signedAt:
+          type: string
+          format: date-time
+    CarbonProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: [string, "null"]
+        instance:
+          type: [string, "null"]

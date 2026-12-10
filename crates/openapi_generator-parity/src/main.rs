@@ -622,6 +622,43 @@ fn check_python_stdlib_server(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn check_python_cli(dir: &Path) -> Result<(), String> {
+    let abs_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let mut py_files = Vec::new();
+    collect_files_with_ext(&abs_dir, "py", &mut py_files).map_err(|e| e.to_string())?;
+    py_files.sort();
+    if py_files.is_empty() {
+        return Err("no .py files emitted for python-cli".to_string());
+    }
+    let out = Command::new("python3")
+        .arg("-m")
+        .arg("py_compile")
+        .args(&py_files)
+        .output()
+        .map_err(|e| format!("failed to run python3 -m py_compile: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("python-cli py_compile failed: {}", stderr.trim()));
+    }
+    let cli_py = abs_dir.join("cli.py");
+    if !cli_py.is_file() {
+        return Err("missing cli.py in generated python-cli".to_string());
+    }
+    let run_list = Command::new("python3")
+        .arg(&cli_py)
+        .arg("list-commands")
+        .output()
+        .map_err(|e| format!("failed to execute generated python-cli list-commands: {e}"))?;
+    if !run_list.status.success() {
+        let stderr = String::from_utf8_lossy(&run_list.stderr);
+        return Err(format!(
+            "python-cli list-commands failed: {}",
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
 fn check_python_fastapi(dir: &Path) -> Result<(), String> {
     let mut py_files = Vec::new();
     collect_files_with_ext(dir, "py", &mut py_files).map_err(|e| e.to_string())?;
@@ -982,12 +1019,15 @@ for spec in "$@"; do
   cat "/tmp/jl_${id}_${tgt}.log"
 done
 "#;
+    let uid_gid = current_uid_gid();
     let mut cmd = Command::new("docker");
     cmd.args([
         "run",
         "--rm",
         "--network",
         "none",
+        "--user",
+        &uid_gid,
         "-v",
         &format!("{}:/work:ro", abs_root.display()),
         image,
@@ -1126,12 +1166,15 @@ for key in "$@"; do
   fi
 done
 "#;
+    let uid_gid = current_uid_gid();
     let mut cmd = Command::new("docker");
     cmd.args([
         "run",
         "--rm",
         "--network",
         "none",
+        "--user",
+        &uid_gid,
         "-v",
         &format!("{}:/work:ro", abs_root.display()),
         image,
@@ -1804,11 +1847,11 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Python | Target::PythonHttpx | Target::PythonStdlibServer => {
-            let root_pkg = if target == Target::PythonStdlibServer {
-                "openapi_server"
-            } else {
-                "openapi_client"
+        Target::Python | Target::PythonHttpx | Target::PythonStdlibServer | Target::PythonCli => {
+            let root_pkg = match target {
+                Target::PythonStdlibServer => "openapi_server",
+                Target::PythonCli => "openapi_cli",
+                _ => "openapi_client",
             };
             if let Ok(rd) = fs::read_dir(out_dir.join(format!("{root_pkg}/models"))) {
                 for e in rd.flatten() {
@@ -1965,10 +2008,11 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Java | Target::JavaHttpClient | Target::JavaServer => {
+        Target::Java | Target::JavaHttpClient | Target::JavaServer | Target::JavaCli => {
             let sub_pkg = match target {
                 Target::JavaServer => "server",
                 Target::JavaHttpClient => "httpclient",
+                Target::JavaCli => "cli",
                 _ => "client",
             };
             let model_dir = out_dir.join(format!("src/main/java/org/openapitools/{sub_pkg}/model"));
@@ -2247,7 +2291,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-node-cli`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`, `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`, `php-cli`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-node-cli`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `python-cli`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`, `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `java-cli`, `php`, `php-server`, `php-cli`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
@@ -2265,7 +2309,7 @@ fn render_parity_md(report: &ParityReport) -> String {
         report.node_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Python (`python` + `python-httpx` + `python-stdlib-server` + `python-fastapi`, `py_compile` + AST/import + `library=pydantic-v2` + live sync, async & `ThreadingHTTPServer` runtime):** {}\n",
+        "- **Python (`python` + `python-httpx` + `python-stdlib-server` + `python-cli` + `python-fastapi`, `py_compile` + AST/import + `library=pydantic-v2` + live sync, async, `ThreadingHTTPServer` & `argparse`/`urllib` CLI runtime):** {}\n",
         report.python_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
@@ -2273,7 +2317,7 @@ fn render_parity_md(report: &ParityReport) -> String {
         report.go_check_mode
     ));
     md.push_str(&format!(
-        "- **Java 21 (`java` + `java-httpclient` + `java-server`, JDK 21 `HttpClient` async/sync + `HttpServer`):** {}\n",
+        "- **Java 21 (`java` + `java-httpclient` + `java-server` + `java-cli`, JDK 21 `HttpClient` async/sync + `HttpServer` + CLI):** {}\n",
         report.java_check_mode
     ));
     md.push_str(&format!(
@@ -2286,10 +2330,10 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `typescript-node-server` | `typescript-node-cli` | `typescript-mcp-server` | `python` | `python-httpx` | `python-stdlib-server` | `go` | `go-server` | `go-cli` | `rust` | `rust-axum` | `rust-cli` | `rust-mcp-server` | `python-fastapi` | `java` | `java-httpclient` | `java-server` | `php` | `php-server` | `php-cli` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `typescript-node-server` | `typescript-node-cli` | `typescript-mcp-server` | `python` | `python-httpx` | `python-stdlib-server` | `python-cli` | `go` | `go-server` | `go-cli` | `rust` | `rust-axum` | `rust-cli` | `rust-mcp-server` | `python-fastapi` | `java` | `java-httpclient` | `java-server` | `java-cli` | `php` | `php-server` | `php-cli` |\n",
     );
     md.push_str(
-        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
@@ -2306,7 +2350,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
@@ -2322,6 +2366,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("python"),
             cell("python-httpx"),
             cell("python-stdlib-server"),
+            cell("python-cli"),
             cell("go"),
             cell("go-server"),
             cell("go-cli"),
@@ -2333,6 +2378,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("java"),
             cell("java-httpclient"),
             cell("java-server"),
+            cell("java-cli"),
             cell("php"),
             cell("php-server"),
             cell("php-cli"),
@@ -2345,7 +2391,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             report.runtime_tests.iter().filter(|r| r.passed).count(),
             report.runtime_tests.len(),
         ));
-        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `typescript-node-cli`, `python`, `python-httpx` async, `go`, `go-cli` standalone binary, `rust`, `java-httpclient` JDK 21 async/sync, `rust-cli` standalone binary, `php-cli` zero-dep PHP 8.3 CLI) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server or live generated servers; live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`), `typescript-node-server` (zero-dependency Node `node:http`), `php-server` (PHP 8.3 built-in HTTP server), and `python-stdlib-server` (zero-dependency Python 3.12+ `ThreadingHTTPServer`) servers are driven end-to-end by generated cross-language clients; BOTH generated `typescript-mcp-server` and standalone `rust-mcp-server` STDIO MCP JSON-RPC 2.0 AI tool servers (`initialize`, `tools/list`, `tools/call`) are driven live against the generated `rust-axum` server; generated `rust-cli` <-> `rust-axum`, `go-cli` <-> `go-server`, `typescript-node-cli` <-> `typescript-node-server`, AND `php-cli` <-> `php-server` execute full CRUD + 404 non-zero exit flows live; **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
+        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `typescript-node-cli`, `python`, `python-httpx` async, `python-cli` zero-dep argparse+urllib CLI, `go`, `go-cli` standalone binary, `rust`, `java-httpclient` JDK 21 async/sync, `java-cli` zero-dep JDK 21 HttpClient CLI, `rust-cli` standalone binary, `php-cli` zero-dep PHP 8.3 CLI) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server or live generated servers; live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`), `typescript-node-server` (zero-dependency Node `node:http`), `php-server` (PHP 8.3 built-in HTTP server), and `python-stdlib-server` (zero-dependency Python 3.12+ `ThreadingHTTPServer`) servers are driven end-to-end by generated cross-language clients; BOTH generated `typescript-mcp-server` and standalone `rust-mcp-server` STDIO MCP JSON-RPC 2.0 AI tool servers (`initialize`, `tools/list`, `tools/call`) are driven live against the generated `rust-axum` server; generated `rust-cli` <-> `rust-axum`, `go-cli` <-> `go-server`, `typescript-node-cli` <-> `typescript-node-server`, `php-cli` <-> `php-server`, `python-cli` <-> `python-stdlib-server`, AND `java-cli` <-> `java-server` complete Client+Server+CLI live wire verification across all 6 languages; **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -2654,6 +2700,14 @@ fn run_verify(
                     ),
                     Err(e) => (false, "python-stdlib-server ✗".to_string(), e),
                 },
+                Target::PythonCli => match check_python_cli(&out_dir) {
+                    Ok(()) => (
+                        true,
+                        "py_compile + argparse ✓".to_string(),
+                        "ok".to_string(),
+                    ),
+                    Err(e) => (false, "python-cli ✗".to_string(), e),
+                },
                 Target::PythonFastapi => match check_python_fastapi(&out_dir) {
                     Ok(()) => (
                         true,
@@ -2678,7 +2732,7 @@ fn run_verify(
                         }
                     }
                 }
-                Target::Java | Target::JavaHttpClient | Target::JavaServer => {
+                Target::Java | Target::JavaHttpClient | Target::JavaServer | Target::JavaCli => {
                     if local_javac {
                         match check_java_local(&out_dir) {
                             Ok(()) => (true, "javac ✓".to_string(), "ok".to_string()),
@@ -2828,17 +2882,17 @@ fn run_verify(
         }
     }
 
-    // Batch Docker Java 21 `javac` check across all fixtures (`java`, `java-httpclient`, `java-server`) when local `javac` is absent.
+    // Batch Docker Java 21 `javac` check across all fixtures (`java`, `java-httpclient`, `java-server`, `java-cli`) when local `javac` is absent.
     if !local_javac {
         if let Some(ref img) = docker_java_img {
             if !java_entries.is_empty() {
                 println!(
-                    "Running batch `javac` across {} Java 21 packages (java + java-httpclient + java-server) via Docker ({img})...",
+                    "Running batch `javac` across {} Java 21 packages (java + java-httpclient + java-server + java-cli) via Docker ({img})...",
                     java_entries.len()
                 );
                 let docker_java = check_java_batch_docker(&tmp_root, &java_entries, img);
                 for case in &mut cases {
-                    for tgt in ["java", "java-httpclient", "java-server"] {
+                    for tgt in ["java", "java-httpclient", "java-server", "java-cli"] {
                         if let Some(j_res) = case.targets.iter_mut().find(|t| t.target == tgt) {
                             if let Some(verdict) =
                                 docker_java.get(&(case.id.clone(), tgt.to_string()))
@@ -2936,7 +2990,7 @@ fn run_verify(
     let runtime_tests = if skip_runtime {
         Vec::new()
     } else {
-        println!("Running live runtime contract & client<->server interop tests (19 suites: TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go, typescript-node-server<->Python-httpx+Go+Rust, php-server<->TS+Python-httpx, typescript-mcp-server<->rust-axum, java-httpclient<->java-server+go-server, python-stdlib-server<->java-httpclient+TS+Go, rust-cli<->rust-axum, rust-mcp-server<->rust-axum, go-cli<->go-server, typescript-node-cli<->typescript-node-server, php-cli<->php-server)...");
+        println!("Running live runtime contract & client<->server interop tests (21 suites: TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go, typescript-node-server<->Python-httpx+Go+Rust, php-server<->TS+Python-httpx, typescript-mcp-server<->rust-axum, java-httpclient<->java-server+go-server, python-stdlib-server<->java-httpclient+TS+Go, rust-cli<->rust-axum, rust-mcp-server<->rust-axum, go-cli<->go-server, typescript-node-cli<->typescript-node-server, php-cli<->php-server, python-cli<->python-stdlib-server, java-cli<->java-server)...");
         let res = run_runtime_contract_suite(
             tsc_bin.as_deref(),
             local_go,
@@ -2990,12 +3044,14 @@ fn run_verify(
                         | Target::TypescriptMcpServer
                         | Target::PythonHttpx
                         | Target::PythonStdlibServer
+                        | Target::PythonCli
                         | Target::GoServer
                         | Target::GoCli
                         | Target::RustCli
                         | Target::RustMcpServer
                         | Target::JavaHttpClient
                         | Target::JavaServer
+                        | Target::JavaCli
                         | Target::PhpServer
                         | Target::PhpCli
                 ) {
@@ -3158,12 +3214,14 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
                         | Target::TypescriptMcpServer
                         | Target::PythonHttpx
                         | Target::PythonStdlibServer
+                        | Target::PythonCli
                         | Target::GoServer
                         | Target::GoCli
                         | Target::RustCli
                         | Target::RustMcpServer
                         | Target::JavaHttpClient
                         | Target::JavaServer
+                        | Target::JavaCli
                         | Target::PhpServer
                         | Target::PhpCli
                 ) {

@@ -804,6 +804,16 @@ pub fn run_runtime_contract_suite(
         docker_php_img,
     ));
 
+    // 20. Generated `python-cli` (zero-dep argparse + urllib.request CLI) <-> live generated `python-stdlib-server` (`ThreadingHTTPServer`)!
+    results.push(run_python_cli_python_stdlib_server_live(&tmp_root));
+
+    // 21. Generated `java-cli` (zero-dep JDK 21 java.net.http.HttpClient CLI) <-> live generated `java-server` (JDK 21 `HttpServer`)!
+    results.push(run_java_cli_java_server_live(
+        &tmp_root,
+        local_javac,
+        docker_java_img,
+    ));
+
     results
 }
 
@@ -11792,5 +11802,1054 @@ fn collect_files_with_ext_rt(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
                 out.push(p);
             }
         }
+    }
+}
+
+/// Suite 20: Generated `python-cli` (zero-dep Python 3.12+ `argparse` + `urllib.request` CLI) <->
+/// live generated `python-stdlib-server` (`http.server.ThreadingHTTPServer`).
+fn run_python_cli_python_stdlib_server_live(tmp_root: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-python-cli<->python-stdlib-server".to_string();
+    let target_label = "python-cli<->python-stdlib-server".to_string();
+
+    let base_dir = tmp_root.join("interop-python-cli-server");
+    let _ = fs::remove_dir_all(&base_dir);
+    if let Err(e) = fs::create_dir_all(&base_dir) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to create working directory: {e}"),
+        };
+    }
+    let abs_base_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&base_dir))
+            .unwrap_or_else(|_| base_dir.clone())
+    });
+
+    let py_srv_dir = abs_base_dir.join("py-server");
+    let py_cli_dir = abs_base_dir.join("py-cli");
+    let default_opts = GeneratorOptions::default();
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::PythonStdlibServer,
+        &default_opts,
+        &py_srv_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::PythonCli,
+            &default_opts,
+            &py_cli_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    let py_server_main = r#"from __future__ import annotations
+import sys
+import threading
+
+sys.path.insert(0, sys.argv[1])
+
+from openapi_server import (
+    HttpError,
+    NewPet,
+    NotFoundError,
+    Order,
+    Pet,
+    PetApiHandler,
+    PetStatus,
+    PetStatusUpdate,
+    Response,
+    StoreApiHandler,
+    build_router,
+    create_server,
+)
+
+
+class InMemoryPetstore(PetApiHandler, StoreApiHandler):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_pet_id = 0
+        self._next_order_id = 0
+        self._pets: dict[int, Pet] = {}
+        self._orders: dict[int, Order] = {}
+
+    def list_pets(self, limit=None, status=None, x_request_id=None):
+        with self._lock:
+            pets = [self._pets[k] for k in sorted(self._pets.keys())]
+            if status:
+                allowed = {s.value if hasattr(s, "value") else str(s) for s in status}
+                pets = [
+                    p
+                    for p in pets
+                    if p.status is not None
+                    and (p.status.value if hasattr(p.status, "value") else str(p.status))
+                    in allowed
+                ]
+            if limit is not None and limit >= 0:
+                pets = pets[:limit]
+            return pets
+
+    def create_pet(self, new_pet: NewPet):
+        with self._lock:
+            self._next_pet_id += 1
+            pid = self._next_pet_id
+            pet = Pet(
+                id=pid,
+                name=new_pet.name,
+                photo_urls=list(new_pet.photo_urls) if new_pet.photo_urls is not None else [],
+                category=new_pet.category,
+                tags=new_pet.tags,
+                status=new_pet.status if new_pet.status is not None else PetStatus.AVAILABLE,
+            )
+            self._pets[pid] = pet
+            return Response.json(pet, status=201)
+
+    def get_pet_by_id(self, pet_id: int):
+        with self._lock:
+            pet = self._pets.get(pet_id)
+            if pet is None:
+                raise NotFoundError(f"pet {pet_id} not found")
+            return pet
+
+    def replace_pet(self, pet_id: int, new_pet: NewPet):
+        with self._lock:
+            if pet_id not in self._pets:
+                raise NotFoundError(f"pet {pet_id} not found")
+            pet = Pet(
+                id=pet_id,
+                name=new_pet.name,
+                photo_urls=list(new_pet.photo_urls) if new_pet.photo_urls is not None else [],
+                category=new_pet.category,
+                tags=new_pet.tags,
+                status=new_pet.status if new_pet.status is not None else PetStatus.AVAILABLE,
+            )
+            self._pets[pet_id] = pet
+            return pet
+
+    def update_pet_status(self, pet_id: int, if_match: str, pet_status_update: PetStatusUpdate):
+        if not if_match:
+            raise HttpError(400, "missing If-Match header", code="bad_request")
+        with self._lock:
+            pet = self._pets.get(pet_id)
+            if pet is None:
+                raise NotFoundError(f"pet {pet_id} not found")
+            pet.status = pet_status_update.status
+            return pet
+
+    def delete_pet(self, pet_id: int, hard=None):
+        with self._lock:
+            if pet_id not in self._pets:
+                raise NotFoundError(f"pet {pet_id} not found")
+            del self._pets[pet_id]
+            return Response.no_content()
+
+    def get_inventory(self):
+        with self._lock:
+            counts: dict[str, int] = {}
+            for p in self._pets.values():
+                if p.status is not None:
+                    key = p.status.value if hasattr(p.status, "value") else str(p.status)
+                    counts[key] = counts.get(key, 0) + 1
+            return counts
+
+    def place_order(self, order: Order):
+        with self._lock:
+            self._next_order_id += 1
+            oid = order.id if order.id else self._next_order_id
+            saved = Order(
+                id=oid,
+                pet_id=order.pet_id,
+                quantity=order.quantity,
+                status=order.status,
+                complete=order.complete if order.complete is not None else True,
+                ship_date=order.ship_date,
+            )
+            self._orders[oid] = saved
+            return saved
+
+
+store = InMemoryPetstore()
+router = build_router(pet=store, store=store)
+server = create_server(router, host="127.0.0.1", port=0, quiet=True)
+print(f"PORT={server.port}", flush=True)
+try:
+    server.serve_forever()
+except KeyboardInterrupt:
+    pass
+finally:
+    server.server_close()
+"#;
+
+    let srv_script = abs_base_dir.join("run_py_server.py");
+    if let Err(e) = fs::write(&srv_script, py_server_main) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write run_py_server.py: {e}"),
+        };
+    }
+
+    let abs_srv_script = fs::canonicalize(&srv_script).unwrap_or_else(|_| srv_script.clone());
+    let abs_srv_dir = fs::canonicalize(&py_srv_dir).unwrap_or_else(|_| py_srv_dir.clone());
+    let abs_cli_py =
+        fs::canonicalize(py_cli_dir.join("cli.py")).unwrap_or_else(|_| py_cli_dir.join("cli.py"));
+
+    let mut srv_child = match Command::new("python3")
+        .arg(&abs_srv_script)
+        .arg(&abs_srv_dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn python-stdlib-server: {e}"),
+            };
+        }
+    };
+
+    let mut bound_port: Option<u16> = None;
+    if let Some(stdout) = srv_child.stdout.take() {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_ok() {
+            if let Some(p) = line.trim().strip_prefix("PORT=") {
+                bound_port = p.parse::<u16>().ok();
+            }
+        }
+    }
+    let Some(port) = bound_port else {
+        let _ = srv_child.kill();
+        let _ = srv_child.wait();
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "python-stdlib-server did not emit PORT=<n>".to_string(),
+        };
+    };
+
+    let base_url = format!("http://127.0.0.1:{port}");
+    let run_cli = |args: &[&str]| -> Result<(i32, String, String), String> {
+        let out = Command::new("python3")
+            .arg(&abs_cli_py)
+            .args(args)
+            .output()
+            .map_err(|e| {
+                format!(
+                    "failed to invoke python-cli ({}): {e}",
+                    abs_cli_py.display()
+                )
+            })?;
+        Ok((
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    };
+
+    let res: Result<usize, String> = (|| {
+        // 0. --help lists generated subcommands
+        let (code, stdout, stderr) = run_cli(&["--help"])?;
+        if code != 0 || !stdout.contains("create-pet") || !stdout.contains("list-pets") {
+            return Err(format!(
+                "--help failed (code={code}): stdout={stdout} stderr={stderr}"
+            ));
+        }
+
+        // 1. create-pet #1 (PyCliOtter, available) with --bearer-token
+        let (code, stdout, stderr) = run_cli(&[
+            "create-pet",
+            "--base-url",
+            &base_url,
+            "--bearer-token",
+            "py-cli-bearer-token",
+            "--body-json",
+            r#"{"name":"PyCliOtter","photoUrls":["https://img.example.com/otter.png"],"status":"available"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #1 failed (code={code}): {stderr}"));
+        }
+        let p1: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #1 non-JSON stdout: {e} ({stdout})"))?;
+        if p1["id"].as_i64() != Some(1)
+            || p1["name"].as_str() != Some("PyCliOtter")
+            || !stdout.contains('\n')
+        {
+            return Err(format!("create-pet #1 unexpected pretty JSON: {stdout}"));
+        }
+
+        // 2. create-pet #2 (PyCliLynx, pending) with --api-key (global flags BEFORE subcommand)
+        let (code, stdout, stderr) = run_cli(&[
+            "--base-url",
+            &base_url,
+            "--api-key",
+            "py-cli-api-key",
+            "create-pet",
+            "--body-json",
+            r#"{"name":"PyCliLynx","photoUrls":["https://img.example.com/lynx.png"],"status":"pending"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #2 failed (code={code}): {stderr}"));
+        }
+        let p2: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #2 non-JSON stdout: {e}"))?;
+        if p2["id"].as_i64() != Some(2) || p2["name"].as_str() != Some("PyCliLynx") {
+            return Err(format!("create-pet #2 unexpected payload: {stdout}"));
+        }
+
+        // 3. list-pets --query-limit 10 -> 2 pets
+        let (code, stdout, stderr) =
+            run_cli(&["list-pets", "--base-url", &base_url, "--query-limit", "10"])?;
+        if code != 0 {
+            return Err(format!("list-pets failed (code={code}): {stderr}"));
+        }
+        let all: Vec<Value> =
+            serde_json::from_str(&stdout).map_err(|e| format!("list-pets non-JSON: {e}"))?;
+        if all.len() != 2 {
+            return Err(format!("expected 2 pets from list-pets, got {}", all.len()));
+        }
+
+        // 4. list-pets --query-status available -> 1 pet (PyCliOtter)
+        let (code, stdout, stderr) = run_cli(&[
+            "list-pets",
+            "--base-url",
+            &base_url,
+            "--query-status",
+            "available",
+        ])?;
+        if code != 0 {
+            return Err(format!("filtered list-pets failed (code={code}): {stderr}"));
+        }
+        let avail: Vec<Value> = serde_json::from_str(&stdout)
+            .map_err(|e| format!("filtered list-pets non-JSON: {e}"))?;
+        if avail.len() != 1 || avail[0]["name"].as_str() != Some("PyCliOtter") {
+            return Err(format!("filtered list-pets unexpected: {stdout}"));
+        }
+
+        // 5. get-pet-by-id --path-pet-id 1 -> PyCliOtter
+        let (code, stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+        ])?;
+        if code != 0 {
+            return Err(format!("get-pet-by-id(1) failed (code={code}): {stderr}"));
+        }
+        let got: Value =
+            serde_json::from_str(&stdout).map_err(|e| format!("get-pet-by-id non-JSON: {e}"))?;
+        if got["name"].as_str() != Some("PyCliOtter") {
+            return Err(format!("get-pet-by-id(1) unexpected: {stdout}"));
+        }
+
+        // 6. update-pet-status --path-pet-id 1 --header-if-match '"etag-py-1"' -> sold
+        let (code, stdout, stderr) = run_cli(&[
+            "update-pet-status",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+            "--header-if-match",
+            "\"etag-py-1\"",
+            "--body-json",
+            r#"{"status":"sold","reason":"adopted via Python CLI"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("update-pet-status failed (code={code}): {stderr}"));
+        }
+        let patched: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("update-pet-status non-JSON: {e}"))?;
+        if patched["status"].as_str() != Some("sold") {
+            return Err(format!("update-pet-status unexpected: {stdout}"));
+        }
+
+        // 7. delete-pet --path-pet-id 2 --query-hard true -> 204 exit 0
+        let (code, _stdout, stderr) = run_cli(&[
+            "delete-pet",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+            "--query-hard",
+            "true",
+        ])?;
+        if code != 0 {
+            return Err(format!("delete-pet(2) failed (code={code}): {stderr}"));
+        }
+
+        // 8. get-pet-by-id --path-pet-id 2 -> 404 non-zero exit code!
+        let (code, _stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+        ])?;
+        if code == 0 || !stderr.contains("404") {
+            return Err(format!(
+                "expected non-zero exit code with HTTP 404 on deleted pet #2, got code={code} stderr={stderr}"
+            ));
+        }
+
+        Ok(8)
+    })();
+
+    let _ = srv_child.kill();
+    let _ = srv_child.wait();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match res {
+        Ok(reqs) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: reqs,
+            elapsed_ms,
+            detail: format!(
+                "{reqs} live CLI->HTTP requests verified: generated zero-dep python-cli (argparse + urllib.request; --help, create-pet x2, list-pets, filtered list-pets, get-pet-by-id, update-pet-status, delete-pet, 404 non-zero exit) <-> live generated python-stdlib-server (ThreadingHTTPServer)"
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("python-cli <-> python-stdlib-server failed: {e}"),
+        },
+    }
+}
+
+/// Suite 21: Generated `java-cli` (zero-dep JDK 21 `java.net.http.HttpClient` CLI) <->
+/// live generated `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`).
+fn run_java_cli_java_server_live(
+    tmp_root: &Path,
+    local_javac: bool,
+    docker_java_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-java-cli<->java-server".to_string();
+    let target_label = "java-cli<->java-server".to_string();
+
+    if !local_javac && docker_java_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "neither local `javac`/`java` nor Docker Java 21 image available".to_string(),
+        };
+    }
+
+    let base_dir = tmp_root.join("interop-java-cli-server");
+    let _ = fs::remove_dir_all(&base_dir);
+    if let Err(e) = fs::create_dir_all(&base_dir) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to create working directory: {e}"),
+        };
+    }
+    let abs_base_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&base_dir))
+            .unwrap_or_else(|_| base_dir.clone())
+    });
+
+    let java_srv_dir = abs_base_dir.join("java-server");
+    let java_cli_dir = abs_base_dir.join("java-cli");
+
+    let srv_opts = GeneratorOptions {
+        package_name: Some("org.interop.javaclisrv".to_string()),
+        ..GeneratorOptions::default()
+    };
+    let cli_opts = GeneratorOptions {
+        package_name: Some("org.interop.javacli".to_string()),
+        ..GeneratorOptions::default()
+    };
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::JavaServer,
+        &srv_opts,
+        &java_srv_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::JavaCli,
+            &cli_opts,
+            &java_cli_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    let java_srv_main = r#"package org.interop.javaclisrv;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+import org.interop.javaclisrv.api.PetApiController;
+import org.interop.javaclisrv.api.PetApiService;
+import org.interop.javaclisrv.api.StoreApiController;
+import org.interop.javaclisrv.api.StoreApiService;
+import org.interop.javaclisrv.model.NewPet;
+import org.interop.javaclisrv.model.Order;
+import org.interop.javaclisrv.model.Pet;
+import org.interop.javaclisrv.model.PetStatus;
+import org.interop.javaclisrv.model.PetStatusUpdate;
+
+public final class Main {
+    private static final class InMemoryPetstore implements PetApiService, StoreApiService {
+        private long nextPetId = 0;
+        private long nextOrderId = 0;
+        private final Map<Long, Pet> pets = new TreeMap<>();
+        private final Map<Long, Order> orders = new TreeMap<>();
+
+        @Override
+        public synchronized ServerResponse<List<Pet>> listPets(
+                Integer limit, List<PetStatus> status, UUID xRequestId, ServerRequest request) {
+            List<Pet> out = new ArrayList<>();
+            for (Pet p : this.pets.values()) {
+                if (status != null && !status.isEmpty()) {
+                    if (p.status() == null || !status.contains(p.status())) {
+                        continue;
+                    }
+                }
+                out.add(p);
+            }
+            if (limit != null && limit < out.size()) {
+                out = new ArrayList<>(out.subList(0, Math.max(0, limit)));
+            }
+            return ServerResponse.ok(out);
+        }
+
+        @Override
+        public synchronized ServerResponse<Pet> createPet(NewPet newPet, ServerRequest request) {
+            long id = ++this.nextPetId;
+            PetStatus st = newPet.status() != null ? newPet.status() : PetStatus.AVAILABLE;
+            List<String> photos = newPet.photoUrls() != null ? newPet.photoUrls() : List.of();
+            Pet pet = new Pet(null, newPet.category(), id, newPet.name(), photos, st, newPet.tags(), null);
+            this.pets.put(id, pet);
+            return ServerResponse.created(pet);
+        }
+
+        @Override
+        public synchronized ServerResponse<Pet> getPetById(Long petId, ServerRequest request) {
+            Pet pet = this.pets.get(petId);
+            if (pet == null) {
+                throw ApiServerException.notFound("pet " + petId + " not found");
+            }
+            return ServerResponse.ok(pet);
+        }
+
+        @Override
+        public synchronized ServerResponse<Pet> replacePet(Long petId, NewPet newPet, ServerRequest request) {
+            if (!this.pets.containsKey(petId)) {
+                throw ApiServerException.notFound("pet " + petId + " not found");
+            }
+            PetStatus st = newPet.status() != null ? newPet.status() : PetStatus.AVAILABLE;
+            List<String> photos = newPet.photoUrls() != null ? newPet.photoUrls() : List.of();
+            Pet pet = new Pet(null, newPet.category(), petId, newPet.name(), photos, st, newPet.tags(), null);
+            this.pets.put(petId, pet);
+            return ServerResponse.ok(pet);
+        }
+
+        @Override
+        public synchronized ServerResponse<Pet> updatePetStatus(
+                Long petId, String ifMatch, PetStatusUpdate body, ServerRequest request) {
+            Pet existing = this.pets.get(petId);
+            if (existing == null) {
+                throw ApiServerException.notFound("pet " + petId + " not found");
+            }
+            Pet updated = new Pet(
+                existing.birthDate(),
+                existing.category(),
+                existing.id(),
+                existing.name(),
+                existing.photoUrls(),
+                body.status(),
+                existing.tags(),
+                existing.weightKg()
+            );
+            this.pets.put(petId, updated);
+            return ServerResponse.ok(updated);
+        }
+
+        @Override
+        public synchronized ServerResponse<Void> deletePet(Long petId, Boolean hard, ServerRequest request) {
+            if (this.pets.remove(petId) == null) {
+                throw ApiServerException.notFound("pet " + petId + " not found");
+            }
+            return ServerResponse.noContent();
+        }
+
+        @Override
+        public synchronized ServerResponse<Map<String, Integer>> getInventory(ServerRequest request) {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            for (Pet p : this.pets.values()) {
+                if (p.status() != null) {
+                    String k = p.status().getValue();
+                    counts.put(k, counts.getOrDefault(k, 0) + 1);
+                }
+            }
+            return ServerResponse.ok(counts);
+        }
+
+        @Override
+        public synchronized ServerResponse<Order> placeOrder(Order order, ServerRequest request) {
+            long id = (order.id() != null && order.id() != 0) ? order.id() : ++this.nextOrderId;
+            Order saved = new Order(
+                order.complete() != null ? order.complete() : Boolean.TRUE,
+                id,
+                order.petId(),
+                order.quantity(),
+                order.shipDate(),
+                order.status()
+            );
+            this.orders.put(id, saved);
+            return ServerResponse.ok(saved);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        InMemoryPetstore impl = new InMemoryPetstore();
+        ApiRouter router = new ApiRouter(
+            new PetApiController(impl),
+            new StoreApiController(impl)
+        );
+        ApiServer server = ApiServer.create("127.0.0.1", 0, router);
+        server.start();
+        System.out.println("PORT=" + server.port());
+        System.out.flush();
+        Thread.sleep(600_000L);
+    }
+}
+"#;
+
+    let srv_main_path = java_srv_dir.join("src/main/java/org/interop/javaclisrv/Main.java");
+    if let Err(e) = fs::write(&srv_main_path, java_srv_main) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write java-server Main.java: {e}"),
+        };
+    }
+
+    let abs_srv_dir = fs::canonicalize(&java_srv_dir).unwrap_or_else(|_| java_srv_dir.clone());
+    let abs_cli_dir = fs::canonicalize(&java_cli_dir).unwrap_or_else(|_| java_cli_dir.clone());
+    let srv_classes = abs_srv_dir.join("classes");
+    let cli_classes = abs_cli_dir.join("classes");
+    let _ = fs::create_dir_all(&srv_classes);
+    let _ = fs::create_dir_all(&cli_classes);
+    let abs_srv_classes = fs::canonicalize(&srv_classes).unwrap_or_else(|_| srv_classes.clone());
+    let abs_cli_classes = fs::canonicalize(&cli_classes).unwrap_or_else(|_| cli_classes.clone());
+
+    let docker_img = docker_java_img.unwrap_or("eclipse-temurin:21-jdk-alpine");
+    let uid_gid = crate::current_uid_gid();
+
+    let compile_java_project = |proj_dir: &Path,
+                                classes_out: &Path,
+                                label: &str|
+     -> Result<(), String> {
+        let out = if local_javac {
+            let mut java_files = Vec::new();
+            collect_files_with_ext_rt(&proj_dir.join("src"), "java", &mut java_files);
+            java_files.sort();
+            Command::new("javac")
+                .args(["-d"])
+                .arg(classes_out)
+                .args(&java_files)
+                .output()
+                .map_err(|e| format!("failed to invoke local javac for {label}: {e}"))?
+        } else {
+            Command::new("docker")
+                .args([
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--user",
+                    &uid_gid,
+                    "-v",
+                    &format!("{}:/work", proj_dir.display()),
+                    docker_img,
+                    "sh",
+                    "-c",
+                    "find /work/src -name '*.java' | sort > /tmp/jsrc.txt && javac -d /work/classes @/tmp/jsrc.txt",
+                ])
+                .output()
+                .map_err(|e| format!("failed to invoke docker javac for {label}: {e}"))?
+        };
+        if out.status.success() {
+            Ok(())
+        } else {
+            let snippet = String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .take(10)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            Err(format!("{label} javac failed: {snippet}"))
+        }
+    };
+
+    if let Err(e) = compile_java_project(&abs_srv_dir, &abs_srv_classes, "java-server")
+        .and_then(|_| compile_java_project(&abs_cli_dir, &abs_cli_classes, "java-cli"))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    let docker_container_name = format!("oapi-java-cli-srv-{}", std::process::id());
+    let mut srv_child = if local_javac {
+        match Command::new("java")
+            .args(["-cp"])
+            .arg(&abs_srv_classes)
+            .arg("org.interop.javaclisrv.Main")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RuntimeTestResult {
+                    suite,
+                    target: target_label,
+                    passed: false,
+                    requests_verified: 0,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    detail: format!("failed to spawn local java-server: {e}"),
+                };
+            }
+        }
+    } else {
+        match Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--name",
+                &docker_container_name,
+                "--network",
+                "host",
+                "--user",
+                &uid_gid,
+                "-v",
+                &format!("{}:/work:ro", abs_srv_dir.display()),
+                docker_img,
+                "java",
+                "-cp",
+                "/work/classes",
+                "org.interop.javaclisrv.Main",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RuntimeTestResult {
+                    suite,
+                    target: target_label,
+                    passed: false,
+                    requests_verified: 0,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    detail: format!("failed to spawn docker java-server: {e}"),
+                };
+            }
+        }
+    };
+
+    let stop_srv = |child: &mut std::process::Child| {
+        if !local_javac {
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &docker_container_name])
+                .output();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+
+    let mut bound_port: Option<u16> = None;
+    if let Some(stdout) = srv_child.stdout.take() {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_ok() {
+            if let Some(p) = line.trim().strip_prefix("PORT=") {
+                bound_port = p.parse::<u16>().ok();
+            }
+        }
+    }
+    let Some(port) = bound_port else {
+        stop_srv(&mut srv_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "java-server did not emit PORT=<n>".to_string(),
+        };
+    };
+
+    let base_url = format!("http://127.0.0.1:{port}");
+    let run_cli = |args: &[&str]| -> Result<(i32, String, String), String> {
+        let out = if local_javac {
+            Command::new("java")
+                .args(["-cp"])
+                .arg(&abs_cli_classes)
+                .arg("org.interop.javacli.Main")
+                .args(args)
+                .output()
+                .map_err(|e| format!("failed to invoke local java-cli: {e}"))?
+        } else {
+            Command::new("docker")
+                .args([
+                    "run",
+                    "--rm",
+                    "--network",
+                    "host",
+                    "--user",
+                    &uid_gid,
+                    "-v",
+                    &format!("{}:/cli:ro", abs_cli_dir.display()),
+                    docker_img,
+                    "java",
+                    "-cp",
+                    "/cli/classes",
+                    "org.interop.javacli.Main",
+                ])
+                .args(args)
+                .output()
+                .map_err(|e| format!("failed to invoke docker java-cli: {e}"))?
+        };
+        Ok((
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    };
+
+    let res: Result<usize, String> = (|| {
+        // 0. --help lists generated subcommands
+        let (code, stdout, stderr) = run_cli(&["--help"])?;
+        if code != 0 || !stdout.contains("create-pet") || !stdout.contains("list-pets") {
+            return Err(format!(
+                "--help failed (code={code}): stdout={stdout} stderr={stderr}"
+            ));
+        }
+
+        // 1. create-pet #1 (JavaDuke, available) with --bearer-token
+        let (code, stdout, stderr) = run_cli(&[
+            "create-pet",
+            "--base-url",
+            &base_url,
+            "--bearer-token",
+            "java-cli-bearer-token",
+            "--body-json",
+            r#"{"name":"JavaDuke","photoUrls":["https://img.example.com/duke.png"],"status":"available"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #1 failed (code={code}): {stderr}"));
+        }
+        let p1: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #1 non-JSON stdout: {e} ({stdout})"))?;
+        if p1["id"].as_i64() != Some(1)
+            || p1["name"].as_str() != Some("JavaDuke")
+            || !stdout.contains('\n')
+        {
+            return Err(format!("create-pet #1 unexpected pretty JSON: {stdout}"));
+        }
+
+        // 2. create-pet #2 (JavaFinch, pending) with --api-key (global flags BEFORE subcommand)
+        let (code, stdout, stderr) = run_cli(&[
+            "--base-url",
+            &base_url,
+            "--api-key",
+            "java-cli-api-key",
+            "create-pet",
+            "--body-json",
+            r#"{"name":"JavaFinch","photoUrls":["https://img.example.com/finch.png"],"status":"pending"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #2 failed (code={code}): {stderr}"));
+        }
+        let p2: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #2 non-JSON stdout: {e}"))?;
+        if p2["id"].as_i64() != Some(2) || p2["name"].as_str() != Some("JavaFinch") {
+            return Err(format!("create-pet #2 unexpected payload: {stdout}"));
+        }
+
+        // 3. list-pets --query-limit 10 -> 2 pets
+        let (code, stdout, stderr) =
+            run_cli(&["list-pets", "--base-url", &base_url, "--query-limit", "10"])?;
+        if code != 0 {
+            return Err(format!("list-pets failed (code={code}): {stderr}"));
+        }
+        let all: Vec<Value> =
+            serde_json::from_str(&stdout).map_err(|e| format!("list-pets non-JSON: {e}"))?;
+        if all.len() != 2 {
+            return Err(format!("expected 2 pets from list-pets, got {}", all.len()));
+        }
+
+        // 4. list-pets --query-status available -> 1 pet (JavaDuke)
+        let (code, stdout, stderr) = run_cli(&[
+            "list-pets",
+            "--base-url",
+            &base_url,
+            "--query-status",
+            "available",
+        ])?;
+        if code != 0 {
+            return Err(format!("filtered list-pets failed (code={code}): {stderr}"));
+        }
+        let avail: Vec<Value> = serde_json::from_str(&stdout)
+            .map_err(|e| format!("filtered list-pets non-JSON: {e}"))?;
+        if avail.len() != 1 || avail[0]["name"].as_str() != Some("JavaDuke") {
+            return Err(format!("filtered list-pets unexpected: {stdout}"));
+        }
+
+        // 5. get-pet-by-id --path-pet-id 1 -> JavaDuke
+        let (code, stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+        ])?;
+        if code != 0 {
+            return Err(format!("get-pet-by-id(1) failed (code={code}): {stderr}"));
+        }
+        let got: Value =
+            serde_json::from_str(&stdout).map_err(|e| format!("get-pet-by-id non-JSON: {e}"))?;
+        if got["name"].as_str() != Some("JavaDuke") {
+            return Err(format!("get-pet-by-id(1) unexpected: {stdout}"));
+        }
+
+        // 6. update-pet-status --path-pet-id 1 --header-if-match '"etag-java-1"' -> sold
+        let (code, stdout, stderr) = run_cli(&[
+            "update-pet-status",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+            "--header-if-match",
+            "\"etag-java-1\"",
+            "--body-json",
+            r#"{"status":"sold","reason":"adopted via Java 21 CLI"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("update-pet-status failed (code={code}): {stderr}"));
+        }
+        let patched: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("update-pet-status non-JSON: {e}"))?;
+        if patched["status"].as_str() != Some("sold") {
+            return Err(format!("update-pet-status unexpected: {stdout}"));
+        }
+
+        // 7. delete-pet --path-pet-id 2 --query-hard true -> 204 exit 0
+        let (code, _stdout, stderr) = run_cli(&[
+            "delete-pet",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+            "--query-hard",
+            "true",
+        ])?;
+        if code != 0 {
+            return Err(format!("delete-pet(2) failed (code={code}): {stderr}"));
+        }
+
+        // 8. get-pet-by-id --path-pet-id 2 -> 404 non-zero exit code!
+        let (code, _stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+        ])?;
+        if code == 0 || !stderr.contains("404") {
+            return Err(format!(
+                "expected non-zero exit code with HTTP 404 on deleted pet #2, got code={code} stderr={stderr}"
+            ));
+        }
+
+        Ok(8)
+    })();
+
+    stop_srv(&mut srv_child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match res {
+        Ok(reqs) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: reqs,
+            elapsed_ms,
+            detail: format!(
+                "{reqs} live CLI->HTTP requests verified: generated zero-dep java-cli (JDK 21 java.net.http.HttpClient; --help, create-pet x2, list-pets, filtered list-pets, get-pet-by-id, update-pet-status, delete-pet, 404 non-zero exit) <-> live generated java-server (JDK 21 HttpServer)"
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("java-cli <-> java-server failed: {e}"),
+        },
     }
 }

@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_twenty_four_targets() {
+fn cli_list_outputs_all_twenty_six_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -20,7 +20,7 @@ fn cli_list_outputs_all_twenty_four_targets() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(lines.len(), 24);
+    assert_eq!(lines.len(), 26);
     assert!(text.contains("typescript-fetch"));
     assert!(text.contains("typescript-axios"));
     assert!(text.contains("typescript-tanstack-query"));
@@ -31,6 +31,7 @@ fn cli_list_outputs_all_twenty_four_targets() {
     assert!(text.contains("python"));
     assert!(text.contains("python-httpx"));
     assert!(text.contains("python-stdlib-server"));
+    assert!(text.contains("python-cli"));
     assert!(text.contains("go"));
     assert!(text.contains("go-server"));
     assert!(text.contains("go-cli"));
@@ -42,6 +43,7 @@ fn cli_list_outputs_all_twenty_four_targets() {
     assert!(text.contains("java"));
     assert!(text.contains("java-httpclient"));
     assert!(text.contains("java-server"));
+    assert!(text.contains("java-cli"));
     assert!(text.contains("php"));
     assert!(text.contains("php-server"));
     assert!(text.contains("php-cli"));
@@ -137,6 +139,7 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
         ("python", "openapi_client/__init__.py"),
         ("python-httpx", "openapi_client/py.typed"),
         ("python-stdlib-server", "openapi_server/server.py"),
+        ("python-cli", "cli.py"),
         ("go", "go.mod"),
         ("go-server", "router.go"),
         ("go-cli", "cmd/openapicli/main.go"),
@@ -154,6 +157,7 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
             "java-server",
             "src/main/java/org/openapitools/server/ApiServer.java",
         ),
+        ("java-cli", "src/main/java/org/openapitools/cli/Main.java"),
         ("php", "composer.json"),
         ("php-server", "lib/Router.php"),
         ("php-cli", "cli.php"),
@@ -711,4 +715,71 @@ paths:
     assert!(out_txt.contains("minLength"), "stdout: {out_txt}");
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cli_mock_positional_spec_port_zero_serves_live_http_and_rfc7807_validation() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpStream;
+    use std::process::Stdio;
+
+    let spec = fixture("69_maritime_ais_port_slots_311.yaml");
+    let mut child = Command::new(bin())
+        .args(["mock", spec.to_str().unwrap(), "--port", "0", "--quiet"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn openapi-generator-rs mock");
+
+    let stdout = child.stdout.take().expect("mock stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut banner = String::new();
+    reader.read_line(&mut banner).expect("read mock banner");
+
+    let addr = banner
+        .split("http://")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .expect("bound host:port in mock banner")
+        .to_string();
+
+    let send_raw = |req: &str| -> String {
+        let mut stream = TcpStream::connect(&addr).expect("connect to live mock server");
+        stream.write_all(req.as_bytes()).expect("write request");
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).expect("read response");
+        resp
+    };
+
+    // 1. Missing Bearer auth -> RFC 7807 401
+    let r401 = send_raw("GET /vessels HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    assert!(r401.starts_with("HTTP/1.1 401 Unauthorized\r\n"), "{r401}");
+    assert!(r401.contains("Content-Type: application/problem+json\r\n"));
+
+    // 2. Valid Bearer auth -> 200 JSON synthesized from schema
+    let r200 = send_raw(
+        "GET /vessels HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer live-tok\r\nConnection: close\r\n\r\n",
+    );
+    assert!(r200.starts_with("HTTP/1.1 200 OK\r\n"), "{r200}");
+    assert!(r200.contains("\"items\""));
+
+    // 3. Missing required JSON-body field -> RFC 7807 400
+    let bad_body = r#"{"imoNumber":"IMO9811000"}"#;
+    let r400 = send_raw(&format!(
+        "POST /ports/NLRTM/slots HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer live-tok\r\nIdempotency-Key: 4e8f3b2a-91d4-4c5e-a12f-8d9e7c6b5a40\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bad_body}",
+        bad_body.len()
+    ));
+    assert!(r400.starts_with("HTTP/1.1 400 Bad Request\r\n"), "{r400}");
+    assert!(r400.contains("Content-Type: application/problem+json\r\n"));
+    assert!(r400.contains("slotId"));
+
+    // 4. Unknown route -> RFC 7807 404
+    let r404 = send_raw(
+        "GET /nope HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer live-tok\r\nConnection: close\r\n\r\n",
+    );
+    assert!(r404.starts_with("HTTP/1.1 404 Not Found\r\n"), "{r404}");
+    assert!(r404.contains("Content-Type: application/problem+json\r\n"));
+
+    let _ = child.kill();
+    let _ = child.wait();
 }

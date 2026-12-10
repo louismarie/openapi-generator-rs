@@ -1,0 +1,576 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Autonomous Drone Airspace UTM Corridor API
+  summary: OpenAPI 3.1.1 Unmanned Traffic Management (UTM) 4D flight corridors, strategic deconfliction, Remote ID telemetry, and dynamic NOTAM geofences.
+  description: Production aviation UTM API featuring OpenAPI 3.1.1 const-discriminated airspace constraints, JSON Schema 2020-12 prefixItems 3D WGS-84 waypoints and altitude bands, nullable type arrays, strategic deconfliction clearances, and conformance alerts.
+  version: 1.4.0
+servers:
+  - url: https://utm.airspace.example.io/v1
+security:
+  - utmOAuth2: [utm:write, utm:read]
+tags:
+  - name: corridors
+  - name: flights
+  - name: geofences
+paths:
+  /corridors:
+    get:
+      tags: [corridors]
+      operationId: listAirspaceCorridors
+      summary: Query active 4D drone flight corridors within a regional FIR sector
+      parameters:
+        - name: firCode
+          in: query
+          schema:
+            type: string
+            example: LFFF
+        - name: activeOnly
+          in: query
+          schema:
+            type: boolean
+            example: true
+      responses:
+        '200':
+          description: List of airspace corridors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CorridorPage'
+        '400':
+          description: Invalid FIR code
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '500':
+          description: Airspace registry internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+    post:
+      tags: [corridors]
+      operationId: publishAirspaceCorridor
+      summary: Publish a new reserved 4D UAS corridor volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCorridorRequest'
+      responses:
+        '201':
+          description: Airspace corridor created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AirspaceCorridor'
+        '409':
+          description: Corridor volume intersects a restricted NOTAM or active corridor
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '500':
+          description: Strategic deconfliction engine error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+  /flights/intents:
+    post:
+      tags: [flights]
+      operationId: submitFlightIntent
+      summary: Submit an operational flight intent for strategic 4D conflict checking
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlightIntentRequest'
+      responses:
+        '201':
+          description: Operational flight intent cleared
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlightIntent'
+        '409':
+          description: Strategic 4D volume conflict detected
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '422':
+          description: Invalid UAS category or missing Remote ID registration
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '503':
+          description: Inter-USS discovery network unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+  /flights/intents/{intentId}:
+    parameters:
+      - name: intentId
+        in: path
+        required: true
+        schema:
+          type: string
+          example: flt_01J9UTM772
+    get:
+      tags: [flights]
+      operationId: getFlightIntent
+      summary: Fetch current conformance state and assigned corridor for a flight intent
+      responses:
+        '200':
+          description: Operational flight intent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlightIntent'
+        '404':
+          description: Flight intent not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+    patch:
+      tags: [flights]
+      operationId: transitionFlightState
+      summary: Transition an active flight intent state (activated, non_conforming, contingent, ended)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FlightStateTransition'
+      responses:
+        '200':
+          description: Updated flight intent state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FlightIntent'
+        '404':
+          description: Flight intent not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '409':
+          description: Illegal state transition
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+  /flights/intents/{intentId}/telemetry:
+    parameters:
+      - name: intentId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [flights]
+      operationId: reportRemoteIdTelemetry
+      summary: Report real-time ASTM F3411 Remote ID 3D position and velocity telemetry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RemoteIdTelemetry'
+      responses:
+        '200':
+          description: Telemetry processed with conformance verdict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConformanceVerdict'
+        '404':
+          description: Unknown flight intent
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '500':
+          description: Conformance monitor internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+  /geofences:
+    get:
+      tags: [geofences]
+      operationId: listAirspaceConstraints
+      summary: List active dynamic geofences, temporary flight restrictions (TFR), and heliport buffers
+      responses:
+        '200':
+          description: Active airspace constraints
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AirspaceConstraint'
+        '400':
+          description: Invalid query
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '500':
+          description: Constraint registry unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+webhooks:
+  conformanceAlert:
+    post:
+      tags: [flights]
+      operationId: onConformanceAlert
+      summary: Real-time alert emitted when a UAS exits its authorized 4D corridor volume
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConformanceAlertEvent'
+      responses:
+        '200':
+          description: Alert acknowledged
+        '400':
+          description: Malformed alert
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+        '500':
+          description: Subscriber error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/UtmProblem'
+components:
+  securitySchemes:
+    utmOAuth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.airspace.example.io/oauth/token
+          scopes:
+            utm:read: Read corridors, flight intents, and geofences
+            utm:write: Publish corridors and submit operational intents
+  schemas:
+    Waypoint3D:
+      type: array
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+        - type: number
+          format: double
+      minItems: 3
+      maxItems: 3
+      example: [48.8566, 2.3522, 110.0]
+    AltitudeBandMeters:
+      type: array
+      prefixItems:
+        - type: integer
+        - type: integer
+      minItems: 2
+      maxItems: 2
+      example: [50, 120]
+    FlightState:
+      type: string
+      enum: [accepted, activated, non_conforming, contingent, ended]
+    CreateCorridorRequest:
+      type: object
+      required: [firCode, name, waypoints, altitudeBandMeters, maxSpeedMps]
+      properties:
+        firCode:
+          type: string
+          example: LFFF
+        name:
+          type: string
+          example: SEINE-MEDICAL-CORRIDOR-01
+        waypoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/Waypoint3D'
+        altitudeBandMeters:
+          $ref: '#/components/schemas/AltitudeBandMeters'
+        maxSpeedMps:
+          type: number
+          format: double
+          example: 24.5
+        bidirectional:
+          type: boolean
+          example: true
+    AirspaceCorridor:
+      type: object
+      required: [corridorId, firCode, name, waypoints, altitudeBandMeters, maxSpeedMps, active, createdAt]
+      properties:
+        corridorId:
+          type: string
+          example: cor_lfff_001
+        firCode:
+          type: string
+        name:
+          type: string
+        waypoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/Waypoint3D'
+        altitudeBandMeters:
+          $ref: '#/components/schemas/AltitudeBandMeters'
+        maxSpeedMps:
+          type: number
+          format: double
+        active:
+          type: boolean
+        deactivatedAt:
+          type: [string, "null"]
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    CorridorPage:
+      type: object
+      required: [corridors, totalCount]
+      properties:
+        corridors:
+          type: array
+          items:
+            $ref: '#/components/schemas/AirspaceCorridor'
+        nextCursor:
+          type: [string, "null"]
+        totalCount:
+          type: integer
+          example: 8
+    FlightIntentRequest:
+      type: object
+      required: [operatorRegistrationId, uasSerialNumber, corridorId, plannedStart, plannedEnd, priority]
+      properties:
+        operatorRegistrationId:
+          type: string
+          example: FRA-OP-99102
+        uasSerialNumber:
+          type: string
+          example: 1581F45TB231200A
+        corridorId:
+          type: string
+          example: cor_lfff_001
+        plannedStart:
+          type: string
+          format: date-time
+        plannedEnd:
+          type: string
+          format: date-time
+        priority:
+          type: string
+          enum: [standard, medical_emergency, public_safety]
+        contingencyPad:
+          $ref: '#/components/schemas/Waypoint3D'
+    FlightIntent:
+      type: object
+      required: [intentId, operatorRegistrationId, uasSerialNumber, corridorId, state, plannedStart, plannedEnd, ovn]
+      properties:
+        intentId:
+          type: string
+          example: flt_01J9UTM772
+        operatorRegistrationId:
+          type: string
+        uasSerialNumber:
+          type: string
+        corridorId:
+          type: string
+        state:
+          $ref: '#/components/schemas/FlightState'
+        plannedStart:
+          type: string
+          format: date-time
+        plannedEnd:
+          type: string
+          format: date-time
+        ovn:
+          type: string
+          example: ovn_44091b
+        lastDeviationMeters:
+          type: [number, "null"]
+          format: double
+    FlightStateTransition:
+      type: object
+      required: [targetState]
+      properties:
+        targetState:
+          $ref: '#/components/schemas/FlightState'
+        reason:
+          type: [string, "null"]
+    RemoteIdTelemetry:
+      type: object
+      required: [position, groundSpeedMps, headingDeg, batteryPct, timestamp]
+      properties:
+        position:
+          $ref: '#/components/schemas/Waypoint3D'
+        groundSpeedMps:
+          type: number
+          format: double
+          example: 18.4
+        headingDeg:
+          type: number
+          format: double
+          example: 132.0
+        batteryPct:
+          type: integer
+          minimum: 0
+          maximum: 100
+          example: 78
+        timestamp:
+          type: string
+          format: date-time
+    ConformanceVerdict:
+      type: object
+      required: [intentId, conforming, horizontalMarginMeters, verticalMarginMeters, evaluatedAt]
+      properties:
+        intentId:
+          type: string
+        conforming:
+          type: boolean
+          example: true
+        horizontalMarginMeters:
+          type: number
+          format: double
+          example: 32.5
+        verticalMarginMeters:
+          type: number
+          format: double
+          example: 14.0
+        advisoryMessage:
+          type: [string, "null"]
+        evaluatedAt:
+          type: string
+          format: date-time
+    AirspaceConstraint:
+      oneOf:
+        - $ref: '#/components/schemas/NotamRestriction'
+        - $ref: '#/components/schemas/HeliportBuffer'
+        - $ref: '#/components/schemas/WeatherCellHazard'
+      discriminator:
+        propertyName: constraintType
+        mapping:
+          notam_tfr: '#/components/schemas/NotamRestriction'
+          heliport_buffer: '#/components/schemas/HeliportBuffer'
+          weather_hazard: '#/components/schemas/WeatherCellHazard'
+    NotamRestriction:
+      type: object
+      required: [constraintType, notamId, center, radiusMeters, altitudeBandMeters, effectiveUntil]
+      properties:
+        constraintType:
+          const: notam_tfr
+        notamId:
+          type: string
+          example: NOTAM-LFFF-2026-884
+        center:
+          $ref: '#/components/schemas/Waypoint3D'
+        radiusMeters:
+          type: integer
+          example: 1500
+        altitudeBandMeters:
+          $ref: '#/components/schemas/AltitudeBandMeters'
+        effectiveUntil:
+          type: string
+          format: date-time
+    HeliportBuffer:
+      type: object
+      required: [constraintType, icaoCode, center, radiusMeters, activeApproach]
+      properties:
+        constraintType:
+          const: heliport_buffer
+        icaoCode:
+          type: string
+          example: LFPI
+        center:
+          $ref: '#/components/schemas/Waypoint3D'
+        radiusMeters:
+          type: integer
+          example: 900
+        activeApproach:
+          type: boolean
+    WeatherCellHazard:
+      type: object
+      required: [constraintType, severity, peakGustMps, center, radiusMeters]
+      properties:
+        constraintType:
+          const: weather_hazard
+        severity:
+          type: string
+          enum: [moderate, severe, extreme]
+        peakGustMps:
+          type: number
+          format: double
+          example: 26.2
+        center:
+          $ref: '#/components/schemas/Waypoint3D'
+        radiusMeters:
+          type: integer
+          example: 3200
+    ConformanceAlertEvent:
+      type: object
+      required: [alertId, intentId, position, breachMeters, detectedAt]
+      properties:
+        alertId:
+          type: string
+          format: uuid
+        intentId:
+          type: string
+        position:
+          $ref: '#/components/schemas/Waypoint3D'
+        breachMeters:
+          type: number
+          format: double
+          example: 19.4
+        detectedAt:
+          type: string
+          format: date-time
+    UtmProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: [string, "null"]
+        instance:
+          type: [string, "null"]

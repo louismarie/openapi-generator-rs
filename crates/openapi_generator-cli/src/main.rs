@@ -31,7 +31,7 @@ enum Command {
         #[arg(short = 'i', long = "input-spec")]
         input: Option<PathBuf>,
 
-        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-node-cli`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`, `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`, `php-cli`).
+        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-node-cli`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `python-cli`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`, `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `java-cli`, `php`, `php-server`, `php-cli`).
         #[arg(short = 'g', long = "generator-name")]
         generator: Option<String>,
 
@@ -223,11 +223,15 @@ enum Command {
         allow_outside_root: bool,
     },
 
-    /// Instant-boot OpenAPI mock HTTP server (Prism-compatible: validates auth/params, synthesizes typed responses, supports `Prefer: code=NNN`).
+    /// Instant-boot schema-driven OpenAPI mock & request-validation HTTP server (`mock <spec.yaml> --port 0`, RFC 7807 `400`/`401`/`404`, `Prefer: code=NNN`).
     Mock {
-        /// Path to the OpenAPI specification file (YAML or JSON; supports Swagger 2.0, OpenAPI 3.0 & 3.1).
+        /// Path to the OpenAPI specification file (positional; YAML or JSON; supports Swagger 2.0, OpenAPI 3.0 & 3.1).
+        #[arg(value_name = "SPEC")]
+        spec: Option<PathBuf>,
+
+        /// Path to the OpenAPI specification file (`-i` / `--input-spec`).
         #[arg(short = 'i', long = "input-spec")]
-        input: PathBuf,
+        input: Option<PathBuf>,
 
         /// Host interface to bind (defaults to 127.0.0.1).
         #[arg(long, default_value = "127.0.0.1")]
@@ -527,17 +531,22 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Mock {
+            spec,
             input,
             host,
             port,
             allow_outside_root,
             quiet,
         } => {
+            let entry = input.or(spec).ok_or_else(|| {
+                "missing input specification — pass `mock <spec> --port 0` or `mock -i <spec>`"
+                    .to_string()
+            })?;
             let load_opts = LoadOptions {
                 allow_outside_root,
                 ..LoadOptions::default()
             };
-            let engine = MockEngine::from_path(&input, &load_opts).map_err(|e| e.to_string())?;
+            let engine = MockEngine::from_path(&entry, &load_opts).map_err(|e| e.to_string())?;
             serve_blocking(engine, &host, port, quiet).map_err(|e| e.to_string())?;
             Ok(ExitCode::SUCCESS)
         }

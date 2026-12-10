@@ -524,6 +524,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
         Target::Python
         | Target::PythonHttpx
         | Target::PythonStdlibServer
+        | Target::PythonCli
         | Target::PythonFastapi => {
             if rel.ends_with("/models/__init__.py") {
                 FileKind::ModelIndex
@@ -569,7 +570,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Java | Target::JavaHttpClient | Target::JavaServer => {
+        Target::Java | Target::JavaHttpClient | Target::JavaServer | Target::JavaCli => {
             if rel.contains("/model/") && rel.ends_with(".java") {
                 FileKind::Model
             } else if rel.contains("/api/") && rel.ends_with(".java") {
@@ -662,6 +663,7 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         | Target::Java
         | Target::JavaHttpClient
         | Target::JavaServer
+        | Target::JavaCli
         | Target::Php
         | Target::PhpServer
         | Target::PhpCli => {
@@ -681,6 +683,7 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         Target::Python
         | Target::PythonHttpx
         | Target::PythonStdlibServer
+        | Target::PythonCli
         | Target::PythonFastapi => {
             let mut out = String::new();
             for line in trimmed.lines() {
@@ -739,6 +742,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         Target::Python
         | Target::PythonHttpx
         | Target::PythonStdlibServer
+        | Target::PythonCli
         | Target::PythonFastapi => {
             const FUTURE: &str = "from __future__ import annotations\n";
             if let Some(pos) = content.find(FUTURE) {
@@ -764,7 +768,8 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         | Target::RustMcpServer
         | Target::Java
         | Target::JavaHttpClient
-        | Target::JavaServer => {
+        | Target::JavaServer
+        | Target::JavaCli => {
             format!("{block}\n{content}")
         }
         Target::Php | Target::PhpServer | Target::PhpCli => {

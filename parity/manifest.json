@@ -13,6 +13,7 @@
     "python",
     "python-httpx",
     "python-stdlib-server",
+    "python-cli",
     "go",
     "go-server",
     "go-cli",
@@ -24,6 +25,7 @@
     "java",
     "java-httpclient",
     "java-server",
+    "java-cli",
     "php",
     "php-server",
     "php-cli"
@@ -436,6 +438,30 @@
       "category": "Global Customs & HS Tariffs 3.1.1",
       "description": "OpenAPI 3.1.1 global customs & HS-10 harmonized tariff classification API with const-discriminated EUR.1/USMCA/RCEP origin certificates, prefixItems weight duty brackets, Incoterms & clearance webhooks",
       "fixture": "fixtures/68_global_customs_tariff_311.yaml"
+    },
+    {
+      "id": "69_maritime_ais_port_slots_311",
+      "category": "Maritime AIS & Port Slots 3.1.1",
+      "description": "OpenAPI 3.1.1 maritime vessel AIS tracking & port berth slot reservation API with prefixItems GeoJSON coordinates & tidal windows, const-discriminated berth services (shore power/bunkering/tug escort), pilotage dispatches & arrival webhooks",
+      "fixture": "fixtures/69_maritime_ais_port_slots_311.yaml"
+    },
+    {
+      "id": "70_drone_utm_airspace_corridors_311",
+      "category": "Drone UTM Airspace Corridors 3.1.1",
+      "description": "OpenAPI 3.1.1 autonomous drone UTM 4D corridor & strategic deconfliction API with prefixItems 3D WGS-84 waypoints & altitude bands, Remote ID telemetry, const-discriminated NOTAM/heliport/weather airspace constraints & conformance webhooks",
+      "fixture": "fixtures/70_drone_utm_airspace_corridors_311.yaml"
+    },
+    {
+      "id": "71_carbon_accounting_scope3_ledger_311",
+      "category": "Carbon Accounting & Scope-3 3.1.1",
+      "description": "OpenAPI 3.1.1 GHG Protocol Scope 1/2/3 carbon ledger API with const-discriminated spend/activity/supplier-specific calculation methodologies, prefixItems fiscal reporting windows, decimal kgCO2e precision, CSRD disclosure snapshots & assurance webhooks",
+      "fixture": "fixtures/71_carbon_accounting_scope3_ledger_311.yaml"
+    },
+    {
+      "id": "72_semiconductor_fab_wafer_yield_311",
+      "category": "Semiconductor Fab Wafer Yield 3.1.1",
+      "description": "OpenAPI 3.1.1 300mm semiconductor fab wafer-map & yield telemetry API with prefixItems die [X, Y] coordinates & spatial bounding boxes, const-discriminated particle/CMP-scratch/litho-CD defect signatures, tool-hold SPC excursions & webhooks",
+      "fixture": "fixtures/72_semiconductor_fab_wafer_yield_311.yaml"
     }
   ]
 }

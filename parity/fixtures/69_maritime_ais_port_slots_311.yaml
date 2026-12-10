@@ -1,0 +1,613 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Maritime Vessel AIS Tracking & Port Slot API
+  summary: OpenAPI 3.1.1 AIS vessel position streaming, berth slot reservations, pilotage dispatches, and port congestion alerts.
+  description: Production maritime logistics API featuring OpenAPI 3.1.1 const-discriminated port service instructions, JSON Schema 2020-12 prefixItems GeoJSON coordinates & tidal draft windows, nullable type arrays, idempotent berth slot bookings, and arrival webhooks.
+  version: 2.1.0
+servers:
+  - url: https://maritime.ports.example.io/v2
+security:
+  - maritimeBearer: []
+tags:
+  - name: vessels
+  - name: port_slots
+  - name: pilotage
+paths:
+  /vessels:
+    get:
+      tags: [vessels]
+      operationId: listTrackedVessels
+      summary: List vessels currently tracked via terrestrial and satellite AIS feeds
+      parameters:
+        - name: portCode
+          in: query
+          schema:
+            type: string
+            example: NLRTM
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/NavigationalStatus'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            example: 50
+      responses:
+        '200':
+          description: Paginated AIS vessel tracks
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VesselPage'
+        '400':
+          description: Invalid filter parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '500':
+          description: AIS aggregator internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+  /vessels/{imoNumber}/ais:
+    parameters:
+      - name: imoNumber
+        in: path
+        required: true
+        schema:
+          type: string
+          example: IMO9811000
+    get:
+      tags: [vessels]
+      operationId: getVesselAisTrack
+      summary: Retrieve latest AIS kinematic vector and predicted port ETA for a vessel
+      responses:
+        '200':
+          description: Latest vessel AIS telemetry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VesselTrack'
+        '404':
+          description: Vessel IMO not found in AIS registry
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '500':
+          description: AIS telemetry service unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+    post:
+      tags: [vessels]
+      operationId: ingestVesselAisPosition
+      summary: Ingest an authenticated AIS Class-A position report from a vessel transponder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AisPositionReport'
+      responses:
+        '202':
+          description: Position report accepted into track store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VesselTrack'
+        '422':
+          description: Invalid coordinates or MMSI mismatch
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '503':
+          description: Satellite ingest pipeline temporarily throttled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+  /ports/{unLocode}/slots:
+    parameters:
+      - name: unLocode
+        in: path
+        required: true
+        schema:
+          type: string
+          example: NLRTM
+    get:
+      tags: [port_slots]
+      operationId: listPortBerthSlots
+      summary: List available and reserved container/bulk berth windows for a UN/LOCODE port
+      parameters:
+        - name: terminalId
+          in: query
+          schema:
+            type: string
+        - name: minDraftMeters
+          in: query
+          schema:
+            type: number
+            format: double
+            example: 14.5
+      responses:
+        '200':
+          description: Berth slot schedule
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BerthSlotPage'
+        '404':
+          description: Unknown port UN/LOCODE
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '500':
+          description: Port community system error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+    post:
+      tags: [port_slots]
+      operationId: reservePortBerthSlot
+      summary: Reserve a timed berth window and port service package for an arriving vessel
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 4e8f3b2a-91d4-4c5e-a12f-8d9e7c6b5a40
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReserveBerthRequest'
+      responses:
+        '201':
+          description: Berth slot reservation confirmed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BerthReservation'
+        '409':
+          description: Requested tidal/berth window conflicts with another vessel
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '422':
+          description: Vessel LOA or draft exceeds berth physical limits
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '500':
+          description: Port scheduling backend error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+  /ports/{unLocode}/slots/{reservationId}:
+    parameters:
+      - name: unLocode
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: reservationId
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      tags: [port_slots]
+      operationId: cancelPortBerthReservation
+      summary: Release a reserved berth slot back to the port pool
+      responses:
+        '204':
+          description: Berth slot reservation released
+        '404':
+          description: Reservation not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '500':
+          description: Internal scheduling error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+  /pilotage/dispatches:
+    post:
+      tags: [pilotage]
+      operationId: dispatchHarborPilot
+      summary: Dispatch a licensed harbor pilot boat or tug escort to a boarding station
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PilotDispatchRequest'
+      responses:
+        '201':
+          description: Pilotage dispatch assigned
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PilotDispatch'
+        '400':
+          description: Invalid boarding station or ETA
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '503':
+          description: Harbor pilot fleet unavailable due to gale closure
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+webhooks:
+  vesselArrivalChanged:
+    post:
+      tags: [vessels]
+      operationId: onVesselArrivalChanged
+      summary: Outbound webhook fired when a vessel ETA shifts beyond port threshold
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VesselArrivalWebhookEvent'
+      responses:
+        '200':
+          description: Webhook acknowledged
+        '400':
+          description: Invalid webhook payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+        '500':
+          description: Subscriber error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/MaritimeProblem'
+components:
+  securitySchemes:
+    maritimeBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    NavigationalStatus:
+      type: string
+      enum:
+        - underway_using_engine
+        - at_anchor
+        - moored
+        - restricted_maneuverability
+        - constrained_by_draught
+    GeoPoint2D:
+      type: array
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+      minItems: 2
+      maxItems: 2
+      example: [4.4777, 51.9244]
+    TidalWindow:
+      type: array
+      prefixItems:
+        - type: string
+          format: date-time
+        - type: string
+          format: date-time
+      minItems: 2
+      maxItems: 2
+    VesselTrack:
+      type: object
+      required: [imoNumber, mmsi, vesselName, status, coordinates, speedOverGroundKnots, courseOverGroundDeg, observedAt]
+      properties:
+        imoNumber:
+          type: string
+          example: IMO9811000
+        mmsi:
+          type: string
+          example: "244660123"
+        vesselName:
+          type: string
+          example: MV NORTH SEA VOYAGER
+        status:
+          $ref: '#/components/schemas/NavigationalStatus'
+        coordinates:
+          $ref: '#/components/schemas/GeoPoint2D'
+        speedOverGroundKnots:
+          type: number
+          format: double
+          example: 14.2
+        courseOverGroundDeg:
+          type: number
+          format: double
+          example: 248.5
+        draughtMeters:
+          type: [number, "null"]
+          format: double
+          example: 13.8
+        destinationUnLocode:
+          type: [string, "null"]
+          example: NLRTM
+        predictedEta:
+          type: [string, "null"]
+          format: date-time
+        observedAt:
+          type: string
+          format: date-time
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    VesselPage:
+      type: object
+      required: [items, totalCount]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/VesselTrack'
+        nextCursor:
+          type: [string, "null"]
+        totalCount:
+          type: integer
+          example: 42
+    AisPositionReport:
+      type: object
+      required: [mmsi, coordinates, speedOverGroundKnots, courseOverGroundDeg, status, observedAt]
+      properties:
+        mmsi:
+          type: string
+          example: "244660123"
+        coordinates:
+          $ref: '#/components/schemas/GeoPoint2D'
+        speedOverGroundKnots:
+          type: number
+          format: double
+          example: 12.6
+        courseOverGroundDeg:
+          type: number
+          format: double
+          example: 91.0
+        status:
+          $ref: '#/components/schemas/NavigationalStatus'
+        draughtMeters:
+          type: [number, "null"]
+          format: double
+        observedAt:
+          type: string
+          format: date-time
+    BerthServiceOrder:
+      oneOf:
+        - $ref: '#/components/schemas/ShorePowerOrder'
+        - $ref: '#/components/schemas/BunkeringOrder'
+        - $ref: '#/components/schemas/TugEscortOrder'
+      discriminator:
+        propertyName: serviceKind
+        mapping:
+          shore_power: '#/components/schemas/ShorePowerOrder'
+          bunkering: '#/components/schemas/BunkeringOrder'
+          tug_escort: '#/components/schemas/TugEscortOrder'
+    ShorePowerOrder:
+      type: object
+      required: [serviceKind, voltageKv, maxMegawatts]
+      properties:
+        serviceKind:
+          const: shore_power
+        voltageKv:
+          type: number
+          format: double
+          example: 6.6
+        maxMegawatts:
+          type: number
+          format: double
+          example: 7.5
+    BunkeringOrder:
+      type: object
+      required: [serviceKind, fuelGrade, metricTons]
+      properties:
+        serviceKind:
+          const: bunkering
+        fuelGrade:
+          type: string
+          enum: [vlsfo, lng, green_methanol, bio_mgo]
+        metricTons:
+          type: number
+          format: double
+          example: 450.0
+    TugEscortOrder:
+      type: object
+      required: [serviceKind, tugCount, bollardPullTons]
+      properties:
+        serviceKind:
+          const: tug_escort
+        tugCount:
+          type: integer
+          minimum: 1
+          example: 2
+        bollardPullTons:
+          type: integer
+          example: 80
+    BerthSlot:
+      type: object
+      required: [slotId, terminalId, berthCode, maxLoaMeters, maxDraftMeters, window, available]
+      properties:
+        slotId:
+          type: string
+          example: slot_nlrtm_euromax_04
+        terminalId:
+          type: string
+          example: EUROMAX
+        berthCode:
+          type: string
+          example: B-04
+        maxLoaMeters:
+          type: number
+          format: double
+          example: 400.0
+        maxDraftMeters:
+          type: number
+          format: double
+          example: 16.5
+        window:
+          $ref: '#/components/schemas/TidalWindow'
+        available:
+          type: boolean
+          example: true
+    BerthSlotPage:
+      type: object
+      required: [unLocode, slots]
+      properties:
+        unLocode:
+          type: string
+          example: NLRTM
+        slots:
+          type: array
+          items:
+            $ref: '#/components/schemas/BerthSlot'
+    ReserveBerthRequest:
+      type: object
+      required: [imoNumber, slotId, vesselLoaMeters, vesselDraftMeters]
+      properties:
+        imoNumber:
+          type: string
+          example: IMO9811000
+        slotId:
+          type: string
+          example: slot_nlrtm_euromax_04
+        vesselLoaMeters:
+          type: number
+          format: double
+          example: 366.0
+        vesselDraftMeters:
+          type: number
+          format: double
+          example: 14.2
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/BerthServiceOrder'
+    BerthReservation:
+      type: object
+      required: [reservationId, unLocode, slotId, imoNumber, state, window, confirmedAt]
+      properties:
+        reservationId:
+          type: string
+          example: res_01J9MARITIME01
+        unLocode:
+          type: string
+          example: NLRTM
+        slotId:
+          type: string
+        imoNumber:
+          type: string
+        state:
+          type: string
+          enum: [confirmed, docked, completed, cancelled]
+        window:
+          $ref: '#/components/schemas/TidalWindow'
+        services:
+          type: array
+          items:
+            $ref: '#/components/schemas/BerthServiceOrder'
+        confirmedAt:
+          type: string
+          format: date-time
+    PilotDispatchRequest:
+      type: object
+      required: [imoNumber, boardingStation, boardingCoordinates, scheduledAt]
+      properties:
+        imoNumber:
+          type: string
+          example: IMO9811000
+        boardingStation:
+          type: string
+          example: MAAS_CENTER
+        boardingCoordinates:
+          $ref: '#/components/schemas/GeoPoint2D'
+        scheduledAt:
+          type: string
+          format: date-time
+        helicopterTransfer:
+          type: boolean
+          example: false
+    PilotDispatch:
+      type: object
+      required: [dispatchId, imoNumber, boardingStation, pilotLicenseId, state, scheduledAt]
+      properties:
+        dispatchId:
+          type: string
+          example: plt_88210
+        imoNumber:
+          type: string
+        boardingStation:
+          type: string
+        pilotLicenseId:
+          type: string
+          example: NL-PLT-442
+        state:
+          type: string
+          enum: [dispatched, en_route, embarked, completed]
+        scheduledAt:
+          type: string
+          format: date-time
+    VesselArrivalWebhookEvent:
+      type: object
+      required: [eventId, imoNumber, unLocode, previousEta, revisedEta, deltaMinutes]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        imoNumber:
+          type: string
+        unLocode:
+          type: string
+        previousEta:
+          type: string
+          format: date-time
+        revisedEta:
+          type: string
+          format: date-time
+        deltaMinutes:
+          type: integer
+          example: 45
+    MaritimeProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: [string, "null"]
+        instance:
+          type: [string, "null"]

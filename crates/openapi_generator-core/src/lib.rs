@@ -6,13 +6,13 @@
 //! Pure Rust OpenAPI 3.0 / 3.1.1 / Swagger 2.0 & Arazzo 1.0.0 engine: YAML/JSON loading,
 //! multi-file and JSON-Pointer `$ref` resolution with cycle detection and path-traversal
 //! sandboxing, a language-neutral IR, OpenAPI & Arazzo validation, breaking-change diffing,
-//! built-in OpenAPI mock server, Spectral-style SARIF 2.1.0 governance linting, and twenty-four
+//! built-in OpenAPI mock server, Spectral-style SARIF 2.1.0 governance linting, and twenty-six
 //! production SDK, CLI, MCP & server generators (`typescript-fetch`, `typescript-axios`,
 //! `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`,
 //! `typescript-node-cli`, `typescript-mcp-server`, `python`, `python-httpx`,
-//! `python-stdlib-server`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`,
-//! `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`,
-//! `php-server`, `php-cli`).
+//! `python-stdlib-server`, `python-cli`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`,
+//! `rust-cli`, `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`,
+//! `java-cli`, `php`, `php-server`, `php-cli`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
@@ -75,6 +75,7 @@ pub enum Target {
     Python,
     PythonHttpx,
     PythonStdlibServer,
+    PythonCli,
     Go,
     GoServer,
     GoCli,
@@ -86,13 +87,14 @@ pub enum Target {
     Java,
     JavaHttpClient,
     JavaServer,
+    JavaCli,
     Php,
     PhpServer,
     PhpCli,
 }
 
 impl Target {
-    pub const ALL: [Target; 24] = [
+    pub const ALL: [Target; 26] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
         Target::TypescriptTanstackQuery,
@@ -103,6 +105,7 @@ impl Target {
         Target::Python,
         Target::PythonHttpx,
         Target::PythonStdlibServer,
+        Target::PythonCli,
         Target::Go,
         Target::GoServer,
         Target::GoCli,
@@ -114,6 +117,7 @@ impl Target {
         Target::Java,
         Target::JavaHttpClient,
         Target::JavaServer,
+        Target::JavaCli,
         Target::Php,
         Target::PhpServer,
         Target::PhpCli,
@@ -131,6 +135,7 @@ impl Target {
             Target::Python => "python",
             Target::PythonHttpx => "python-httpx",
             Target::PythonStdlibServer => "python-stdlib-server",
+            Target::PythonCli => "python-cli",
             Target::Go => "go",
             Target::GoServer => "go-server",
             Target::GoCli => "go-cli",
@@ -142,6 +147,7 @@ impl Target {
             Target::Java => "java",
             Target::JavaHttpClient => "java-httpclient",
             Target::JavaServer => "java-server",
+            Target::JavaCli => "java-cli",
             Target::Php => "php",
             Target::PhpServer => "php-server",
             Target::PhpCli => "php-cli",
@@ -180,6 +186,9 @@ impl Target {
             Target::PythonStdlibServer => {
                 "Zero-dependency Python 3.12+ typed HTTP server stub (ThreadingHTTPServer, regex route dispatcher, @dataclass + TypedDict models, JSON request validation & error responder)"
             }
+            Target::PythonCli => {
+                "Zero-dependency Python 3.12+ CLI client using stdlib argparse + urllib.request (cli.py, subcommand per operationId, auth/param/body flags, pretty JSON stdout & non-zero 4xx/5xx exits)"
+            }
             Target::Go => "Go client with typed structs, enum constants and a net/http transport",
             Target::GoServer => {
                 "Go 1.22+ net/http server with pattern ServeMux router, servicer interfaces, JSON decoder/validator & typed errors"
@@ -210,6 +219,9 @@ impl Target {
             }
             Target::JavaServer => {
                 "Java 21 HTTP server stub using stdlib com.sun.net.httpserver.HttpServer, virtual threads, service interfaces, router & zero-dependency JSON codec"
+            }
+            Target::JavaCli => {
+                "Zero-dependency JDK 21 CLI client using stdlib java.net.http.HttpClient (Main.java, subcommand per operationId, auth/param/body flags, pretty JSON stdout & non-zero 4xx/5xx exits)"
             }
             Target::Php => {
                 "Strict PHP 8.2+ client (declare(strict_types=1)), readonly DTOs, backed enums and typed API clients"
@@ -247,6 +259,7 @@ impl Target {
             | "py-stdlib-server"
             | "python-server"
             | "python-http-server" => Ok(Target::PythonStdlibServer),
+            "python-cli" | "py-cli" | "cli-python" | "cli-py" => Ok(Target::PythonCli),
             "go" | "golang" => Ok(Target::Go),
             "go-server" | "golang-server" | "go-http-server" => Ok(Target::GoServer),
             "go-cli" | "golang-cli" | "cli-go" => Ok(Target::GoCli),
@@ -262,6 +275,7 @@ impl Target {
                 Ok(Target::JavaHttpClient)
             }
             "java-server" | "java21-server" | "java-http-server" => Ok(Target::JavaServer),
+            "java-cli" | "java21-cli" | "cli-java" => Ok(Target::JavaCli),
             "php" | "php8" => Ok(Target::Php),
             "php-server" | "php8-server" | "php-http-server" => Ok(Target::PhpServer),
             "php-cli" | "php8-cli" | "cli-php" => Ok(Target::PhpCli),
@@ -422,6 +436,7 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::Python => codegen::python::generate(ir, opts),
         Target::PythonHttpx => codegen::python_httpx::generate(ir, opts),
         Target::PythonStdlibServer => codegen::python_stdlib_server::generate(ir, opts),
+        Target::PythonCli => codegen::python_cli::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
         Target::GoServer => codegen::go_server::generate(ir, opts),
         Target::GoCli => codegen::go_cli::generate(ir, opts),
@@ -433,6 +448,7 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::Java => codegen::java::generate(ir, opts),
         Target::JavaHttpClient => codegen::java_httpclient::generate(ir, opts),
         Target::JavaServer => codegen::java_server::generate(ir, opts),
+        Target::JavaCli => codegen::java_cli::generate(ir, opts),
         Target::Php => codegen::php::generate(ir, opts),
         Target::PhpServer => codegen::php_server::generate(ir, opts),
         Target::PhpCli => codegen::php_cli::generate(ir, opts),

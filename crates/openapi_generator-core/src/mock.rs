@@ -60,6 +60,24 @@ impl MockResponse {
             body: value.to_string(),
         }
     }
+
+    fn problem(status: u16, code: &str, detail: &str, instance: &str) -> Self {
+        Self {
+            status,
+            content_type: "application/problem+json".to_string(),
+            headers: BTreeMap::new(),
+            body: json!({
+                "type": format!("https://openapi-generator-rs.dev/problems/{code}"),
+                "title": reason_phrase(status),
+                "status": status,
+                "detail": detail,
+                "instance": instance,
+                "error": code,
+                "message": detail
+            })
+            .to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +96,8 @@ struct RouteEntry {
     security_requirements: Vec<Vec<String>>,
     /// Raw OpenAPI `responses` object for this operation (after dereferencing `$ref`s at lookup).
     raw_responses: Map<String, Value>,
+    /// Raw JSON `requestBody` schema (if present) used for required-field & type validation.
+    raw_request_body_schema: Option<Value>,
 }
 
 /// Pure, thread-safe OpenAPI mock request engine.
@@ -118,6 +138,9 @@ impl MockEngine {
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
+            let raw_request_body_schema = raw_op
+                .and_then(|o| o.get("requestBody"))
+                .and_then(|rb| extract_json_request_body_schema(&upgraded, rb));
 
             routes.push(RouteEntry {
                 op: op.clone(),
@@ -125,6 +148,7 @@ impl MockEngine {
                 static_score,
                 security_requirements,
                 raw_responses,
+                raw_request_body_schema,
             });
         }
 
@@ -186,12 +210,11 @@ impl MockEngine {
                     body: String::new(),
                 };
             }
-            return MockResponse::json(
+            return MockResponse::problem(
                 404,
-                &json!({
-                    "error": "not_found",
-                    "message": format!("No matching OpenAPI route for {} {}", method, req.path)
-                }),
+                "not_found",
+                &format!("No matching OpenAPI route for {} {}", method, req.path),
+                &req.path,
             );
         }
 
@@ -209,14 +232,23 @@ impl MockEngine {
                 .iter()
                 .map(|(r, _)| r.op.method.as_str())
                 .collect();
-            let mut resp = MockResponse::json(
-                405,
-                &json!({
+            let detail = format!("Method {} not allowed for {}", method, req.path);
+            let mut resp = MockResponse {
+                status: 405,
+                content_type: "application/problem+json".to_string(),
+                headers: BTreeMap::new(),
+                body: json!({
+                    "type": "https://openapi-generator-rs.dev/problems/method_not_allowed",
+                    "title": reason_phrase(405),
+                    "status": 405,
+                    "detail": detail,
+                    "instance": req.path,
                     "error": "method_not_allowed",
-                    "message": format!("Method {} not allowed for {}", method, req.path),
+                    "message": detail,
                     "allowed": allowed
-                }),
-            );
+                })
+                .to_string(),
+            };
             resp.headers.insert("Allow".to_string(), allowed.join(", "));
             return resp;
         };
@@ -236,7 +268,7 @@ impl MockEngine {
             );
         }
 
-        // 2. Validate required authentication schemes -> 401 Unauthorized.
+        // 2. Validate required authentication schemes -> 401 Unauthorized (RFC 7807).
         if !route.security_requirements.is_empty()
             && !self.is_authorized(
                 &route.security_requirements,
@@ -245,41 +277,51 @@ impl MockEngine {
                 &cookies,
             )
         {
-            return self.build_error_response(
-                route,
+            return MockResponse::problem(
                 401,
                 "unauthorized",
                 "Missing or invalid authentication credentials",
+                &req.path,
             );
         }
 
-        // 3. Validate required parameters (path, query, header, cookie) + scalar types -> 400 Bad Request.
+        // 3. Validate required parameters (path, query, header, cookie) + scalar types -> 400 Bad Request (RFC 7807).
         if let Err(msg) =
             validate_parameters(route, path_params, &query_params, &req.headers, &cookies)
         {
-            return self.build_error_response(route, 400, "bad_request", &msg);
+            return MockResponse::problem(400, "bad_request", &msg, &req.path);
         }
 
-        // 4. Validate required request body -> 400 Bad Request.
+        // 4. Validate required request body + JSON schema required fields/types -> 400 Bad Request (RFC 7807).
         if let Some(body_spec) = &route.op.body {
             if body_spec.required && req.body.trim().is_empty() {
-                return self.build_error_response(
-                    route,
+                return MockResponse::problem(
                     400,
                     "bad_request",
                     "Missing required request body",
+                    &req.path,
                 );
             }
-            if body_spec.kind == BodyKind::Json
-                && !req.body.trim().is_empty()
-                && serde_json::from_str::<Value>(&req.body).is_err()
-            {
-                return self.build_error_response(
-                    route,
-                    400,
-                    "bad_request",
-                    "Invalid JSON request body",
-                );
+            if body_spec.kind == BodyKind::Json && !req.body.trim().is_empty() {
+                let parsed_body = match serde_json::from_str::<Value>(&req.body) {
+                    Ok(v) => v,
+                    Err(_) => {
+                        return MockResponse::problem(
+                            400,
+                            "bad_request",
+                            "Invalid JSON request body",
+                            &req.path,
+                        );
+                    }
+                };
+                if let Some(req_schema) = &route.raw_request_body_schema {
+                    let mut active_refs = BTreeSet::new();
+                    if let Err(msg) =
+                        self.validate_json_body(&parsed_body, req_schema, 0, &mut active_refs)
+                    {
+                        return MockResponse::problem(400, "bad_request", &msg, &req.path);
+                    }
+                }
             }
         }
 
@@ -340,36 +382,190 @@ impl MockEngine {
         false
     }
 
-    fn build_error_response(
+    fn validate_json_body(
         &self,
-        route: &RouteEntry,
-        status: u16,
-        code: &str,
-        message: &str,
-    ) -> MockResponse {
-        let code_str = status.to_string();
-        if let Some(resp_val) = self.find_raw_response(route, &code_str) {
-            if let Some((ct, body)) =
-                self.synthesize_from_response_obj(resp_val, None, &BTreeMap::new(), "")
-            {
-                if !body.is_empty() {
-                    return MockResponse {
-                        status,
-                        content_type: ct,
-                        headers: BTreeMap::new(),
-                        body,
-                    };
+        value: &Value,
+        schema: &Value,
+        depth: usize,
+        active_refs: &mut BTreeSet<String>,
+    ) -> std::result::Result<(), String> {
+        if depth > 12 {
+            return Ok(());
+        }
+
+        if let Some(r) = schema.get("$ref").and_then(Value::as_str) {
+            if !active_refs.insert(r.to_string()) {
+                return Ok(());
+            }
+            let res = match resolve_pointer(&self.doc, r) {
+                Ok(target) => self.validate_json_body(value, target, depth, active_refs),
+                Err(_) => Ok(()),
+            };
+            active_refs.remove(r);
+            return res;
+        }
+
+        if value.is_null() {
+            if is_nullable_schema(schema) || primary_schema_type(schema) == Some("null") {
+                return Ok(());
+            }
+            return Err("expected non-null JSON value".to_string());
+        }
+
+        // Validate allOf branches + merge required/properties
+        if let Some(all_of) = schema.get("allOf").and_then(Value::as_array) {
+            for sub in all_of {
+                self.validate_json_body(value, sub, depth + 1, active_refs)?;
+            }
+        }
+
+        // Validate oneOf / anyOf (accept if any variant validates)
+        for key in ["oneOf", "anyOf"] {
+            if let Some(variants) = schema.get(key).and_then(Value::as_array) {
+                if !variants.is_empty() {
+                    let mut first_err: Option<String> = None;
+                    let mut matched_any = false;
+                    for variant in variants {
+                        match self.validate_json_body(value, variant, depth + 1, active_refs) {
+                            Ok(()) => {
+                                matched_any = true;
+                                break;
+                            }
+                            Err(e) => {
+                                if first_err.is_none() {
+                                    first_err = Some(e);
+                                }
+                            }
+                        }
+                    }
+                    if !matched_any {
+                        if let Some(err) = first_err {
+                            return Err(err);
+                        }
+                    }
                 }
             }
         }
-        MockResponse::json(
-            status,
-            &json!({
-                "error": code,
-                "status": status,
-                "message": message
-            }),
-        )
+
+        if let Some(en) = schema.get("enum").and_then(Value::as_array) {
+            if !en.is_empty() && !en.iter().any(|allowed| allowed == value) {
+                return Err(format!(
+                    "value {value} is not one of the allowed enum values"
+                ));
+            }
+        }
+
+        if let Some(c) = schema.get("const") {
+            if value != c {
+                return Err(format!("value {value} does not match required const {c}"));
+            }
+        }
+
+        let ty = primary_schema_type(schema);
+        match ty {
+            Some("object") => self.validate_json_object(value, schema, depth, active_refs),
+            Some("array") => {
+                let Some(arr) = value.as_array() else {
+                    return Err("expected a JSON array".to_string());
+                };
+                if let Some(items) = schema.get("items") {
+                    for (idx, elem) in arr.iter().enumerate() {
+                        self.validate_json_body(elem, items, depth + 1, active_refs)
+                            .map_err(|e| format!("item [{idx}]: {e}"))?;
+                    }
+                }
+                Ok(())
+            }
+            Some("string") => {
+                if !value.is_string() {
+                    return Err("expected a JSON string".to_string());
+                }
+                Ok(())
+            }
+            Some("integer") => {
+                let is_int = value.as_i64().is_some()
+                    || value.as_u64().is_some()
+                    || value.as_f64().is_some_and(|f| f.fract() == 0.0);
+                if !is_int {
+                    return Err("expected a JSON integer".to_string());
+                }
+                Ok(())
+            }
+            Some("number") => {
+                if !value.is_number() {
+                    return Err("expected a JSON number".to_string());
+                }
+                Ok(())
+            }
+            Some("boolean") => {
+                if !value.is_boolean() {
+                    return Err("expected a JSON boolean".to_string());
+                }
+                Ok(())
+            }
+            _ => {
+                if schema.get("properties").is_some() || schema.get("required").is_some() {
+                    self.validate_json_object(value, schema, depth, active_refs)
+                } else {
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    fn validate_json_object(
+        &self,
+        value: &Value,
+        schema: &Value,
+        depth: usize,
+        active_refs: &mut BTreeSet<String>,
+    ) -> std::result::Result<(), String> {
+        let Some(obj) = value.as_object() else {
+            return Err("request body must be a JSON object".to_string());
+        };
+        let props = schema.get("properties").and_then(Value::as_object);
+
+        if let Some(required) = schema.get("required").and_then(Value::as_array) {
+            for req in required {
+                let Some(field) = req.as_str() else {
+                    continue;
+                };
+                let prop_schema = props
+                    .and_then(|p| p.get(field))
+                    .map(|ps| self.deref_value(ps, 0));
+                if prop_schema
+                    .and_then(|ps| ps.get("readOnly"))
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    continue;
+                }
+                match obj.get(field) {
+                    None => {
+                        return Err(format!("missing required JSON body field '{field}'"));
+                    }
+                    Some(Value::Null) => {
+                        let nullable = prop_schema.is_some_and(is_nullable_schema);
+                        if !nullable {
+                            return Err(format!(
+                                "required JSON body field '{field}' must not be null"
+                            ));
+                        }
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+
+        if let Some(props) = props {
+            for (k, v) in obj {
+                if let Some(prop_schema) = props.get(k) {
+                    self.validate_json_body(v, prop_schema, depth + 1, active_refs)
+                        .map_err(|e| format!("field '{k}': {e}"))?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn build_response_for_status(
@@ -410,13 +606,11 @@ impl MockEngine {
         }
 
         if status >= 400 {
-            return MockResponse::json(
+            return MockResponse::problem(
                 status,
-                &json!({
-                    "error": format!("http_{status}"),
-                    "status": status,
-                    "message": format!("Mock response for HTTP {status}")
-                }),
+                &format!("http_{status}"),
+                &format!("Mock response for HTTP {status}"),
+                &route.op.path,
             );
         }
 
@@ -827,6 +1021,7 @@ pub fn serve_blocking(engine: MockEngine, host: &str, port: u16, quiet: bool) ->
         engine.route_count(),
         boot_ms
     );
+    let _ = std::io::stdout().flush();
 
     let engine = Arc::new(engine);
     for incoming in listener.incoming() {
@@ -934,13 +1129,11 @@ fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
     let request_line = match read_line_bounded(&mut reader, MAX_REQUEST_LINE_BYTES) {
         ReadLineStatus::Eof => return,
         ReadLineStatus::TooLong => {
-            let resp = MockResponse::json(
+            let resp = MockResponse::problem(
                 414,
-                &json!({
-                    "error": "uri_too_long",
-                    "status": 414,
-                    "message": "Request line exceeds maximum allowed length"
-                }),
+                "uri_too_long",
+                "Request line exceeds maximum allowed length",
+                "/",
             );
             write_mock_response(&mut stream, &resp);
             return;
@@ -949,14 +1142,7 @@ fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
     };
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     let (Some(method_raw), Some(raw_target)) = (parts.first(), parts.get(1)) else {
-        let resp = MockResponse::json(
-            400,
-            &json!({
-                "error": "bad_request",
-                "status": 400,
-                "message": "Malformed HTTP request line"
-            }),
-        );
+        let resp = MockResponse::problem(400, "bad_request", "Malformed HTTP request line", "/");
         write_mock_response(&mut stream, &resp);
         return;
     };
@@ -973,13 +1159,11 @@ fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
         let line = match read_line_bounded(&mut reader, MAX_HEADER_LINE_BYTES) {
             ReadLineStatus::Eof => break,
             ReadLineStatus::TooLong => {
-                let resp = MockResponse::json(
+                let resp = MockResponse::problem(
                     431,
-                    &json!({
-                        "error": "request_header_fields_too_large",
-                        "status": 431,
-                        "message": "HTTP header line exceeds maximum allowed length"
-                    }),
+                    "request_header_fields_too_large",
+                    "HTTP header line exceeds maximum allowed length",
+                    &path,
                 );
                 write_mock_response(&mut stream, &resp);
                 return;
@@ -993,13 +1177,11 @@ fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
         header_count += 1;
         total_header_bytes = total_header_bytes.saturating_add(line.len());
         if header_count > MAX_HEADERS_COUNT || total_header_bytes > MAX_HEADERS_TOTAL_BYTES {
-            let resp = MockResponse::json(
+            let resp = MockResponse::problem(
                 431,
-                &json!({
-                    "error": "request_header_fields_too_large",
-                    "status": 431,
-                    "message": "HTTP headers exceed maximum allowed size or count"
-                }),
+                "request_header_fields_too_large",
+                "HTTP headers exceed maximum allowed size or count",
+                &path,
             );
             write_mock_response(&mut stream, &resp);
             return;
@@ -1016,13 +1198,19 @@ fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
         match read_chunked_body(&mut reader) {
             Ok(b) => b,
             Err(status) => {
-                let resp = MockResponse::json(
+                let resp = MockResponse::problem(
                     status,
-                    &json!({
-                        "error": if status == 413 { "payload_too_large" } else { "bad_request" },
-                        "status": status,
-                        "message": if status == 413 { "Chunked request body exceeds limit" } else { "Malformed chunked request body" }
-                    }),
+                    if status == 413 {
+                        "payload_too_large"
+                    } else {
+                        "bad_request"
+                    },
+                    if status == 413 {
+                        "Chunked request body exceeds limit"
+                    } else {
+                        "Malformed chunked request body"
+                    },
+                    &path,
                 );
                 write_mock_response(&mut stream, &resp);
                 return;
@@ -1030,25 +1218,17 @@ fn handle_tcp_stream(mut stream: TcpStream, engine: &MockEngine, quiet: bool) {
         }
     } else if let Some(raw_len) = headers.get("content-length") {
         let Ok(len) = raw_len.trim().parse::<usize>() else {
-            let resp = MockResponse::json(
-                400,
-                &json!({
-                    "error": "bad_request",
-                    "status": 400,
-                    "message": "Invalid Content-Length header"
-                }),
-            );
+            let resp =
+                MockResponse::problem(400, "bad_request", "Invalid Content-Length header", &path);
             write_mock_response(&mut stream, &resp);
             return;
         };
         if len > MAX_BODY_BYTES {
-            let resp = MockResponse::json(
+            let resp = MockResponse::problem(
                 413,
-                &json!({
-                    "error": "payload_too_large",
-                    "status": 413,
-                    "message": format!("Request body of {len} bytes exceeds {MAX_BODY_BYTES}-byte limit")
-                }),
+                "payload_too_large",
+                &format!("Request body of {len} bytes exceeds {MAX_BODY_BYTES}-byte limit"),
+                &path,
             );
             write_mock_response(&mut stream, &resp);
             return;
@@ -1216,6 +1396,25 @@ fn lookup_raw_operation<'a>(doc: &'a Value, path: &str, method: &str) -> Option<
         path_item
     };
     resolved_item.get(method.to_ascii_lowercase())
+}
+
+fn extract_json_request_body_schema(doc: &Value, raw_rb: &Value) -> Option<Value> {
+    let mut cur = raw_rb;
+    for _ in 0..16 {
+        if let Some(r) = cur.get("$ref").and_then(Value::as_str) {
+            cur = resolve_pointer(doc, r).ok()?;
+        } else {
+            break;
+        }
+    }
+    let content = cur.get("content")?.as_object()?;
+    let media = content.get("application/json").or_else(|| {
+        content
+            .iter()
+            .find(|(k, _)| k.to_ascii_lowercase().contains("json"))
+            .map(|(_, v)| v)
+    })?;
+    media.get("schema").cloned()
 }
 
 fn extract_security_requirements(sec: Option<&Value>) -> Vec<Vec<String>> {
@@ -1639,5 +1838,73 @@ mod tests {
             ..MockRequest::default()
         });
         assert_eq!(missing_hdr.status, 400);
+        assert_eq!(missing_hdr.content_type, "application/problem+json");
+        let prob: Value = serde_json::from_str(&missing_hdr.body).unwrap();
+        assert_eq!(prob["status"], 400);
+        assert!(prob["type"].as_str().unwrap().contains("bad_request"));
+        assert!(prob["detail"].as_str().unwrap().contains("Idempotency-Key"));
+    }
+
+    #[test]
+    fn mock_engine_validates_required_json_body_fields_and_serves_rfc7807_live_over_tcp() {
+        let engine = MockEngine::from_doc(&petstore_doc()).unwrap();
+
+        // Missing required JSON body field `name` on POST /pets -> RFC 7807 400
+        let missing_field = engine.handle(&MockRequest {
+            method: "POST".into(),
+            path: "/pets".into(),
+            body: r#"{"status":"available"}"#.into(),
+            ..MockRequest::default()
+        });
+        assert_eq!(missing_field.status, 400);
+        assert_eq!(missing_field.content_type, "application/problem+json");
+        let p400: Value = serde_json::from_str(&missing_field.body).unwrap();
+        assert_eq!(p400["status"], 400);
+        assert_eq!(p400["title"], "Bad Request");
+        assert!(p400["detail"].as_str().unwrap().contains("name"));
+
+        // Unmatched route -> RFC 7807 404
+        let not_found = engine.handle(&MockRequest {
+            method: "GET".into(),
+            path: "/no-such-endpoint".into(),
+            ..MockRequest::default()
+        });
+        assert_eq!(not_found.status, 404);
+        assert_eq!(not_found.content_type, "application/problem+json");
+        let p404: Value = serde_json::from_str(&not_found.body).unwrap();
+        assert_eq!(p404["status"], 404);
+        assert_eq!(p404["title"], "Not Found");
+        assert_eq!(p404["instance"], "/no-such-endpoint");
+
+        // Live loopback TCP roundtrip on ephemeral port 0
+        let server = MockServerHandle::spawn(engine, "127.0.0.1", 0, true).unwrap();
+        let mut stream = TcpStream::connect(server.addr()).unwrap();
+        stream
+            .write_all(b"POST /pets HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
+            .unwrap();
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw).unwrap();
+        assert!(
+            raw.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+            "unexpected TCP response: {raw}"
+        );
+        assert!(raw.contains("Content-Type: application/problem+json\r\n"));
+        assert!(raw.contains("\"status\":400"));
+
+        let mut stream2 = TcpStream::connect(server.addr()).unwrap();
+        let ok_body =
+            r#"{"name":"TcpCat","photoUrls":["https://example.com/c.png"],"status":"available"}"#;
+        let req2 = format!(
+            "POST /pets HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ok_body}",
+            ok_body.len()
+        );
+        stream2.write_all(req2.as_bytes()).unwrap();
+        let mut raw2 = String::new();
+        stream2.read_to_string(&mut raw2).unwrap();
+        assert!(
+            raw2.starts_with("HTTP/1.1 201 Created\r\n"),
+            "unexpected 201 TCP response: {raw2}"
+        );
+        assert!(raw2.contains("\"TcpCat\""));
     }
 }

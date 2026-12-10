@@ -1,0 +1,491 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Semiconductor Fab Wafer-Map & Yield Telemetry API
+  summary: OpenAPI 3.1.1 300mm fab FOUP lot tracking, die-level wafer-map bin ingestion, automated optical/e-beam defect classification, and yield excursion alarms.
+  description: Production semiconductor manufacturing API featuring OpenAPI 3.1.1 const-discriminated inspection defect signatures (particle, scratch, lithography CD drift), JSON Schema 2020-12 prefixItems die [X, Y] coordinates & spatial bounding boxes, nullable inline metrology readings, and excursion webhooks.
+  version: 1.9.0
+servers:
+  - url: https://fab.yield.example.io/v1
+security:
+  - fabBearer: []
+tags:
+  - name: lots
+  - name: wafers
+  - name: excursions
+paths:
+  /lots:
+    get:
+      tags: [lots]
+      operationId: listWaferLots
+      summary: List active FOUP wafer lots across cleanroom process bays
+      parameters:
+        - name: technologyNode
+          in: query
+          schema:
+            type: string
+            example: 3nm_gaa
+        - name: minYieldPct
+          in: query
+          schema:
+            type: number
+            format: double
+            example: 82.5
+      responses:
+        '200':
+          description: Paginated FOUP wafer lots
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WaferLotPage'
+        '400':
+          description: Invalid yield filter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+        '500':
+          description: MES bridge internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+  /lots/{lotId}/wafers/{slotNumber}/map:
+    parameters:
+      - name: lotId
+        in: path
+        required: true
+        schema:
+          type: string
+          example: LOT-2026-W42-009
+      - name: slotNumber
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 25
+          example: 12
+    get:
+      tags: [wafers]
+      operationId: getWaferMap
+      summary: Retrieve die-level bin map, yield summary, and clustered defect signatures for a wafer
+      responses:
+        '200':
+          description: Wafer bin map and defect telemetry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WaferMap'
+        '404':
+          description: Lot or FOUP slot not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+        '500':
+          description: Yield warehouse error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+    put:
+      tags: [wafers]
+      operationId: upsertWaferMap
+      summary: Upload or update wafer sort bin telemetry and optical/e-beam defect classifications
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertWaferMapRequest'
+      responses:
+        '200':
+          description: Wafer map stored and yield recalculated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WaferMap'
+        '422':
+          description: Die coordinate out of 300mm wafer mask bounds
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+        '500':
+          description: Yield ingestion pipeline error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+  /excursions:
+    get:
+      tags: [excursions]
+      operationId: listYieldExcursions
+      summary: List open and acknowledged SPC yield excursion alarms across lithography, etch, and CMP tools
+      parameters:
+        - name: severity
+          in: query
+          schema:
+            $ref: '#/components/schemas/ExcursionSeverity'
+      responses:
+        '200':
+          description: Active SPC yield excursions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/YieldExcursion'
+        '400':
+          description: Invalid severity parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+        '500':
+          description: SPC engine unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+    post:
+      tags: [excursions]
+      operationId: triggerToolHoldExcursion
+      summary: Raise a yield excursion alarm and optionally place an automated MES hold on a chamber tool
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateExcursionRequest'
+      responses:
+        '201':
+          description: Excursion alarm created and tool hold issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/YieldExcursion'
+        '409':
+          description: Active excursion already holds this chamber
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+        '500':
+          description: MES tool-hold gateway error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+webhooks:
+  yieldExcursionDetected:
+    post:
+      tags: [excursions]
+      operationId: onYieldExcursionDetected
+      summary: Outbound webhook fired when wafer sort yield drops below 3-sigma SPC control limit
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/YieldExcursion'
+      responses:
+        '200':
+          description: Excursion webhook acknowledged
+        '400':
+          description: Malformed event
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+        '500':
+          description: Downstream handler error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/FabProblem'
+components:
+  securitySchemes:
+    fabBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    DieCoord:
+      type: array
+      prefixItems:
+        - type: integer
+        - type: integer
+      minItems: 2
+      maxItems: 2
+      example: [14, -7]
+    WaferBoundingBox:
+      type: array
+      prefixItems:
+        - type: integer
+        - type: integer
+        - type: integer
+        - type: integer
+      minItems: 4
+      maxItems: 4
+      example: [-10, -10, 10, 10]
+    ExcursionSeverity:
+      type: string
+      enum: [warning, critical, tool_hold]
+    DieBinResult:
+      type: object
+      required: [coord, binCode, pass]
+      properties:
+        coord:
+          $ref: '#/components/schemas/DieCoord'
+        binCode:
+          type: integer
+          example: 1
+        pass:
+          type: boolean
+          example: true
+        iddqMicroAmps:
+          type: [number, "null"]
+          format: double
+          example: 18.4
+        fmaxGhz:
+          type: [number, "null"]
+          format: double
+          example: 3.85
+    DefectSignature:
+      oneOf:
+        - $ref: '#/components/schemas/ParticleClusterDefect'
+        - $ref: '#/components/schemas/CmpScratchDefect'
+        - $ref: '#/components/schemas/LithoCdDriftDefect'
+      discriminator:
+        propertyName: defectKind
+        mapping:
+          particle_cluster: '#/components/schemas/ParticleClusterDefect'
+          cmp_scratch: '#/components/schemas/CmpScratchDefect'
+          litho_cd_drift: '#/components/schemas/LithoCdDriftDefect'
+    ParticleClusterDefect:
+      type: object
+      required: [defectKind, centerDie, particleCount, medianDiameterNm]
+      properties:
+        defectKind:
+          const: particle_cluster
+        centerDie:
+          $ref: '#/components/schemas/DieCoord'
+        particleCount:
+          type: integer
+          example: 19
+        medianDiameterNm:
+          type: number
+          format: double
+          example: 42.5
+    CmpScratchDefect:
+      type: object
+      required: [defectKind, boundingBox, lengthMm, slurryToolId]
+      properties:
+        defectKind:
+          const: cmp_scratch
+        boundingBox:
+          $ref: '#/components/schemas/WaferBoundingBox'
+        lengthMm:
+          type: number
+          format: double
+          example: 28.4
+        slurryToolId:
+          type: string
+          example: CMP-BAY3-04
+    LithoCdDriftDefect:
+      type: object
+      required: [defectKind, scannerId, deltaCdNm, focusOffsetNm]
+      properties:
+        defectKind:
+          const: litho_cd_drift
+        scannerId:
+          type: string
+          example: EUV-SCAN-02
+        deltaCdNm:
+          type: number
+          format: double
+          example: 1.85
+        focusOffsetNm:
+          type: number
+          format: double
+          example: -12.0
+    WaferLotSummary:
+      type: object
+      required: [lotId, productCode, technologyNode, waferCount, meanYieldPct, currentBay, updatedAt]
+      properties:
+        lotId:
+          type: string
+          example: LOT-2026-W42-009
+        productCode:
+          type: string
+          example: NPU-GEN4-300
+        technologyNode:
+          type: string
+          example: 3nm_gaa
+        waferCount:
+          type: integer
+          example: 25
+        meanYieldPct:
+          type: number
+          format: double
+          example: 88.4
+        currentBay:
+          type: string
+          example: LITHO-BAY-02
+        holdReason:
+          type: [string, "null"]
+        updatedAt:
+          type: string
+          format: date-time
+    WaferLotPage:
+      type: object
+      required: [lots, totalCount]
+      properties:
+        lots:
+          type: array
+          items:
+            $ref: '#/components/schemas/WaferLotSummary'
+        nextCursor:
+          type: [string, "null"]
+        totalCount:
+          type: integer
+          example: 16
+    UpsertWaferMapRequest:
+      type: object
+      required: [waferDiameterMm, totalDies, goodDies, dies, testedAt]
+      properties:
+        waferDiameterMm:
+          type: integer
+          example: 300
+        totalDies:
+          type: integer
+          example: 640
+        goodDies:
+          type: integer
+          example: 572
+        dies:
+          type: array
+          items:
+            $ref: '#/components/schemas/DieBinResult'
+        defects:
+          type: array
+          items:
+            $ref: '#/components/schemas/DefectSignature'
+        binHistogram:
+          type: object
+          additionalProperties:
+            type: integer
+        testedAt:
+          type: string
+          format: date-time
+    WaferMap:
+      type: object
+      required: [lotId, slotNumber, waferDiameterMm, totalDies, goodDies, yieldPct, dies, testedAt]
+      properties:
+        lotId:
+          type: string
+        slotNumber:
+          type: integer
+        waferDiameterMm:
+          type: integer
+        totalDies:
+          type: integer
+        goodDies:
+          type: integer
+        yieldPct:
+          type: number
+          format: double
+          example: 89.38
+        dies:
+          type: array
+          items:
+            $ref: '#/components/schemas/DieBinResult'
+        defects:
+          type: array
+          items:
+            $ref: '#/components/schemas/DefectSignature'
+        binHistogram:
+          type: object
+          additionalProperties:
+            type: integer
+        testedAt:
+          type: string
+          format: date-time
+    CreateExcursionRequest:
+      type: object
+      required: [lotId, toolId, severity, observedYieldPct, controlLimitPct, signature]
+      properties:
+        lotId:
+          type: string
+          example: LOT-2026-W42-009
+        toolId:
+          type: string
+          example: EUV-SCAN-02
+        severity:
+          $ref: '#/components/schemas/ExcursionSeverity'
+        observedYieldPct:
+          type: number
+          format: double
+          example: 61.2
+        controlLimitPct:
+          type: number
+          format: double
+          example: 84.0
+        signature:
+          $ref: '#/components/schemas/DefectSignature'
+        placeToolHold:
+          type: boolean
+          example: true
+    YieldExcursion:
+      type: object
+      required: [excursionId, lotId, toolId, severity, observedYieldPct, controlLimitPct, toolHeld, signature, detectedAt]
+      properties:
+        excursionId:
+          type: string
+          example: exc_01J9FAB442
+        lotId:
+          type: string
+        toolId:
+          type: string
+        severity:
+          $ref: '#/components/schemas/ExcursionSeverity'
+        observedYieldPct:
+          type: number
+          format: double
+        controlLimitPct:
+          type: number
+          format: double
+        toolHeld:
+          type: boolean
+        signature:
+          $ref: '#/components/schemas/DefectSignature'
+        detectedAt:
+          type: string
+          format: date-time
+        resolvedAt:
+          type: [string, "null"]
+          format: date-time
+    FabProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: [string, "null"]
+        instance:
+          type: [string, "null"]

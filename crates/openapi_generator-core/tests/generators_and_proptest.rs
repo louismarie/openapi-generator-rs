@@ -1082,7 +1082,7 @@ fn pass5_openapi31_typescript_zod_and_go_server_targets() {
     );
     assert_eq!(Target::from_name("zod").unwrap(), Target::TypescriptZod);
     assert_eq!(Target::from_name("go-server").unwrap(), Target::GoServer);
-    assert_eq!(Target::ALL.len(), 24);
+    assert_eq!(Target::ALL.len(), 26);
 
     // Fixture 36: OpenAPI 3.1.0 JSON Schema 2020-12 full feature coverage
     let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
@@ -1188,7 +1188,7 @@ fn pass6_python_httpx_java_server_and_fixtures_41_to_45() {
         Target::from_name("java21-server").unwrap(),
         Target::JavaServer
     );
-    assert_eq!(Target::ALL.len(), 24);
+    assert_eq!(Target::ALL.len(), 26);
 
     // Verify all 14 targets generate deterministically for fixtures 41..=45
     for rel in [
@@ -1310,7 +1310,7 @@ fn pass7_typescript_node_server_php_server_and_fixtures_46_to_50() {
     );
     assert_eq!(Target::from_name("php-server").unwrap(), Target::PhpServer);
     assert_eq!(Target::from_name("php8-server").unwrap(), Target::PhpServer);
-    assert_eq!(Target::ALL.len(), 24);
+    assert_eq!(Target::ALL.len(), 26);
 
     // Verify all 16 targets generate deterministically for fixtures 46..=50
     for rel in [
@@ -1414,7 +1414,7 @@ fn pass8_typescript_mcp_server_java_httpclient_and_fixtures_51_to_56() {
         Target::from_name("java-native").unwrap(),
         Target::JavaHttpClient
     );
-    assert_eq!(Target::ALL.len(), 24);
+    assert_eq!(Target::ALL.len(), 26);
 
     // Verify all 18 targets generate deterministically for fixtures 51..=56
     for rel in [
@@ -1504,7 +1504,7 @@ fn pass9_python_stdlib_server_rust_cli_and_fixtures_57_to_60() {
     );
     assert_eq!(Target::from_name("rust-cli").unwrap(), Target::RustCli);
     assert_eq!(Target::from_name("rs-cli").unwrap(), Target::RustCli);
-    assert_eq!(Target::ALL.len(), 24);
+    assert_eq!(Target::ALL.len(), 26);
 
     // Verify all 20 targets generate deterministically for fixtures 57..=60
     for rel in [
@@ -1593,7 +1593,7 @@ fn pass10_rust_mcp_server_go_cli_arazzo_and_fixtures_61_to_64() {
     );
     assert_eq!(Target::from_name("go-cli").unwrap(), Target::GoCli);
     assert_eq!(Target::from_name("golang-cli").unwrap(), Target::GoCli);
-    assert_eq!(Target::ALL.len(), 24);
+    assert_eq!(Target::ALL.len(), 26);
 
     // Verify all 22 targets generate deterministically for fixtures 61..=64 (including OpenAPI 3.1.1!)
     for rel in [
@@ -1730,7 +1730,7 @@ fn pass11_ts_node_cli_php_cli_governance_sarif_and_fixtures_65_to_68() {
     );
     assert_eq!(Target::from_name("php-cli").unwrap(), Target::PhpCli);
     assert_eq!(Target::from_name("php8-cli").unwrap(), Target::PhpCli);
-    assert_eq!(Target::ALL.len(), 24);
+    assert_eq!(Target::ALL.len(), 26);
 
     // All 4 new OpenAPI 3.1.1 specs validate cleanly, pass governance lint with 0 findings,
     // and generate deterministically across all 24 targets!
@@ -1958,4 +1958,172 @@ fn pass11_ts_node_cli_php_cli_governance_sarif_and_fixtures_65_to_68() {
     assert!(lrules.contains("operation-unauthenticated-mutation"));
     assert!(lrules.contains("oas3-unused-component"));
     assert!(lrules.contains("schema-example-type"));
+}
+
+#[test]
+fn pass12_python_cli_java_cli_mock_rfc7807_and_fixtures_69_to_72() {
+    use openapi_generator_core::{lint_doc, MockEngine, MockRequest};
+
+    let opts = GeneratorOptions::default();
+
+    // Target parsing + aliases + count (26 targets)
+    assert_eq!(Target::from_name("python-cli").unwrap(), Target::PythonCli);
+    assert_eq!(Target::from_name("py-cli").unwrap(), Target::PythonCli);
+    assert_eq!(Target::from_name("java-cli").unwrap(), Target::JavaCli);
+    assert_eq!(Target::from_name("java21-cli").unwrap(), Target::JavaCli);
+    assert_eq!(Target::ALL.len(), 26);
+
+    // All 4 new OpenAPI 3.1.1 specs validate cleanly, pass governance lint with 0 findings,
+    // and generate deterministically across all 26 targets!
+    for rel in [
+        "69_maritime_ais_port_slots_311.yaml",
+        "70_drone_utm_airspace_corridors_311.yaml",
+        "71_carbon_accounting_scope3_ledger_311.yaml",
+        "72_semiconductor_fab_wafer_yield_311.yaml",
+    ] {
+        let doc = load_fixture(rel);
+        let vreport = validate(&doc);
+        assert!(vreport.is_valid(), "{rel}: {:?}", vreport.errors);
+        let ir = build_ir(&doc).unwrap();
+        assert_eq!(ir.openapi, "3.1.1", "{rel} should preserve OpenAPI 3.1.1");
+
+        let lreport = lint_doc(&doc, rel);
+        assert!(
+            lreport.findings.is_empty(),
+            "{rel} should pass governance lint cleanly, got: {:?}",
+            lreport.findings
+        );
+        let sarif = lreport.to_sarif();
+        assert_eq!(sarif["version"], "2.1.0");
+        assert_eq!(sarif["runs"][0]["results"].as_array().unwrap().len(), 0);
+
+        for target in Target::ALL {
+            let a = generate(&doc, target, &opts).unwrap();
+            let b = generate(&doc, target, &opts).unwrap();
+            assert_eq!(a, b, "non-deterministic output for {rel} / {target}");
+            assert!(!a.files.is_empty());
+        }
+    }
+
+    // Verify python-cli emits zero-dep Python 3.12+ CLI using argparse + urllib.request
+    let f01 = load_fixture("01_petstore_crud.yaml");
+    let py_cli = generate(&f01, Target::PythonCli, &opts).unwrap();
+    let pyproject = py_cli.files.get("pyproject.toml").unwrap();
+    assert!(pyproject.contains("dependencies = []"));
+    assert!(pyproject.contains("requires-python = \">=3.12\""));
+    assert!(py_cli.files.contains_key("cli.py"));
+    let rt_py = py_cli.files.get("openapi_cli/runtime.py").unwrap();
+    assert!(rt_py.contains("import argparse"));
+    assert!(rt_py.contains("import urllib.request"));
+    assert!(rt_py.contains("--base-url"));
+    assert!(rt_py.contains("--bearer-token"));
+    assert!(rt_py.contains("--api-key"));
+    assert!(rt_py.contains("--body-json"));
+    assert!(rt_py.contains("json.dumps(parsed, indent=2"));
+    let pet_py = py_cli
+        .files
+        .get("openapi_cli/apis/pet_commands.py")
+        .unwrap();
+    assert!(pet_py.contains("\"create-pet\""));
+    assert!(pet_py.contains("\"list-pets\""));
+    assert!(pet_py.contains("\"--path-pet-id\""));
+
+    // Verify java-cli emits zero-dep JDK 21 CLI using java.net.http.HttpClient
+    let java_cli = generate(&f01, Target::JavaCli, &opts).unwrap();
+    let pom = java_cli.files.get("pom.xml").unwrap();
+    assert!(pom.contains("<maven.compiler.release>21</maven.compiler.release>"));
+    assert!(pom.contains("<dependencies/>"));
+    assert!(java_cli
+        .files
+        .contains_key("src/main/java/org/openapitools/cli/Main.java"));
+    let rt_java = java_cli
+        .files
+        .get("src/main/java/org/openapitools/cli/CliRuntime.java")
+        .unwrap();
+    assert!(rt_java.contains("java.net.http.HttpClient"));
+    assert!(rt_java.contains("--base-url"));
+    assert!(rt_java.contains("--bearer-token"));
+    assert!(rt_java.contains("--api-key"));
+    assert!(rt_java.contains("--body-json"));
+    let pet_java = java_cli
+        .files
+        .get("src/main/java/org/openapitools/cli/api/PetApiCommands.java")
+        .unwrap();
+    assert!(pet_java.contains("\"create-pet\""));
+    assert!(pet_java.contains("\"list-pets\""));
+    assert!(pet_java.contains("\"--path-pet-id\""));
+
+    // Verify built-in MockEngine RFC 7807 401/400/404 + required JSON-body field validation on fixture 69
+    let f69 = load_fixture("69_maritime_ais_port_slots_311.yaml");
+    let engine = MockEngine::from_doc(&f69).unwrap();
+
+    // 401 Unauthorized without Bearer token
+    let unauth = engine.handle(&MockRequest {
+        method: "GET".into(),
+        path: "/vessels".into(),
+        ..MockRequest::default()
+    });
+    assert_eq!(unauth.status, 401);
+    assert_eq!(unauth.content_type, "application/problem+json");
+    let p401: Value = serde_json::from_str(&unauth.body).unwrap();
+    assert_eq!(p401["status"], 401);
+
+    // 200 OK with Bearer token + deterministic synthesis
+    let mut auth_hdrs = std::collections::BTreeMap::new();
+    auth_hdrs.insert("authorization".into(), "Bearer maritime-tok".into());
+    let ok_a = engine.handle(&MockRequest {
+        method: "GET".into(),
+        path: "/vessels".into(),
+        headers: auth_hdrs.clone(),
+        ..MockRequest::default()
+    });
+    let ok_b = engine.handle(&MockRequest {
+        method: "GET".into(),
+        path: "/vessels".into(),
+        headers: auth_hdrs.clone(),
+        ..MockRequest::default()
+    });
+    assert_eq!(ok_a.status, 200);
+    assert_eq!(ok_a.body, ok_b.body, "mock synthesis must be deterministic");
+    let parsed_vessels: Value = serde_json::from_str(&ok_a.body).unwrap();
+    assert!(parsed_vessels["items"].is_array());
+
+    // 400 RFC 7807 when required JSON body field missing (Idempotency-Key present)
+    let mut post_hdrs = auth_hdrs.clone();
+    post_hdrs.insert(
+        "idempotency-key".into(),
+        "4e8f3b2a-91d4-4c5e-a12f-8d9e7c6b5a40".into(),
+    );
+    let bad_body = engine.handle(&MockRequest {
+        method: "POST".into(),
+        path: "/ports/NLRTM/slots".into(),
+        headers: post_hdrs.clone(),
+        body: r#"{"imoNumber":"IMO9811000"}"#.into(),
+        ..MockRequest::default()
+    });
+    assert_eq!(bad_body.status, 400);
+    assert_eq!(bad_body.content_type, "application/problem+json");
+    let p400: Value = serde_json::from_str(&bad_body.body).unwrap();
+    assert_eq!(p400["status"], 400);
+    assert!(p400["detail"].as_str().unwrap().contains("slotId"));
+
+    // 201 Created when all required JSON body fields are supplied
+    let ok_post = engine.handle(&MockRequest {
+        method: "POST".into(),
+        path: "/ports/NLRTM/slots".into(),
+        headers: post_hdrs,
+        body: r#"{"imoNumber":"IMO9811000","slotId":"slot_01","vesselLoaMeters":366.0,"vesselDraftMeters":14.2}"#.into(),
+        ..MockRequest::default()
+    });
+    assert_eq!(ok_post.status, 201);
+
+    // 404 RFC 7807 on unknown route
+    let not_found = engine.handle(&MockRequest {
+        method: "GET".into(),
+        path: "/unknown/route".into(),
+        headers: auth_hdrs,
+        ..MockRequest::default()
+    });
+    assert_eq!(not_found.status, 404);
+    assert_eq!(not_found.content_type, "application/problem+json");
 }
