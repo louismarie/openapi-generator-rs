@@ -6,10 +6,11 @@
 //! Pure Rust OpenAPI 3.0 / 3.1 / Swagger 2.0 engine: YAML/JSON loading, multi-file and
 //! JSON-Pointer `$ref` resolution with cycle detection and path-traversal sandboxing, a
 //! language-neutral IR, validation, breaking-change diffing, built-in OpenAPI mock server, and
-//! eighteen production SDK & server generators (`typescript-fetch`, `typescript-axios`,
+//! twenty production SDK, CLI & server generators (`typescript-fetch`, `typescript-axios`,
 //! `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`,
-//! `typescript-mcp-server`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`,
-//! `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`).
+//! `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`,
+//! `rust`, `rust-axum`, `rust-cli`, `python-fastapi`, `java`, `java-httpclient`, `java-server`,
+//! `php`, `php-server`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
@@ -60,10 +61,12 @@ pub enum Target {
     TypescriptMcpServer,
     Python,
     PythonHttpx,
+    PythonStdlibServer,
     Go,
     GoServer,
     Rust,
     RustAxum,
+    RustCli,
     PythonFastapi,
     Java,
     JavaHttpClient,
@@ -73,7 +76,7 @@ pub enum Target {
 }
 
 impl Target {
-    pub const ALL: [Target; 18] = [
+    pub const ALL: [Target; 20] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
         Target::TypescriptTanstackQuery,
@@ -82,10 +85,12 @@ impl Target {
         Target::TypescriptMcpServer,
         Target::Python,
         Target::PythonHttpx,
+        Target::PythonStdlibServer,
         Target::Go,
         Target::GoServer,
         Target::Rust,
         Target::RustAxum,
+        Target::RustCli,
         Target::PythonFastapi,
         Target::Java,
         Target::JavaHttpClient,
@@ -104,10 +109,12 @@ impl Target {
             Target::TypescriptMcpServer => "typescript-mcp-server",
             Target::Python => "python",
             Target::PythonHttpx => "python-httpx",
+            Target::PythonStdlibServer => "python-stdlib-server",
             Target::Go => "go",
             Target::GoServer => "go-server",
             Target::Rust => "rust",
             Target::RustAxum => "rust-axum",
+            Target::RustCli => "rust-cli",
             Target::PythonFastapi => "python-fastapi",
             Target::Java => "java",
             Target::JavaHttpClient => "java-httpclient",
@@ -143,6 +150,9 @@ impl Target {
             Target::PythonHttpx => {
                 "Modern Python 3.10+ async SDK (async def, httpx.AsyncClient + offline asyncio fallback, PEP 484/604 hints, Pydantic-v2/dataclass+TypedDict models)"
             }
+            Target::PythonStdlibServer => {
+                "Zero-dependency Python 3.12+ typed HTTP server stub (ThreadingHTTPServer, regex route dispatcher, @dataclass + TypedDict models, JSON request validation & error responder)"
+            }
             Target::Go => "Go client with typed structs, enum constants and a net/http transport",
             Target::GoServer => {
                 "Go 1.22+ net/http server with pattern ServeMux router, servicer interfaces, JSON decoder/validator & typed errors"
@@ -152,6 +162,9 @@ impl Target {
             }
             Target::RustAxum => {
                 "Rust Axum-compatible server stubs with typed traits, extractors, router and zero-unsafe HTTP runtime"
+            }
+            Target::RustCli => {
+                "Standalone zero-extra-dep Rust CLI client for any OpenAPI spec (subcommand per operationId, --base-url/--bearer-token/--api-key/--path-*/--query-*/--body-json, pretty JSON stdout, non-zero exit on 4xx/5xx)"
             }
             Target::PythonFastapi => {
                 "Python FastAPI server stubs with Pydantic v2 models, APIRouter endpoints and abstract service interfaces"
@@ -191,10 +204,15 @@ impl Target {
             }
             "python" | "py" => Ok(Target::Python),
             "python-httpx" | "py-httpx" | "httpx" | "python-async" => Ok(Target::PythonHttpx),
+            "python-stdlib-server"
+            | "py-stdlib-server"
+            | "python-server"
+            | "python-http-server" => Ok(Target::PythonStdlibServer),
             "go" | "golang" => Ok(Target::Go),
             "go-server" | "golang-server" | "go-http-server" => Ok(Target::GoServer),
             "rust" | "rs" => Ok(Target::Rust),
             "rust-axum" | "axum" => Ok(Target::RustAxum),
+            "rust-cli" | "rs-cli" | "cli-rust" => Ok(Target::RustCli),
             "python-fastapi" | "fastapi" => Ok(Target::PythonFastapi),
             "java" | "java21" => Ok(Target::Java),
             "java-httpclient" | "java-native" | "java21-httpclient" | "java-async" => {
@@ -358,10 +376,12 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::TypescriptMcpServer => codegen::typescript_mcp_server::generate(ir, opts),
         Target::Python => codegen::python::generate(ir, opts),
         Target::PythonHttpx => codegen::python_httpx::generate(ir, opts),
+        Target::PythonStdlibServer => codegen::python_stdlib_server::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
         Target::GoServer => codegen::go_server::generate(ir, opts),
         Target::Rust => codegen::rust_client::generate(ir, opts),
         Target::RustAxum => codegen::rust_axum::generate(ir, opts),
+        Target::RustCli => codegen::rust_cli::generate(ir, opts),
         Target::PythonFastapi => codegen::python_fastapi::generate(ir, opts),
         Target::Java => codegen::java::generate(ir, opts),
         Target::JavaHttpClient => codegen::java_httpclient::generate(ir, opts),

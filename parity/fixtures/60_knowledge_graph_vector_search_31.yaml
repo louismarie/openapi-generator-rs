@@ -1,0 +1,381 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Knowledge Graph & Semantic Vector Search API
+  description: OpenAPI 3.1.0 hybrid knowledge-graph and dense vector search platform featuring batch upserts, NDJSON streaming export, and a recursive allOf/oneOf boolean filter AST.
+  version: 1.5.0
+servers:
+  - url: https://graph.semantic.example.io/v1
+security:
+  - graphApiKey: []
+tags:
+  - name: vectors
+  - name: graph
+  - name: search
+paths:
+  /collections/{collectionId}/vectors/batch:
+    parameters:
+      - name: collectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [vectors]
+      operationId: batchUpsertVectors
+      summary: Batch upsert dense embeddings, sparse weights, and entity metadata
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VectorBatchUpsertRequest'
+      responses:
+        '200':
+          description: Batch upsert summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VectorBatchUpsertResult'
+  /collections/{collectionId}/search:
+    parameters:
+      - name: collectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [search]
+      operationId: hybridVectorGraphSearch
+      summary: Execute hybrid semantic vector + recursive boolean AST filter search
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/HybridSearchRequest'
+      responses:
+        '200':
+          description: Ranked search hits with optional graph neighborhood
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HybridSearchResponse'
+  /collections/{collectionId}/export:
+    parameters:
+      - name: collectionId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [vectors]
+      operationId: streamCollectionNdjson
+      summary: Stream collection entities and embeddings as newline-delimited JSON (NDJSON)
+      parameters:
+        - name: includeVectors
+          in: query
+          schema:
+            type: boolean
+        - name: namespace
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: NDJSON stream of serialized vector records
+          content:
+            application/x-ndjson:
+              schema:
+                type: string
+  /graph/entities:
+    post:
+      tags: [graph]
+      operationId: upsertGraphEntity
+      summary: Create or update a typed knowledge graph node
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GraphEntity'
+      responses:
+        '201':
+          description: Entity stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphEntity'
+  /graph/entities/{entityId}/traverse:
+    parameters:
+      - name: entityId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [graph]
+      operationId: traverseKnowledgeGraph
+      summary: Traverse multi-hop graph relations constrained by a recursive filter AST
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GraphTraversalRequest'
+      responses:
+        '200':
+          description: Traversed subgraph
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubgraphResult'
+components:
+  securitySchemes:
+    graphApiKey:
+      type: apiKey
+      in: header
+      name: X-Graph-Api-Key
+  schemas:
+    DistanceMetric:
+      type: string
+      enum: [cosine, dot_product, euclidean]
+    SparseVector:
+      type: object
+      required: [indices, values]
+      properties:
+        indices:
+          type: array
+          items:
+            type: integer
+            format: int32
+        values:
+          type: array
+          items:
+            type: number
+            format: float
+    VectorRecord:
+      type: object
+      required: [id, values]
+      properties:
+        id:
+          type: string
+        namespace:
+          type: [string, 'null']
+        values:
+          type: array
+          items:
+            type: number
+            format: float
+        sparse:
+          $ref: '#/components/schemas/SparseVector'
+        metadata:
+          type: object
+          additionalProperties: true
+    VectorBatchUpsertRequest:
+      type: object
+      required: [records]
+      properties:
+        records:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/VectorRecord'
+        waitForIndex:
+          type: boolean
+    VectorBatchUpsertResult:
+      type: object
+      required: [upsertedCount, failedIds, durationMs]
+      properties:
+        upsertedCount:
+          type: integer
+          format: int32
+        failedIds:
+          type: array
+          items:
+            type: string
+        durationMs:
+          type: number
+          format: double
+    FilterBase:
+      type: object
+      properties:
+        comment:
+          type: [string, 'null']
+    ComparisonOperator:
+      type: string
+      enum: [eq, ne, gt, gte, lt, lte, in, contains]
+    FieldFilterNode:
+      allOf:
+        - $ref: '#/components/schemas/FilterBase'
+        - type: object
+          required: [kind, field, operator, value]
+          properties:
+            kind:
+              const: field
+            field:
+              type: string
+            operator:
+              $ref: '#/components/schemas/ComparisonOperator'
+            value: {}
+    AndFilterNode:
+      allOf:
+        - $ref: '#/components/schemas/FilterBase'
+        - type: object
+          required: [kind, clauses]
+          properties:
+            kind:
+              const: and
+            clauses:
+              type: array
+              items:
+                $ref: '#/components/schemas/FilterExpression'
+    OrFilterNode:
+      allOf:
+        - $ref: '#/components/schemas/FilterBase'
+        - type: object
+          required: [kind, clauses]
+          properties:
+            kind:
+              const: or
+            clauses:
+              type: array
+              items:
+                $ref: '#/components/schemas/FilterExpression'
+    NotFilterNode:
+      allOf:
+        - $ref: '#/components/schemas/FilterBase'
+        - type: object
+          required: [kind, clause]
+          properties:
+            kind:
+              const: not
+            clause:
+              $ref: '#/components/schemas/FilterExpression'
+    FilterExpression:
+      oneOf:
+        - $ref: '#/components/schemas/FieldFilterNode'
+        - $ref: '#/components/schemas/AndFilterNode'
+        - $ref: '#/components/schemas/OrFilterNode'
+        - $ref: '#/components/schemas/NotFilterNode'
+      discriminator:
+        propertyName: kind
+        mapping:
+          field: '#/components/schemas/FieldFilterNode'
+          and: '#/components/schemas/AndFilterNode'
+          or: '#/components/schemas/OrFilterNode'
+          not: '#/components/schemas/NotFilterNode'
+    HybridSearchRequest:
+      type: object
+      required: [topK]
+      properties:
+        queryText:
+          type: [string, 'null']
+        queryVector:
+          type: array
+          items:
+            type: number
+            format: float
+        sparseQuery:
+          $ref: '#/components/schemas/SparseVector'
+        metric:
+          $ref: '#/components/schemas/DistanceMetric'
+        topK:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 1000
+        alpha:
+          type: number
+          format: float
+        filter:
+          $ref: '#/components/schemas/FilterExpression'
+        includeGraphHops:
+          type: integer
+          format: int32
+    SearchHit:
+      type: object
+      required: [id, score]
+      properties:
+        id:
+          type: string
+        score:
+          type: number
+          format: double
+        metadata:
+          type: object
+          additionalProperties: true
+        relatedEntityIds:
+          type: array
+          items:
+            type: string
+    HybridSearchResponse:
+      type: object
+      required: [hits, tookMs]
+      properties:
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchHit'
+        tookMs:
+          type: number
+          format: double
+    GraphEntity:
+      type: object
+      required: [entityId, entityType, label]
+      properties:
+        entityId:
+          type: string
+        entityType:
+          type: string
+        label:
+          type: string
+        properties:
+          type: object
+          additionalProperties: true
+        embeddingRef:
+          type: [string, 'null']
+    GraphEdge:
+      type: object
+      required: [edgeId, sourceId, targetId, relation, weight]
+      properties:
+        edgeId:
+          type: string
+        sourceId:
+          type: string
+        targetId:
+          type: string
+        relation:
+          type: string
+        weight:
+          type: number
+          format: double
+    GraphTraversalRequest:
+      type: object
+      required: [maxDepth]
+      properties:
+        maxDepth:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 8
+        relations:
+          type: array
+          items:
+            type: string
+        nodeFilter:
+          $ref: '#/components/schemas/FilterExpression'
+    SubgraphResult:
+      type: object
+      required: [rootEntityId, entities, edges]
+      properties:
+        rootEntityId:
+          type: string
+        entities:
+          type: array
+          items:
+            $ref: '#/components/schemas/GraphEntity'
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/GraphEdge'

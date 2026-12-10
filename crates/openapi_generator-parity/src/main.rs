@@ -574,6 +574,54 @@ fn check_python_httpx(dir: &Path, ir: &openapi_generator_core::Ir) -> Result<(),
     Ok(())
 }
 
+fn check_python_stdlib_server(dir: &Path) -> Result<(), String> {
+    let mut py_files = Vec::new();
+    collect_files_with_ext(dir, "py", &mut py_files).map_err(|e| e.to_string())?;
+    py_files.sort();
+    if py_files.is_empty() {
+        return Err("no .py files emitted for python-stdlib-server".to_string());
+    }
+    let out = Command::new("python3")
+        .arg("-m")
+        .arg("py_compile")
+        .args(&py_files)
+        .output()
+        .map_err(|e| format!("failed to run python3 -m py_compile: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "python-stdlib-server py_compile failed: {}",
+            stderr.trim()
+        ));
+    }
+    // Verify zero-dependency runtime import and regex router construction across every fixture.
+    let import_script = concat!(
+        "import sys; sys.path.insert(0, sys.argv[1]); ",
+        "import openapi_server as m; ",
+        "assert hasattr(m, 'OpenApiServer'); ",
+        "assert hasattr(m, 'Router'); ",
+        "assert hasattr(m, 'Request'); ",
+        "assert hasattr(m, 'Response'); ",
+        "assert hasattr(m, 'ValidationError'); ",
+        "r = m.build_router(); ",
+        "assert isinstance(r, m.Router)"
+    );
+    let imp = Command::new("python3")
+        .arg("-c")
+        .arg(import_script)
+        .arg(dir)
+        .output()
+        .map_err(|e| format!("failed to import generated python-stdlib-server package: {e}"))?;
+    if !imp.status.success() {
+        let stderr = String::from_utf8_lossy(&imp.stderr);
+        return Err(format!(
+            "python-stdlib-server import failed: {}",
+            stderr.trim()
+        ));
+    }
+    Ok(())
+}
+
 fn check_python_fastapi(dir: &Path) -> Result<(), String> {
     let mut py_files = Vec::new();
     collect_files_with_ext(dir, "py", &mut py_files).map_err(|e| e.to_string())?;
@@ -1755,8 +1803,13 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Python | Target::PythonHttpx => {
-            if let Ok(rd) = fs::read_dir(out_dir.join("openapi_client/models")) {
+        Target::Python | Target::PythonHttpx | Target::PythonStdlibServer => {
+            let root_pkg = if target == Target::PythonStdlibServer {
+                "openapi_server"
+            } else {
+                "openapi_client"
+            };
+            if let Ok(rd) = fs::read_dir(out_dir.join(format!("{root_pkg}/models"))) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
                         if let Some(stem) = name.strip_suffix(".py") {
@@ -1770,7 +1823,7 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                     }
                 }
             }
-            for sub in ["openapi_client/api", "openapi_client/apis"] {
+            for sub in [format!("{root_pkg}/api"), format!("{root_pkg}/apis")] {
                 if let Ok(rd) = fs::read_dir(out_dir.join(sub)) {
                     for e in rd.flatten() {
                         if let Some(name) = e.file_name().to_str() {
@@ -1808,7 +1861,7 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Rust => {
+        Target::Rust | Target::RustCli => {
             if let Ok(rd) = fs::read_dir(out_dir.join("src/models")) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -2193,7 +2246,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-mcp-server`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`, `rust`, `rust-axum`, `rust-cli`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
@@ -2211,7 +2264,7 @@ fn render_parity_md(report: &ParityReport) -> String {
         report.node_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Python (`python` + `python-httpx` + `python-fastapi`, `py_compile` + AST/import + `library=pydantic-v2` + live sync & async runtime):** {}\n",
+        "- **Python (`python` + `python-httpx` + `python-stdlib-server` + `python-fastapi`, `py_compile` + AST/import + `library=pydantic-v2` + live sync, async & `ThreadingHTTPServer` runtime):** {}\n",
         report.python_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
@@ -2227,15 +2280,15 @@ fn render_parity_md(report: &ParityReport) -> String {
         report.php_check_mode
     ));
     md.push_str(&format!(
-        "- **Rust (`rust` + `rust-axum`, `cargo check --workspace --offline`, `RUSTFLAGS=\"-D warnings\"`, `#![forbid(unsafe_code)]`):** {}\n\n",
+        "- **Rust (`rust` + `rust-axum` + `rust-cli`, `cargo check --workspace --offline`, `RUSTFLAGS=\"-D warnings\"`, `#![forbid(unsafe_code)]`):** {}\n\n",
         report.rustc_version.as_deref().unwrap_or("unavailable")
     ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `typescript-node-server` | `typescript-mcp-server` | `python` | `python-httpx` | `go` | `go-server` | `rust` | `rust-axum` | `python-fastapi` | `java` | `java-httpclient` | `java-server` | `php` | `php-server` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `typescript-node-server` | `typescript-mcp-server` | `python` | `python-httpx` | `python-stdlib-server` | `go` | `go-server` | `rust` | `rust-axum` | `rust-cli` | `python-fastapi` | `java` | `java-httpclient` | `java-server` | `php` | `php-server` |\n",
     );
     md.push_str(
-        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
@@ -2252,7 +2305,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
@@ -2266,10 +2319,12 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("typescript-mcp-server"),
             cell("python"),
             cell("python-httpx"),
+            cell("python-stdlib-server"),
             cell("go"),
             cell("go-server"),
             cell("rust"),
             cell("rust-axum"),
+            cell("rust-cli"),
             cell("python-fastapi"),
             cell("java"),
             cell("java-httpclient"),
@@ -2281,11 +2336,11 @@ fn render_parity_md(report: &ParityReport) -> String {
 
     if !report.runtime_tests.is_empty() {
         md.push_str(&format!(
-            "\n## Live End-to-End Runtime HTTP/MCP Contract & Client<->Server Interop Tests ({}/{} Suites)\n\n",
+            "\n## Live End-to-End Runtime HTTP/MCP/CLI Contract & Client<->Server Interop Tests ({}/{} Suites)\n\n",
             report.runtime_tests.iter().filter(|r| r.passed).count(),
             report.runtime_tests.len(),
         ));
-        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `python-httpx` async, `go`, `rust`, `java-httpclient` JDK 21 async/sync) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server or live generated servers; live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`), `typescript-node-server` (zero-dependency Node `node:http`), and `php-server` (PHP 8.3 built-in HTTP server) servers are driven end-to-end by generated cross-language clients; the generated `typescript-mcp-server` JSON-RPC 2.0 AI tool server (`initialize`, `tools/list`, `tools/call`) is driven live against the generated `rust-axum` server; **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
+        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `python-httpx` async, `go`, `rust`, `java-httpclient` JDK 21 async/sync, `rust-cli` standalone binary) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server or live generated servers; live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`), `typescript-node-server` (zero-dependency Node `node:http`), `php-server` (PHP 8.3 built-in HTTP server), and `python-stdlib-server` (zero-dependency Python 3.12+ `ThreadingHTTPServer`) servers are driven end-to-end by generated cross-language clients; the generated `typescript-mcp-server` JSON-RPC 2.0 AI tool server (`initialize`, `tools/list`, `tools/call`) is driven live against the generated `rust-axum` server; the generated `rust-cli` binary is driven live against the generated `rust-axum` server (`create` -> `list` -> `get` -> `delete` -> `404` non-zero exit); **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -2513,6 +2568,10 @@ fn run_verify(
                     package_name: Some(format!("axum_{}", c.id)),
                     ..GeneratorOptions::default()
                 },
+                Target::RustCli => GeneratorOptions {
+                    package_name: Some(format!("cli_{}", c.id)),
+                    ..GeneratorOptions::default()
+                },
                 _ => opts.clone(),
             };
             let t0 = Instant::now();
@@ -2576,6 +2635,14 @@ fn run_verify(
                         "ok".to_string(),
                     ),
                     Err(e) => (false, "python-httpx ✗".to_string(), e),
+                },
+                Target::PythonStdlibServer => match check_python_stdlib_server(&out_dir) {
+                    Ok(()) => (
+                        true,
+                        "py_compile + import + router ✓".to_string(),
+                        "ok".to_string(),
+                    ),
+                    Err(e) => (false, "python-stdlib-server ✗".to_string(), e),
                 },
                 Target::PythonFastapi => match check_python_fastapi(&out_dir) {
                     Ok(()) => (
@@ -2650,6 +2717,18 @@ fn run_verify(
                         c.id.clone(),
                         "rust-axum".to_string(),
                         format!("axum_{}", c.id),
+                    ));
+                    (
+                        true,
+                        "cargo check pending".to_string(),
+                        "pending".to_string(),
+                    )
+                }
+                Target::RustCli => {
+                    rust_crate_entries.push((
+                        c.id.clone(),
+                        "rust-cli".to_string(),
+                        format!("cli_{}", c.id),
                     ));
                     (
                         true,
@@ -2797,15 +2876,15 @@ fn run_verify(
         }
     }
 
-    // Batch offline `cargo check` across all generated Rust client + rust-axum server crates!
+    // Batch offline `cargo check` across all generated Rust client + rust-axum server + rust-cli crates!
     if !rust_crate_entries.is_empty() {
         println!(
-            "Running batch `cargo check --workspace --offline` across {} generated Rust crates (rust + rust-axum)...",
+            "Running batch `cargo check --workspace --offline` across {} generated Rust crates (rust + rust-axum + rust-cli)...",
             rust_crate_entries.len()
         );
         let rust_checks = check_rust_batch_workspace(&tmp_root, &rust_crate_entries);
         for case in &mut cases {
-            for target_name in ["rust", "rust-axum"] {
+            for target_name in ["rust", "rust-axum", "rust-cli"] {
                 if let Some(rs_res) = case.targets.iter_mut().find(|t| t.target == target_name) {
                     if let Some(verdict) =
                         rust_checks.get(&(case.id.clone(), target_name.to_string()))
@@ -2835,7 +2914,7 @@ fn run_verify(
     let runtime_tests = if skip_runtime {
         Vec::new()
     } else {
-        println!("Running live runtime contract & client<->server interop tests (13 suites: TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go, typescript-node-server<->Python-httpx+Go+Rust, php-server<->TS+Python-httpx, typescript-mcp-server<->rust-axum, java-httpclient<->java-server+go-server)...");
+        println!("Running live runtime contract & client<->server interop tests (15 suites: TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go, typescript-node-server<->Python-httpx+Go+Rust, php-server<->TS+Python-httpx, typescript-mcp-server<->rust-axum, java-httpclient<->java-server+go-server, python-stdlib-server<->java-httpclient+TS+Go, rust-cli<->rust-axum)...");
         let res = run_runtime_contract_suite(
             tsc_bin.as_deref(),
             local_go,
@@ -2877,9 +2956,9 @@ fn run_verify(
         for (fid, rel) in live_targets {
             for target in Target::ALL {
                 // Native openapi-generator-rs targets (`typescript-tanstack-query`, `typescript-zod`,
-                // `typescript-node-server`, `typescript-mcp-server`, `python-httpx`, `go-server`,
-                // `java-httpclient`, `java-server`, `php-server`) have no 1:1 upstream JVM generator
-                // surface match.
+                // `typescript-node-server`, `typescript-mcp-server`, `python-httpx`,
+                // `python-stdlib-server`, `go-server`, `rust-cli`, `java-httpclient`,
+                // `java-server`, `php-server`) have no 1:1 upstream JVM generator surface match.
                 if matches!(
                     target,
                     Target::TypescriptTanstackQuery
@@ -2887,7 +2966,9 @@ fn run_verify(
                         | Target::TypescriptNodeServer
                         | Target::TypescriptMcpServer
                         | Target::PythonHttpx
+                        | Target::PythonStdlibServer
                         | Target::GoServer
+                        | Target::RustCli
                         | Target::JavaHttpClient
                         | Target::JavaServer
                         | Target::PhpServer
@@ -3049,7 +3130,9 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
                         | Target::TypescriptNodeServer
                         | Target::TypescriptMcpServer
                         | Target::PythonHttpx
+                        | Target::PythonStdlibServer
                         | Target::GoServer
+                        | Target::RustCli
                         | Target::JavaHttpClient
                         | Target::JavaServer
                         | Target::PhpServer

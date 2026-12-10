@@ -1,0 +1,477 @@
+openapi: 3.0.3
+info:
+  title: Multi-Currency Billing, Subscriptions & Proration API
+  description: Production SaaS billing engine featuring Idempotency-Key headers, discriminated oneOf invoice line items, multi-currency MoneyAmount values, subscription proration previews, and OAuth2 scope enforcement.
+  version: 3.2.0
+servers:
+  - url: https://billing.saas.example.io/v3
+security:
+  - billingOAuth:
+      - billing:read
+tags:
+  - name: subscriptions
+  - name: invoices
+  - name: credit_notes
+paths:
+  /subscriptions:
+    get:
+      tags: [subscriptions]
+      operationId: listSubscriptions
+      summary: List customer subscriptions filtered by currency or status
+      security:
+        - billingOAuth: [billing:read]
+      parameters:
+        - name: customerId
+          in: query
+          schema:
+            type: string
+        - name: currency
+          in: query
+          schema:
+            $ref: '#/components/schemas/CurrencyCode'
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/SubscriptionStatus'
+      responses:
+        '200':
+          description: Subscription collection
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Subscription'
+    post:
+      tags: [subscriptions]
+      operationId: createSubscription
+      summary: Create a multi-currency subscription with idempotency protection
+      security:
+        - billingOAuth: [subscriptions:manage]
+        - billingApiKey: []
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateSubscriptionRequest'
+      responses:
+        '201':
+          description: Subscription created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '409':
+          description: Idempotency conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BillingError'
+  /subscriptions/{subscriptionId}/proration-preview:
+    parameters:
+      - name: subscriptionId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [subscriptions]
+      operationId: previewSubscriptionProration
+      summary: Preview mid-cycle seat/plan change proration before committing
+      security:
+        - billingOAuth: [billing:read, subscriptions:manage]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProrationPreviewRequest'
+      responses:
+        '200':
+          description: Calculated proration invoice preview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProrationPreview'
+  /subscriptions/{subscriptionId}:
+    parameters:
+      - name: subscriptionId
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      tags: [subscriptions]
+      operationId: updateSubscriptionPlan
+      summary: Upgrade or downgrade a subscription plan with proration behavior
+      security:
+        - billingOAuth: [subscriptions:manage]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateSubscriptionRequest'
+      responses:
+        '200':
+          description: Updated subscription
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+  /invoices/{invoiceId}:
+    parameters:
+      - name: invoiceId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [invoices]
+      operationId: getInvoice
+      summary: Retrieve an invoice with polymorphic line items
+      security:
+        - billingOAuth: [billing:read]
+      responses:
+        '200':
+          description: Invoice record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+  /invoices/{invoiceId}/finalize:
+    parameters:
+      - name: invoiceId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [invoices]
+      operationId: finalizeInvoice
+      summary: Lock draft invoice totals and emit receivable ledger entries
+      security:
+        - billingOAuth: [invoices:finalize]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Finalized invoice
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Invoice'
+  /credit-notes:
+    post:
+      tags: [credit_notes]
+      operationId: issueCreditNote
+      summary: Issue a partial or full multi-currency credit note against a finalized invoice
+      security:
+        - billingOAuth: [billing:write]
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCreditNoteRequest'
+      responses:
+        '201':
+          description: Credit note created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreditNote'
+components:
+  securitySchemes:
+    billingOAuth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://auth.saas.example.io/oauth/token
+          scopes:
+            billing:read: Read invoices and subscriptions
+            billing:write: Issue credit notes and adjustments
+            subscriptions:manage: Create and modify subscriptions
+            invoices:finalize: Finalize and lock customer invoices
+    billingApiKey:
+      type: apiKey
+      in: header
+      name: X-Billing-Key
+  schemas:
+    CurrencyCode:
+      type: string
+      enum: [USD, EUR, GBP, JPY, CAD, CHF]
+    SubscriptionStatus:
+      type: string
+      enum: [trialing, active, past_due, paused, cancelled]
+    ProrationBehavior:
+      type: string
+      enum: [create_prorations, always_invoice, none]
+    MoneyAmount:
+      type: object
+      required: [currency, minorUnits, formatted]
+      properties:
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        minorUnits:
+          type: integer
+          format: int64
+        formatted:
+          type: string
+          format: decimal
+    CreateSubscriptionRequest:
+      type: object
+      required: [customerId, planId, currency, quantity]
+      properties:
+        customerId:
+          type: string
+        planId:
+          type: string
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+        trialDays:
+          type: integer
+          format: int32
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    UpdateSubscriptionRequest:
+      type: object
+      required: [prorationBehavior]
+      properties:
+        planId:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        prorationBehavior:
+          $ref: '#/components/schemas/ProrationBehavior'
+    Subscription:
+      type: object
+      required: [subscriptionId, customerId, planId, currency, quantity, status, currentPeriodStart, currentPeriodEnd]
+      properties:
+        subscriptionId:
+          type: string
+        customerId:
+          type: string
+        planId:
+          type: string
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        quantity:
+          type: integer
+          format: int32
+        status:
+          $ref: '#/components/schemas/SubscriptionStatus'
+        currentPeriodStart:
+          type: string
+          format: date-time
+        currentPeriodEnd:
+          type: string
+          format: date-time
+        cancelAtPeriodEnd:
+          type: boolean
+    SubscriptionLineItem:
+      type: object
+      required: [lineType, description, planId, quantity, amount]
+      properties:
+        lineType:
+          type: string
+          enum: [subscription]
+        description:
+          type: string
+        planId:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+    UsageMeteredLineItem:
+      type: object
+      required: [lineType, description, meterCode, unitsConsumed, amount]
+      properties:
+        lineType:
+          type: string
+          enum: [usage]
+        description:
+          type: string
+        meterCode:
+          type: string
+        unitsConsumed:
+          type: number
+          format: double
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+    ProrationAdjustmentLineItem:
+      type: object
+      required: [lineType, description, prorationDate, periodStart, periodEnd, amount]
+      properties:
+        lineType:
+          type: string
+          enum: [proration]
+        description:
+          type: string
+        prorationDate:
+          type: string
+          format: date-time
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+    TaxLineItem:
+      type: object
+      required: [lineType, description, jurisdiction, ratePercent, amount]
+      properties:
+        lineType:
+          type: string
+          enum: [tax]
+        description:
+          type: string
+        jurisdiction:
+          type: string
+        ratePercent:
+          type: number
+          format: double
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+    InvoiceLineItem:
+      oneOf:
+        - $ref: '#/components/schemas/SubscriptionLineItem'
+        - $ref: '#/components/schemas/UsageMeteredLineItem'
+        - $ref: '#/components/schemas/ProrationAdjustmentLineItem'
+        - $ref: '#/components/schemas/TaxLineItem'
+      discriminator:
+        propertyName: lineType
+        mapping:
+          subscription: '#/components/schemas/SubscriptionLineItem'
+          usage: '#/components/schemas/UsageMeteredLineItem'
+          proration: '#/components/schemas/ProrationAdjustmentLineItem'
+          tax: '#/components/schemas/TaxLineItem'
+    Invoice:
+      type: object
+      required: [invoiceId, customerId, status, currency, subtotal, total, lines, issuedAt]
+      properties:
+        invoiceId:
+          type: string
+        customerId:
+          type: string
+        subscriptionId:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [draft, open, paid, void, uncollectible]
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        subtotal:
+          $ref: '#/components/schemas/MoneyAmount'
+        total:
+          $ref: '#/components/schemas/MoneyAmount'
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceLineItem'
+        issuedAt:
+          type: string
+          format: date-time
+    ProrationPreviewRequest:
+      type: object
+      required: [targetPlanId, targetQuantity]
+      properties:
+        targetPlanId:
+          type: string
+        targetQuantity:
+          type: integer
+          format: int32
+        prorationDate:
+          type: string
+          format: date-time
+    ProrationPreview:
+      type: object
+      required: [currency, immediateAmountDue, lines]
+      properties:
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        immediateAmountDue:
+          $ref: '#/components/schemas/MoneyAmount'
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/InvoiceLineItem'
+    CreateCreditNoteRequest:
+      type: object
+      required: [invoiceId, reason, amount]
+      properties:
+        invoiceId:
+          type: string
+        reason:
+          type: string
+          enum: [duplicate, fraudulent, order_change, product_unsatisfactory]
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+        memo:
+          type: string
+    CreditNote:
+      type: object
+      required: [creditNoteId, invoiceId, amount, issuedAt]
+      properties:
+        creditNoteId:
+          type: string
+        invoiceId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/MoneyAmount'
+        memo:
+          type: string
+          nullable: true
+        issuedAt:
+          type: string
+          format: date-time
+    BillingError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        idempotencyKey:
+          type: string
+          nullable: true

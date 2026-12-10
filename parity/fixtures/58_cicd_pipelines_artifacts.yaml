@@ -1,0 +1,429 @@
+openapi: 3.0.3
+info:
+  title: Developer CI/CD Pipelines & Artifacts API
+  description: Production CI/CD build pipelines, jobs, multipart artifact uploads, Server-Sent Events (SSE) live log streaming, cursor pagination, and RFC 7807 Problem Details errors.
+  version: 1.8.0
+servers:
+  - url: https://ci.devplatform.example.io/api/v1
+security:
+  - personalAccessToken: []
+tags:
+  - name: pipelines
+  - name: jobs
+  - name: artifacts
+paths:
+  /projects/{projectId}/pipelines:
+    parameters:
+      - name: projectId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [pipelines]
+      operationId: listPipelines
+      summary: List pipeline runs using opaque cursor pagination
+      parameters:
+        - name: ref
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/PipelineStatus'
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: Cursor-paginated pipeline runs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PipelineCursorPage'
+        '400':
+          description: Invalid filter or cursor
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    post:
+      tags: [pipelines]
+      operationId: triggerPipeline
+      summary: Trigger a new CI/CD pipeline run
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TriggerPipelineRequest'
+      responses:
+        '201':
+          description: Pipeline created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PipelineRun'
+        '422':
+          description: Validation problem
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /pipelines/{pipelineId}:
+    parameters:
+      - name: pipelineId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [pipelines]
+      operationId: getPipelineRun
+      summary: Fetch detailed pipeline run status and stage summaries
+      responses:
+        '200':
+          description: Pipeline run details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PipelineRun'
+        '404':
+          description: Pipeline not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /pipelines/{pipelineId}/cancel:
+    parameters:
+      - name: pipelineId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [pipelines]
+      operationId: cancelPipelineRun
+      summary: Cancel an in-progress pipeline run
+      responses:
+        '200':
+          description: Pipeline cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PipelineRun'
+  /pipelines/{pipelineId}/jobs/{jobId}/logs:
+    parameters:
+      - name: pipelineId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: jobId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [jobs]
+      operationId: streamJobLogs
+      summary: Stream live build job logs over Server-Sent Events (SSE)
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          schema:
+            type: string
+        - name: tailLines
+          in: query
+          schema:
+            type: integer
+            format: int32
+      responses:
+        '200':
+          description: SSE stream of log chunks
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '404':
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /jobs/{jobId}/artifacts:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [artifacts]
+      operationId: listJobArtifacts
+      summary: List build artifacts produced by a job
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+      responses:
+        '200':
+          description: Artifact page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactCursorPage'
+    post:
+      tags: [artifacts]
+      operationId: uploadJobArtifact
+      summary: Upload a build artifact archive via multipart/form-data
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, name, sha256]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                name:
+                  type: string
+                sha256:
+                  type: string
+                retentionDays:
+                  type: integer
+                  format: int32
+                compression:
+                  type: string
+                  enum: [gzip, zstd, none]
+      responses:
+        '201':
+          description: Artifact uploaded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactDescriptor'
+        '413':
+          description: Artifact exceeds maximum size
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+  /artifacts/{artifactId}/download:
+    parameters:
+      - name: artifactId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [artifacts]
+      operationId: downloadArtifactBinary
+      summary: Download raw artifact archive bytes
+      responses:
+        '200':
+          description: Artifact binary stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Artifact expired or missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+components:
+  securitySchemes:
+    personalAccessToken:
+      type: http
+      scheme: bearer
+    runnerApiKey:
+      type: apiKey
+      in: header
+      name: X-Runner-Token
+  schemas:
+    PipelineStatus:
+      type: string
+      enum: [queued, running, succeeded, failed, cancelled, timed_out]
+    TriggerPipelineRequest:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+        commitSha:
+          type: string
+        variables:
+          type: object
+          additionalProperties:
+            type: string
+        priority:
+          type: integer
+          format: int32
+    JobSummary:
+      type: object
+      required: [jobId, name, stage, status]
+      properties:
+        jobId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        stage:
+          type: string
+        status:
+          $ref: '#/components/schemas/PipelineStatus'
+        runnerLabel:
+          type: string
+          nullable: true
+        durationSeconds:
+          type: number
+          format: double
+          nullable: true
+        exitCode:
+          type: integer
+          format: int32
+          nullable: true
+    PipelineRun:
+      type: object
+      required: [pipelineId, projectId, ref, commitSha, status, createdAt, jobs]
+      properties:
+        pipelineId:
+          type: string
+          format: uuid
+        projectId:
+          type: string
+        ref:
+          type: string
+        commitSha:
+          type: string
+        status:
+          $ref: '#/components/schemas/PipelineStatus'
+        createdAt:
+          type: string
+          format: date-time
+        startedAt:
+          type: string
+          format: date-time
+          nullable: true
+        finishedAt:
+          type: string
+          format: date-time
+          nullable: true
+        jobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/JobSummary'
+    PipelineCursorPage:
+      type: object
+      required: [items, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PipelineRun'
+        nextCursor:
+          type: string
+          nullable: true
+        hasMore:
+          type: boolean
+    ArtifactDescriptor:
+      type: object
+      required: [artifactId, jobId, name, sha256, sizeBytes, uploadedAt]
+      properties:
+        artifactId:
+          type: string
+          format: uuid
+        jobId:
+          type: string
+          format: uuid
+        name:
+          type: string
+        sha256:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        contentType:
+          type: string
+        uploadedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+    ArtifactCursorPage:
+      type: object
+      required: [items, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ArtifactDescriptor'
+        nextCursor:
+          type: string
+          nullable: true
+        hasMore:
+          type: boolean
+    ProblemViolation:
+      type: object
+      required: [field, reason]
+      properties:
+        field:
+          type: string
+        reason:
+          type: string
+        code:
+          type: string
+    ProblemDetails:
+      type: object
+      description: RFC 7807 Problem Details for HTTP APIs
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+          format: int32
+        detail:
+          type: string
+          nullable: true
+        instance:
+          type: string
+          nullable: true
+        traceId:
+          type: string
+        violations:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProblemViolation'

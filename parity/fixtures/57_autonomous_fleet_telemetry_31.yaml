@@ -1,0 +1,500 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Autonomous Logistics & Fleet Telemetry API
+  description: Production OpenAPI 3.1.0 fleet control-plane API with GeoJSON prefixItems coordinates, const-discriminated vehicle variants, real-time telemetry ingestion, geofences, and lifecycle webhooks.
+  version: 2.4.0
+servers:
+  - url: https://fleet.logistics.example.io/v2
+security:
+  - fleetBearer: []
+tags:
+  - name: vehicles
+  - name: telemetry
+  - name: missions
+  - name: geofences
+paths:
+  /vehicles:
+    get:
+      tags: [vehicles]
+      operationId: listFleetVehicles
+      summary: List registered autonomous vehicles
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/VehicleStatus'
+        - name: depotId
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: Paginated fleet vehicle list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VehiclePage'
+    post:
+      tags: [vehicles]
+      operationId: registerFleetVehicle
+      summary: Register a new autonomous truck, drone, or warehouse AMR
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FleetVehicle'
+      responses:
+        '201':
+          description: Vehicle registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FleetVehicle'
+        '400':
+          description: Invalid vehicle specification
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FleetError'
+  /vehicles/{vehicleId}:
+    parameters:
+      - name: vehicleId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [vehicles]
+      operationId: getFleetVehicle
+      summary: Fetch vehicle state and latest telemetry snapshot
+      responses:
+        '200':
+          description: Vehicle details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FleetVehicle'
+        '404':
+          description: Vehicle not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FleetError'
+    delete:
+      tags: [vehicles]
+      operationId: decommissionFleetVehicle
+      summary: Decommission a vehicle from active fleet service
+      responses:
+        '204':
+          description: Vehicle decommissioned
+  /vehicles/{vehicleId}/telemetry:
+    parameters:
+      - name: vehicleId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    post:
+      tags: [telemetry]
+      operationId: ingestTelemetryBatch
+      summary: Ingest high-frequency GPS, LiDAR, and battery telemetry frames
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryBatchRequest'
+      responses:
+        '202':
+          description: Telemetry batch accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryIngestReceipt'
+    get:
+      tags: [telemetry]
+      operationId: queryTelemetryHistory
+      summary: Query historical telemetry frames within a time range
+      parameters:
+        - name: since
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: until
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Telemetry frames
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TelemetryFrame'
+  /missions:
+    post:
+      tags: [missions]
+      operationId: dispatchMission
+      summary: Dispatch a multi-waypoint delivery mission to a vehicle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateMissionRequest'
+      responses:
+        '201':
+          description: Mission dispatched
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeliveryMission'
+  /geofences:
+    post:
+      tags: [geofences]
+      operationId: createGeofence
+      summary: Define a polygon geofence zone with speed limits
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GeofenceZone'
+      responses:
+        '201':
+          description: Geofence created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GeofenceZone'
+webhooks:
+  geofenceBreach:
+    post:
+      tags: [geofences]
+      operationId: onGeofenceBreach
+      summary: Delivered when an autonomous vehicle crosses a restricted geofence boundary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GeofenceBreachEvent'
+      responses:
+        '200':
+          description: Webhook acknowledged
+  telemetryAnomaly:
+    post:
+      tags: [telemetry]
+      operationId: onTelemetryAnomaly
+      summary: Delivered when LiDAR, thermal, or battery diagnostics exceed safety thresholds
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryAnomalyEvent'
+      responses:
+        '200':
+          description: Webhook acknowledged
+components:
+  securitySchemes:
+    fleetBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    GeoPosition2D:
+      type: array
+      description: WGS84 [longitude, latitude] coordinate pair
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+      minItems: 2
+      maxItems: 2
+    GeoPosition3D:
+      type: array
+      description: WGS84 [longitude, latitude, altitudeMeters] coordinate tuple
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+        - type: number
+          format: double
+      minItems: 3
+      maxItems: 3
+    GeoBoundingBox:
+      type: array
+      description: Bounding box [minLon, minLat, maxLon, maxLat]
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+        - type: number
+          format: double
+        - type: number
+          format: double
+      minItems: 4
+      maxItems: 4
+    GeoPoint:
+      type: object
+      required: [type, coordinates]
+      properties:
+        type:
+          const: Point
+        coordinates:
+          $ref: '#/components/schemas/GeoPosition3D'
+    VehicleStatus:
+      type: string
+      enum: [idle, en_route, charging, maintenance, fault]
+    AutonomousTruck:
+      type: object
+      required: [vehicleId, vehicleType, status, payloadCapacityKg, axleCount]
+      properties:
+        vehicleId:
+          type: string
+          format: uuid
+        vehicleType:
+          const: autonomous_truck
+        callsign:
+          type: string
+        status:
+          $ref: '#/components/schemas/VehicleStatus'
+        payloadCapacityKg:
+          type: number
+          format: double
+        axleCount:
+          type: integer
+          format: int32
+        trailerAttached:
+          type: boolean
+        lastPosition:
+          $ref: '#/components/schemas/GeoPoint'
+    DeliveryDrone:
+      type: object
+      required: [vehicleId, vehicleType, status, maxAltitudeMeters, rotorCount]
+      properties:
+        vehicleId:
+          type: string
+          format: uuid
+        vehicleType:
+          const: delivery_drone
+        callsign:
+          type: string
+        status:
+          $ref: '#/components/schemas/VehicleStatus'
+        maxAltitudeMeters:
+          type: number
+          format: double
+        rotorCount:
+          type: integer
+          format: int32
+        batteryPercent:
+          type: number
+          format: float
+        lastPosition:
+          $ref: '#/components/schemas/GeoPoint'
+    WarehouseAmr:
+      type: object
+      required: [vehicleId, vehicleType, status, warehouseId, maxLiftKg]
+      properties:
+        vehicleId:
+          type: string
+          format: uuid
+        vehicleType:
+          const: warehouse_amr
+        status:
+          $ref: '#/components/schemas/VehicleStatus'
+        warehouseId:
+          type: string
+        maxLiftKg:
+          type: number
+          format: double
+        aisleCoordinate:
+          $ref: '#/components/schemas/GeoPosition2D'
+    FleetVehicle:
+      oneOf:
+        - $ref: '#/components/schemas/AutonomousTruck'
+        - $ref: '#/components/schemas/DeliveryDrone'
+        - $ref: '#/components/schemas/WarehouseAmr'
+      discriminator:
+        propertyName: vehicleType
+        mapping:
+          autonomous_truck: '#/components/schemas/AutonomousTruck'
+          delivery_drone: '#/components/schemas/DeliveryDrone'
+          warehouse_amr: '#/components/schemas/WarehouseAmr'
+    VehiclePage:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/FleetVehicle'
+        total:
+          type: integer
+          format: int64
+        nextCursor:
+          type: [string, 'null']
+    TelemetryFrame:
+      type: object
+      required: [timestamp, position, speedMps, headingDeg, batteryPct]
+      properties:
+        timestamp:
+          type: string
+          format: date-time
+        position:
+          $ref: '#/components/schemas/GeoPoint'
+        speedMps:
+          type: number
+          format: double
+        headingDeg:
+          type: number
+          format: double
+        batteryPct:
+          type: number
+          format: float
+        ambientTempC:
+          type: [number, 'null']
+          format: float
+        sensorHealth:
+          type: object
+          additionalProperties:
+            type: string
+    TelemetryBatchRequest:
+      type: object
+      required: [frames]
+      properties:
+        frames:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TelemetryFrame'
+    TelemetryIngestReceipt:
+      type: object
+      required: [acceptedCount, receivedAt]
+      properties:
+        acceptedCount:
+          type: integer
+          format: int32
+        receivedAt:
+          type: string
+          format: date-time
+    CreateMissionRequest:
+      type: object
+      required: [vehicleId, waypoints]
+      properties:
+        vehicleId:
+          type: string
+          format: uuid
+        priority:
+          type: string
+          enum: [standard, express, emergency]
+        waypoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/GeoPosition3D'
+    DeliveryMission:
+      type: object
+      required: [missionId, vehicleId, state, waypoints, createdAt]
+      properties:
+        missionId:
+          type: string
+          format: uuid
+        vehicleId:
+          type: string
+          format: uuid
+        state:
+          type: string
+          enum: [queued, active, completed, aborted]
+        waypoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/GeoPosition3D'
+        createdAt:
+          type: string
+          format: date-time
+    GeofenceZone:
+      type: object
+      required: [zoneId, name, bounds, vertices, maxSpeedMps]
+      properties:
+        zoneId:
+          type: string
+        name:
+          type: string
+        bounds:
+          $ref: '#/components/schemas/GeoBoundingBox'
+        vertices:
+          type: array
+          items:
+            $ref: '#/components/schemas/GeoPosition2D'
+        maxSpeedMps:
+          type: number
+          format: double
+    GeofenceBreachEvent:
+      type: object
+      required: [eventId, vehicleId, zoneId, observedPosition, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        vehicleId:
+          type: string
+          format: uuid
+        zoneId:
+          type: string
+        observedPosition:
+          $ref: '#/components/schemas/GeoPoint'
+        occurredAt:
+          type: string
+          format: date-time
+    TelemetryAnomalyEvent:
+      type: object
+      required: [eventId, vehicleId, severity, metric, value, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        vehicleId:
+          type: string
+          format: uuid
+        severity:
+          type: string
+          enum: [warning, critical]
+        metric:
+          type: string
+        value:
+          type: number
+          format: double
+        occurredAt:
+          type: string
+          format: date-time
+    FleetError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: [string, 'null']

@@ -1082,7 +1082,7 @@ fn pass5_openapi31_typescript_zod_and_go_server_targets() {
     );
     assert_eq!(Target::from_name("zod").unwrap(), Target::TypescriptZod);
     assert_eq!(Target::from_name("go-server").unwrap(), Target::GoServer);
-    assert_eq!(Target::ALL.len(), 18);
+    assert_eq!(Target::ALL.len(), 20);
 
     // Fixture 36: OpenAPI 3.1.0 JSON Schema 2020-12 full feature coverage
     let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
@@ -1188,7 +1188,7 @@ fn pass6_python_httpx_java_server_and_fixtures_41_to_45() {
         Target::from_name("java21-server").unwrap(),
         Target::JavaServer
     );
-    assert_eq!(Target::ALL.len(), 18);
+    assert_eq!(Target::ALL.len(), 20);
 
     // Verify all 14 targets generate deterministically for fixtures 41..=45
     for rel in [
@@ -1310,7 +1310,7 @@ fn pass7_typescript_node_server_php_server_and_fixtures_46_to_50() {
     );
     assert_eq!(Target::from_name("php-server").unwrap(), Target::PhpServer);
     assert_eq!(Target::from_name("php8-server").unwrap(), Target::PhpServer);
-    assert_eq!(Target::ALL.len(), 18);
+    assert_eq!(Target::ALL.len(), 20);
 
     // Verify all 16 targets generate deterministically for fixtures 46..=50
     for rel in [
@@ -1414,7 +1414,7 @@ fn pass8_typescript_mcp_server_java_httpclient_and_fixtures_51_to_56() {
         Target::from_name("java-native").unwrap(),
         Target::JavaHttpClient
     );
-    assert_eq!(Target::ALL.len(), 18);
+    assert_eq!(Target::ALL.len(), 20);
 
     // Verify all 18 targets generate deterministically for fixtures 51..=56
     for rel in [
@@ -1483,4 +1483,87 @@ fn pass8_typescript_mcp_server_java_httpclient_and_fixtures_51_to_56() {
         pet_api.contains("public java.util.List<org.openapitools.httpclient.model.Pet> listPets(")
     );
     assert!(pet_api.contains("CompletableFuture<ApiResponse<org.openapitools.httpclient.model.Pet>> createPetWithHttpInfoAsync("));
+}
+
+#[test]
+fn pass9_python_stdlib_server_rust_cli_and_fixtures_57_to_60() {
+    let opts = GeneratorOptions::default();
+
+    // Target parsing + aliases
+    assert_eq!(
+        Target::from_name("python-stdlib-server").unwrap(),
+        Target::PythonStdlibServer
+    );
+    assert_eq!(
+        Target::from_name("py-stdlib-server").unwrap(),
+        Target::PythonStdlibServer
+    );
+    assert_eq!(
+        Target::from_name("python-server").unwrap(),
+        Target::PythonStdlibServer
+    );
+    assert_eq!(Target::from_name("rust-cli").unwrap(), Target::RustCli);
+    assert_eq!(Target::from_name("rs-cli").unwrap(), Target::RustCli);
+    assert_eq!(Target::ALL.len(), 20);
+
+    // Verify all 20 targets generate deterministically for fixtures 57..=60
+    for rel in [
+        "57_autonomous_fleet_telemetry_31.yaml",
+        "58_cicd_pipelines_artifacts.yaml",
+        "59_multicurrency_billing_subscriptions.yaml",
+        "60_knowledge_graph_vector_search_31.yaml",
+    ] {
+        let doc = load_fixture(rel);
+        assert!(
+            validate(&doc).is_valid(),
+            "{rel}: {:?}",
+            validate(&doc).errors
+        );
+        for target in Target::ALL {
+            let a = generate(&doc, target, &opts).unwrap();
+            let b = generate(&doc, target, &opts).unwrap();
+            assert_eq!(a, b, "non-deterministic output for {rel} / {target}");
+            assert!(!a.files.is_empty());
+        }
+    }
+
+    // Verify python-stdlib-server emits zero-dep ThreadingHTTPServer, regex router,
+    // @dataclass + TypedDict models, and JSON validation
+    let f01 = load_fixture("01_petstore_crud.yaml");
+    let py_srv = generate(&f01, Target::PythonStdlibServer, &opts).unwrap();
+    let pyproject = py_srv.files.get("pyproject.toml").unwrap();
+    assert!(pyproject.contains("requires-python = \">=3.12\""));
+    assert!(pyproject.contains("dependencies = []"));
+    let server_py = py_srv.files.get("openapi_server/server.py").unwrap();
+    assert!(server_py.contains("http.server.ThreadingHTTPServer"));
+    assert!(server_py.contains("compile_path_template"));
+    assert!(server_py.contains("class ValidationError"));
+    let pet_model = py_srv.files.get("openapi_server/models/pet.py").unwrap();
+    assert!(pet_model.contains("PetDict = _t.TypedDict("));
+    assert!(pet_model.contains("@_dc.dataclass"));
+    assert!(pet_model.contains("validate_required_keys"));
+    let pet_api = py_srv.files.get("openapi_server/apis/pet_api.py").unwrap();
+    assert!(pet_api.contains("class PetApiHandler(_abc.ABC):"));
+    assert!(pet_api.contains("def register_pet_api_routes("));
+
+    // Verify rust-cli emits zero-extra-dep standalone binary crate with subcommands & flags
+    let rcli = generate(&f01, Target::RustCli, &opts).unwrap();
+    let cargo = rcli.files.get("Cargo.toml").unwrap();
+    assert!(cargo.contains("[[bin]]"));
+    assert!(cargo.contains("serde = "));
+    assert!(cargo.contains("serde_json = "));
+    assert!(!cargo.contains("reqwest"));
+    assert!(!cargo.contains("clap"));
+    let main_rs = rcli.files.get("src/main.rs").unwrap();
+    assert!(main_rs.contains("#![forbid(unsafe_code)]"));
+    let cli_rs = rcli.files.get("src/cli.rs").unwrap();
+    assert!(cli_rs.contains("--base-url"));
+    assert!(cli_rs.contains("--bearer-token"));
+    assert!(cli_rs.contains("--api-key"));
+    assert!(cli_rs.contains("--body-json"));
+    assert!(cli_rs.contains("\"create-pet\""));
+    assert!(cli_rs.contains("\"list-pets\""));
+    assert!(cli_rs.contains("\"get-pet-by-id\""));
+    assert!(cli_rs.contains("\"delete-pet\""));
+    assert!(cli_rs.contains("to_string_pretty"));
 }

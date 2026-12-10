@@ -356,6 +356,30 @@
       "category": "Collaborative Docs & CRDT",
       "description": "Collaborative document & real-time comments API with CRDT state vectors, recursive nested comment replies, ACL permission grants, and multipart binary attachments",
       "fixture": "fixtures/56_collab_docs_crdt_comments.yaml"
+    },
+    {
+      "id": "57_autonomous_fleet_telemetry_31",
+      "category": "Autonomous Fleet Telemetry 3.1",
+      "description": "OpenAPI 3.1.0 autonomous logistics & fleet telemetry API with GeoJSON prefixItems coordinates, const-discriminated vehicle types, geofences, and webhooks",
+      "fixture": "fixtures/57_autonomous_fleet_telemetry_31.yaml"
+    },
+    {
+      "id": "58_cicd_pipelines_artifacts",
+      "category": "CI/CD Pipelines & Artifacts",
+      "description": "Developer CI/CD pipelines & artifacts API with multipart artifact upload, SSE log streams, cursor pagination, and RFC 7807 Problem Details errors",
+      "fixture": "fixtures/58_cicd_pipelines_artifacts.yaml"
+    },
+    {
+      "id": "59_multicurrency_billing_subscriptions",
+      "category": "Multi-Currency Billing & Proration",
+      "description": "Multi-currency SaaS billing, subscriptions & proration API with Idempotency-Key headers, discriminated oneOf invoice line items, and OAuth2 scopes",
+      "fixture": "fixtures/59_multicurrency_billing_subscriptions.yaml"
+    },
+    {
+      "id": "60_knowledge_graph_vector_search_31",
+      "category": "Knowledge Graph & Vector Search 3.1",
+      "description": "OpenAPI 3.1.0 knowledge graph & semantic vector search API with batch upserts, NDJSON streaming export, and a recursive allOf/oneOf boolean filter AST",
+      "fixture": "fixtures/60_knowledge_graph_vector_search_31.yaml"
     }
   ]
 }

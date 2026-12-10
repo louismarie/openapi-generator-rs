@@ -520,7 +520,10 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Python | Target::PythonHttpx | Target::PythonFastapi => {
+        Target::Python
+        | Target::PythonHttpx
+        | Target::PythonStdlibServer
+        | Target::PythonFastapi => {
             if rel.ends_with("/models/__init__.py") {
                 FileKind::ModelIndex
             } else if rel.contains("/models/") && rel.ends_with(".py") {
@@ -542,7 +545,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Rust | Target::RustAxum => {
+        Target::Rust | Target::RustAxum | Target::RustCli => {
             if rel == "src/models/mod.rs" {
                 FileKind::ModelIndex
             } else if rel.starts_with("src/models/") && rel.ends_with(".rs") {
@@ -664,7 +667,10 @@ fn format_header_comment(raw: &str, target: Target) -> String {
             out.push_str(" */\n\n");
             out
         }
-        Target::Python | Target::PythonHttpx | Target::PythonFastapi => {
+        Target::Python
+        | Target::PythonHttpx
+        | Target::PythonStdlibServer
+        | Target::PythonFastapi => {
             let mut out = String::new();
             for line in trimmed.lines() {
                 if line.is_empty() {
@@ -678,7 +684,7 @@ fn format_header_comment(raw: &str, target: Target) -> String {
             out.push('\n');
             out
         }
-        Target::Rust | Target::RustAxum => {
+        Target::Rust | Target::RustAxum | Target::RustCli => {
             let mut out = String::new();
             for line in trimmed.lines() {
                 if line.is_empty() {
@@ -719,7 +725,10 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
             }
             format!("{block}\n{content}")
         }
-        Target::Python | Target::PythonHttpx | Target::PythonFastapi => {
+        Target::Python
+        | Target::PythonHttpx
+        | Target::PythonStdlibServer
+        | Target::PythonFastapi => {
             const FUTURE: &str = "from __future__ import annotations\n";
             if let Some(pos) = content.find(FUTURE) {
                 let insert_at = pos + FUTURE.len();
@@ -739,6 +748,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         | Target::TypescriptMcpServer
         | Target::Rust
         | Target::RustAxum
+        | Target::RustCli
         | Target::Java
         | Target::JavaHttpClient
         | Target::JavaServer => {

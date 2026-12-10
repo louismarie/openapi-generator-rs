@@ -555,7 +555,7 @@ fn generate_fixture_sdk(
 /// Run the full end-to-end live mock HTTP/MCP runtime execution suite across all generated
 /// client & server targets (`typescript-fetch`, `typescript-axios`, `python` + `python-httpx`,
 /// `go`, `rust`, `rust-axum`, `mock`, `go-server`, `java-server`, `typescript-node-server`,
-/// `php-server`, `typescript-mcp-server`, and `java-httpclient`).
+/// `php-server`, `typescript-mcp-server`, `java-httpclient`, `python-stdlib-server`, and `rust-cli`).
 pub fn run_runtime_contract_suite(
     tsc_bin: Option<&Path>,
     local_go: bool,
@@ -745,6 +745,31 @@ pub fn run_runtime_contract_suite(
         local_javac,
         docker_java_img,
     ));
+
+    // 14. Generated `python-stdlib-server` (zero-dep Python 3.12+ ThreadingHTTPServer) <->
+    //     generated `java-httpclient` (JDK 21), `typescript-fetch`, and `go` clients live!
+    if let Some(tsc) = tsc_bin {
+        results.push(run_python_stdlib_server_interop_live(
+            &tmp_root,
+            tsc,
+            local_go,
+            docker_go_img,
+            local_javac,
+            docker_java_img,
+        ));
+    } else {
+        results.push(RuntimeTestResult {
+            suite: "petstore-python-stdlib-server<->clients".to_string(),
+            target: "python-stdlib-server<->java-httpclient+ts+go".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "tsc not available for python-stdlib-server interop test".to_string(),
+        });
+    }
+
+    // 15. Generated `rust-cli` standalone binary <-> live generated `rust-axum` HTTP server!
+    results.push(run_rust_cli_rust_axum_live(&tmp_root));
 
     results
 }
@@ -8055,5 +8080,1244 @@ public final class HttpClientInteropDriver {
             elapsed_ms,
             detail: format!("failed to execute java-httpclient driver: {e}"),
         },
+    }
+}
+
+/// 14th live runtime suite: boots a generated zero-dependency Python 3.12+
+/// `python-stdlib-server` (`http.server.ThreadingHTTPServer`) on ephemeral `127.0.0.1:0`
+/// and drives it LIVE over HTTP from generated `java-httpclient` (JDK 21), `typescript-fetch`,
+/// and `go` clients sequentially against the same shared server state!
+fn run_python_stdlib_server_interop_live(
+    tmp_root: &Path,
+    tsc: &Path,
+    local_go: bool,
+    docker_go_img: Option<&str>,
+    local_javac: bool,
+    docker_java_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-python-stdlib-server<->clients".to_string();
+    let target_label = "python-stdlib-server<->java-httpclient+ts+go".to_string();
+
+    if !local_javac && docker_java_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "neither local javac nor Docker Java 21 image available".to_string(),
+        };
+    }
+
+    let base_dir = tmp_root.join("interop-python-stdlib-server");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let py_srv_dir = base_dir.join("py-srv");
+    let jhc_dir = base_dir.join("java-httpclient");
+    let ts_src = base_dir.join("ts-src");
+    let ts_dist = base_dir.join("ts-dist");
+    let go_client_dir = base_dir.join("go-client");
+
+    let py_srv_opts = GeneratorOptions::default();
+    let mut jhc_props = BTreeMap::new();
+    jhc_props.insert(
+        "invokerPackage".to_string(),
+        "org.interop.pystdlib".to_string(),
+    );
+    let jhc_opts = GeneratorOptions {
+        additional_properties: jhc_props,
+        ..GeneratorOptions::default()
+    };
+    let mut go_props = BTreeMap::new();
+    go_props.insert(
+        "goModule".to_string(),
+        "example.com/pystdlibinterop/petclient".to_string(),
+    );
+    let go_opts = GeneratorOptions {
+        package_name: Some("petclient".to_string()),
+        additional_properties: go_props,
+        ..GeneratorOptions::default()
+    };
+    let default_opts = GeneratorOptions::default();
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::PythonStdlibServer,
+        &py_srv_opts,
+        &py_srv_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::JavaHttpClient,
+            &jhc_opts,
+            &jhc_dir,
+        )
+    })
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::TypescriptFetch,
+            &default_opts,
+            &ts_src,
+        )
+    })
+    .and_then(|_| compile_ts_to_cjs(&ts_src, &ts_dist, tsc))
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::Go,
+            &go_opts,
+            &go_client_dir.join("petclient"),
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen/compile setup failed: {e}"),
+        };
+    }
+
+    // 1. Write the live Python 3.12 stdlib HTTP server implementing generated handler interfaces
+    let py_server_main = r#"from __future__ import annotations
+import sys
+import threading
+
+sys.path.insert(0, sys.argv[1])
+
+from openapi_server import (
+    HttpError,
+    NewPet,
+    NotFoundError,
+    Order,
+    Pet,
+    PetApiHandler,
+    PetStatus,
+    PetStatusUpdate,
+    Response,
+    StoreApiHandler,
+    build_router,
+    create_server,
+)
+
+
+class InMemoryPetstore(PetApiHandler, StoreApiHandler):
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._next_pet_id = 0
+        self._next_order_id = 0
+        self._pets: dict[int, Pet] = {}
+        self._orders: dict[int, Order] = {}
+
+    def list_pets(self, limit=None, status=None, x_request_id=None):
+        with self._lock:
+            pets = [self._pets[k] for k in sorted(self._pets.keys())]
+            if status:
+                allowed = {s.value if hasattr(s, "value") else str(s) for s in status}
+                pets = [
+                    p
+                    for p in pets
+                    if p.status is not None
+                    and (p.status.value if hasattr(p.status, "value") else str(p.status))
+                    in allowed
+                ]
+            if limit is not None and limit >= 0:
+                pets = pets[:limit]
+            return pets
+
+    def create_pet(self, new_pet: NewPet):
+        with self._lock:
+            self._next_pet_id += 1
+            pid = self._next_pet_id
+            pet = Pet(
+                id=pid,
+                name=new_pet.name,
+                photo_urls=list(new_pet.photo_urls) if new_pet.photo_urls is not None else [],
+                category=new_pet.category,
+                tags=new_pet.tags,
+                status=new_pet.status if new_pet.status is not None else PetStatus.AVAILABLE,
+            )
+            self._pets[pid] = pet
+            return Response.json(pet, status=201)
+
+    def get_pet_by_id(self, pet_id: int):
+        with self._lock:
+            pet = self._pets.get(pet_id)
+            if pet is None:
+                raise NotFoundError(f"pet {pet_id} not found")
+            return pet
+
+    def replace_pet(self, pet_id: int, new_pet: NewPet):
+        with self._lock:
+            if pet_id not in self._pets:
+                raise NotFoundError(f"pet {pet_id} not found")
+            pet = Pet(
+                id=pet_id,
+                name=new_pet.name,
+                photo_urls=list(new_pet.photo_urls) if new_pet.photo_urls is not None else [],
+                category=new_pet.category,
+                tags=new_pet.tags,
+                status=new_pet.status if new_pet.status is not None else PetStatus.AVAILABLE,
+            )
+            self._pets[pet_id] = pet
+            return pet
+
+    def update_pet_status(self, pet_id: int, if_match: str, pet_status_update: PetStatusUpdate):
+        if not if_match:
+            raise HttpError(400, "missing If-Match header", code="bad_request")
+        with self._lock:
+            pet = self._pets.get(pet_id)
+            if pet is None:
+                raise NotFoundError(f"pet {pet_id} not found")
+            pet.status = pet_status_update.status
+            return pet
+
+    def delete_pet(self, pet_id: int, hard=None):
+        with self._lock:
+            if pet_id not in self._pets:
+                raise NotFoundError(f"pet {pet_id} not found")
+            del self._pets[pet_id]
+            return Response.no_content()
+
+    def get_inventory(self):
+        with self._lock:
+            counts: dict[str, int] = {}
+            for p in self._pets.values():
+                if p.status is not None:
+                    key = p.status.value if hasattr(p.status, "value") else str(p.status)
+                    counts[key] = counts.get(key, 0) + 1
+            return counts
+
+    def place_order(self, order: Order):
+        with self._lock:
+            self._next_order_id += 1
+            oid = order.id if order.id else self._next_order_id
+            saved = Order(
+                id=oid,
+                pet_id=order.pet_id,
+                quantity=order.quantity,
+                status=order.status,
+                complete=order.complete if order.complete is not None else True,
+                ship_date=order.ship_date,
+            )
+            self._orders[oid] = saved
+            return saved
+
+
+store = InMemoryPetstore()
+router = build_router(pet=store, store=store)
+server = create_server(router, host="127.0.0.1", port=0, quiet=True)
+print(f"PORT={server.port}", flush=True)
+try:
+    server.serve_forever()
+except KeyboardInterrupt:
+    pass
+finally:
+    server.server_close()
+"#;
+    let py_server_script = base_dir.join("run_py_server.py");
+    if let Err(e) = fs::write(&py_server_script, py_server_main) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write run_py_server.py: {e}"),
+        };
+    }
+
+    // 2. Write & compile JDK 21 `java-httpclient` client driver (7 requests)
+    let jhc_driver = r#"package org.interop.pystdlib;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import org.interop.pystdlib.api.PetApi;
+import org.interop.pystdlib.api.StoreApi;
+import org.interop.pystdlib.model.NewPet;
+import org.interop.pystdlib.model.Order;
+import org.interop.pystdlib.model.Pet;
+import org.interop.pystdlib.model.PetStatus;
+import org.interop.pystdlib.model.PetStatusUpdate;
+
+public final class PyServerJavaDriver {
+    private static void check(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError(msg);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        check(args.length == 1, "expected <baseUrl>");
+        try (ApiClient client = ApiClient.builder()
+                .basePath(args[0])
+                .bearerToken("py-stdlib-live-token")
+                .connectTimeout(Duration.ofSeconds(10))
+                .requestTimeout(Duration.ofSeconds(15))
+                .useVirtualThreads()
+                .build()) {
+            PetApi petApi = new PetApi(client);
+            StoreApi storeApi = new StoreApi(client);
+
+            // 1. Async POST /pets -> 201
+            ApiResponse<Pet> c1 = petApi.createPetWithHttpInfoAsync(
+                new NewPet(null, "PyDuck", List.of("https://img.example.com/duck.png"), PetStatus.AVAILABLE, null)
+            ).join();
+            check(c1.statusCode() == 201 && c1.data().id() == 1L && "PyDuck".equals(c1.data().name()), "create pet 1 failed");
+
+            // 2. Async POST /pets -> 201
+            Pet p2 = petApi.createPetAsync(
+                new NewPet(null, "PyCat", List.of("https://img.example.com/cat.png"), PetStatus.PENDING, null)
+            ).join();
+            check(p2.id() == 2L && p2.status() == PetStatus.PENDING, "create pet 2 failed");
+
+            // 3, 4, 5. Parallel CompletableFuture.allOf: listPets + getPetById + getInventory
+            CompletableFuture<ApiResponse<List<Pet>>> listF = petApi.listPetsWithHttpInfoAsync(
+                10, List.of(PetStatus.AVAILABLE), UUID.randomUUID()
+            );
+            CompletableFuture<Pet> getF = petApi.getPetByIdAsync(1L);
+            CompletableFuture<Map<String, Integer>> invF = storeApi.getInventoryAsync();
+            CompletableFuture.allOf(listF, getF, invF).join();
+
+            check(listF.join().statusCode() == 200 && listF.join().data().size() == 1, "filtered list failed");
+            check("PyDuck".equals(getF.join().name()), "getPetById(1) mismatch");
+            Map<String, Integer> inv = invF.join();
+            check(Integer.valueOf(1).equals(inv.get("available")) && Integer.valueOf(1).equals(inv.get("pending")),
+                "inventory mismatch: " + inv);
+
+            // 6. Sync PATCH /pets/1 -> sold
+            Pet patched = petApi.updatePetStatus(1L, "\"etag-py-1\"", new PetStatusUpdate("adopted", PetStatus.SOLD));
+            check(patched.status() == PetStatus.SOLD, "patch pet 1 failed");
+
+            // 7. Async POST /store/orders
+            Order order = storeApi.placeOrderAsync(
+                new Order(Boolean.FALSE, null, 1L, 1, null, Order.OrderStatusEnum.PLACED)
+            ).join();
+            check(order.id() != null && order.petId() == 1L, "placeOrder failed");
+            System.out.println("OK_JAVA_PY_STDLIB");
+        }
+    }
+}
+"#;
+    if let Err(e) = fs::write(
+        jhc_dir.join("src/main/java/org/interop/pystdlib/PyServerJavaDriver.java"),
+        jhc_driver,
+    ) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write PyServerJavaDriver.java: {e}"),
+        };
+    }
+
+    let jhc_classes = jhc_dir.join("classes");
+    let _ = fs::create_dir_all(&jhc_classes);
+    let javac_res: Result<(), String> = if local_javac {
+        let mut java_files = Vec::new();
+        collect_files_with_ext_rt(&jhc_dir, "java", &mut java_files);
+        java_files.sort();
+        Command::new("javac")
+            .args(["-d"])
+            .arg(&jhc_classes)
+            .args(&java_files)
+            .output()
+            .map_err(|e| e.to_string())
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+                }
+            })
+    } else {
+        let img = docker_java_img.unwrap_or("eclipse-temurin:21-jdk-alpine");
+        let abs_dir = fs::canonicalize(&jhc_dir).unwrap_or_else(|_| jhc_dir.clone());
+        let uid_gid = crate::current_uid_gid();
+        Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "-u",
+                &uid_gid,
+                "-v",
+                &format!("{}:/work", abs_dir.display()),
+                img,
+                "sh",
+                "-c",
+                "mkdir -p /work/classes && find /work/src -name '*.java' | sort > /tmp/js.txt && javac -d /work/classes @/tmp/js.txt",
+            ])
+            .output()
+            .map_err(|e| e.to_string())
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
+                }
+            })
+    };
+    if let Err(e) = javac_res {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("java-httpclient javac failed: {e}"),
+        };
+    }
+
+    // 3. Boot the live Python 3.12 stdlib HTTP server on ephemeral 127.0.0.1:0
+    let mut py_child = match Command::new("python3")
+        .arg(&py_server_script)
+        .arg(&py_srv_dir)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn python-stdlib-server: {e}"),
+            };
+        }
+    };
+
+    let stop_py = |c: &mut std::process::Child| {
+        let _ = c.kill();
+        let _ = c.wait();
+    };
+
+    let py_port = py_child.stdout.take().and_then(|stdout| {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line.trim()
+            .strip_prefix("PORT=")
+            .and_then(|p| p.parse::<u16>().ok())
+    });
+    let Some(py_port) = py_port else {
+        stop_py(&mut py_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "python-stdlib-server failed to report bound port".to_string(),
+        };
+    };
+    let base_url = format!("http://127.0.0.1:{py_port}");
+
+    // Client 1: JDK 21 `java-httpclient` (7 requests)
+    let java_out = if local_javac {
+        Command::new("java")
+            .args(["-cp"])
+            .arg(&jhc_classes)
+            .arg("org.interop.pystdlib.PyServerJavaDriver")
+            .arg(&base_url)
+            .output()
+    } else {
+        let img = docker_java_img.unwrap_or("eclipse-temurin:21-jdk-alpine");
+        let abs_jhc = fs::canonicalize(&jhc_dir).unwrap_or_else(|_| jhc_dir.clone());
+        Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--network",
+                "host",
+                "-v",
+                &format!("{}:/work:ro", abs_jhc.display()),
+                img,
+                "java",
+                "-cp",
+                "/work/classes",
+                "org.interop.pystdlib.PyServerJavaDriver",
+                &base_url,
+            ])
+            .output()
+    };
+    if let Err(e) = java_out
+        .map_err(|e| format!("failed to execute java-httpclient driver: {e}"))
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "java-httpclient <-> python-stdlib-server failed: {} {}",
+                    String::from_utf8_lossy(&o.stdout).trim(),
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        })
+    {
+        stop_py(&mut py_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    let mut verified_total = 7usize;
+
+    // Client 2: Generated `typescript-fetch` hitting the SAME live Python stdlib server (5 requests)
+    let ts_driver = r#"
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const baseUrl = process.argv[2];
+const distDir = process.argv[3];
+
+(async () => {
+    const sdk = require(path.resolve(distDir, 'index.js'));
+    const cfg = new sdk.Configuration({ basePath: baseUrl });
+    const petApi = new sdk.PetApi(cfg);
+
+    // 8. Read pet #1 created & patched to sold by Java 21 client
+    const duck = await petApi.getPetById({ petId: 1 });
+    assert.equal(duck.id, 1);
+    assert.equal(duck.name, 'PyDuck');
+    assert.equal(duck.status, 'sold');
+
+    // 9. Create pet #3 from TypeScript client
+    const fox = await petApi.createPet({
+        newPet: { name: 'TsFox', photoUrls: ['https://img.example.com/fox.png'], status: 'available' }
+    });
+    assert.equal(fox.id, 3);
+    assert.equal(fox.name, 'TsFox');
+
+    // 10. Filtered listPets(status=['available']) returns only TsFox
+    const avail = await petApi.listPets({ status: ['available'] });
+    assert.equal(avail.length, 1);
+    assert.equal(avail[0].name, 'TsFox');
+
+    // 11. PUT /pets/2 replaces PyCat with PyCatPrime (available)
+    const replaced = await petApi.replacePet({
+        petId: 2,
+        newPet: { name: 'PyCatPrime', photoUrls: ['https://img.example.com/cat2.png'], status: 'available' }
+    });
+    assert.equal(replaced.id, 2);
+    assert.equal(replaced.name, 'PyCatPrime');
+    assert.equal(replaced.status, 'available');
+
+    // 12. Verify Python stdlib JSON validation rejects missing required `name` with 400
+    const badRes = await fetch(`${baseUrl}/pets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ photoUrls: [] }),
+    });
+    assert.equal(badRes.status, 400);
+    const badJson = await badRes.json();
+    assert.equal(badJson.code, 'validation_error');
+})().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
+"#;
+    let ts_driver_path = base_dir.join("ts_driver.js");
+    let _ = fs::write(&ts_driver_path, ts_driver);
+    let ts_out = Command::new("node")
+        .arg(&ts_driver_path)
+        .arg(&base_url)
+        .arg(&ts_dist)
+        .output();
+    if let Err(e) = ts_out
+        .map_err(|e| format!("failed to run node typescript-fetch driver: {e}"))
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "typescript-fetch <-> python-stdlib-server failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        })
+    {
+        stop_py(&mut py_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: verified_total,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+    verified_total += 5;
+
+    // Client 3: Generated `go` client hitting the SAME live Python stdlib server (4 requests)
+    if local_go || docker_go_img.is_some() {
+        let go_mod = r#"module example.com/pystdlibinterop/runner
+
+go 1.21
+
+require example.com/pystdlibinterop/petclient v0.0.0
+
+replace example.com/pystdlibinterop/petclient => ./petclient
+"#;
+        let go_test = r#"package runner_test
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"example.com/pystdlibinterop/petclient"
+)
+
+func TestGoClientAgainstPythonStdlibServer(t *testing.T) {
+	baseURL := os.Getenv("PY_STDLIB_SRV_URL")
+	if baseURL == "" {
+		t.Fatal("PY_STDLIB_SRV_URL not set")
+	}
+	ctx := context.Background()
+	cfg := petclient.NewConfiguration()
+	cfg.Servers = []petclient.ServerConfiguration{{URL: baseURL}}
+	client := petclient.NewAPIClient(cfg)
+
+	// 13. Read pet #3 created by TypeScript client
+	fox, resp, err := client.PetAPI.GetPetById(ctx, 3).Execute()
+	if err != nil || resp.StatusCode != 200 || fox.Name != "TsFox" || fox.GetStatus() != petclient.PET_STATUS_AVAILABLE {
+		t.Fatalf("GetPetById(3) failed: status=%v err=%v pet=%+v", resp, err, fox)
+	}
+
+	// 14. Inventory reflects Java + TS mutations: sold=1, available=2
+	inv, resp, err := client.StoreAPI.GetInventory(ctx).Execute()
+	if err != nil || resp.StatusCode != 200 || inv["sold"] != 1 || inv["available"] != 2 {
+		t.Fatalf("GetInventory failed: status=%v err=%v inv=%+v", resp, err, inv)
+	}
+
+	// 15. DELETE /pets/3?hard=true -> 204 No Content
+	resp, err = client.PetAPI.DeletePet(ctx, 3).Hard(true).Execute()
+	if err != nil || resp.StatusCode != 204 {
+		t.Fatalf("DeletePet(3) failed: status=%v err=%v", resp, err)
+	}
+
+	// 16. GET /pets/3 -> 404 Not Found
+	_, resp, err = client.PetAPI.GetPetById(ctx, 3).Execute()
+	if err == nil || resp == nil || resp.StatusCode != 404 {
+		t.Fatalf("expected 404 after delete, got resp=%v err=%v", resp, err)
+	}
+}
+"#;
+        let _ = fs::write(go_client_dir.join("go.mod"), go_mod);
+        let _ = fs::write(go_client_dir.join("interop_test.go"), go_test);
+
+        let go_out = if local_go {
+            Command::new("go")
+                .args(["test", "-v", "-count=1", "."])
+                .current_dir(&go_client_dir)
+                .env("PY_STDLIB_SRV_URL", &base_url)
+                .output()
+        } else {
+            let img = docker_go_img.unwrap_or("golang:1.26-bookworm");
+            let abs_dir =
+                fs::canonicalize(&go_client_dir).unwrap_or_else(|_| go_client_dir.clone());
+            Command::new("docker")
+                .args([
+                    "run",
+                    "--rm",
+                    "--network",
+                    "host",
+                    "-e",
+                    &format!("PY_STDLIB_SRV_URL={base_url}"),
+                    "-e",
+                    "GOCACHE=/tmp/go-build",
+                    "-e",
+                    "GOPATH=/tmp/go",
+                    "-v",
+                    &format!("{}:/work:ro", abs_dir.display()),
+                    "-w",
+                    "/work",
+                    img,
+                    "go",
+                    "test",
+                    "-v",
+                    "-count=1",
+                    ".",
+                ])
+                .output()
+        };
+        if let Err(e) = go_out
+            .map_err(|e| format!("failed to run go client against python-stdlib-server: {e}"))
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "go client <-> python-stdlib-server failed: {} {}",
+                        String::from_utf8_lossy(&o.stdout).trim(),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ))
+                }
+            })
+        {
+            stop_py(&mut py_child);
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: verified_total,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: e,
+            };
+        }
+        verified_total += 4;
+    }
+
+    stop_py(&mut py_child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    RuntimeTestResult {
+        suite,
+        target: target_label,
+        passed: true,
+        requests_verified: verified_total,
+        elapsed_ms,
+        detail: format!(
+            "{verified_total} live cross-language requests verified: generated zero-dep Python 3.12+ ThreadingHTTPServer (regex routing + dataclass/TypedDict validation + 400/404 errors) <-> generated java-httpclient (JDK 21), typescript-fetch, and go clients"
+        ),
+    }
+}
+
+/// 15th live runtime suite: compiles BOTH the generated `rust-cli` standalone binary AND a
+/// generated `rust-axum` HTTP server offline, boots the live `rust-axum` server, and invokes
+/// the compiled `rust-cli` binary as a real subprocess (`create` -> `list` -> `get` -> `patch`
+/// -> `delete` -> `404` non-zero exit code)!
+fn run_rust_cli_rust_axum_live(tmp_root: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-rust-cli<->rust-axum".to_string();
+    let target_label = "rust-cli<->rust-axum".to_string();
+
+    let base_dir = tmp_root.join("interop-rust-cli-axum");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let axum_dir = base_dir.join("axum_petstore");
+    let cli_dir = base_dir.join("petstore_cli");
+    let srv_bin_dir = base_dir.join("server_bin");
+
+    let axum_opts = GeneratorOptions {
+        package_name: Some("rt_cli_axum_petstore".to_string()),
+        ..GeneratorOptions::default()
+    };
+    let cli_opts = GeneratorOptions {
+        package_name: Some("rt_petstore_cli".to_string()),
+        ..GeneratorOptions::default()
+    };
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::RustAxum,
+        &axum_opts,
+        &axum_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::RustCli,
+            &cli_opts,
+            &cli_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    let ws_toml = r#"[workspace]
+resolver = "2"
+members = [
+    "axum_petstore",
+    "server_bin",
+    "petstore_cli",
+]
+"#;
+    let srv_toml = r#"[package]
+name = "rt_cli_axum_server_bin"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rt_cli_axum_petstore = { path = "../axum_petstore" }
+"#;
+    let srv_main = r#"#![forbid(unsafe_code)]
+
+use rt_cli_axum_petstore::apis::pet_api::{
+    CreatePetResponse, DeletePetPathParams, DeletePetQueryParams, DeletePetResponse,
+    GetPetByIdPathParams, GetPetByIdResponse, ListPetsHeaderParams, ListPetsQueryParams,
+    ListPetsResponse, PetApi, ReplacePetPathParams, ReplacePetResponse,
+    UpdatePetStatusHeaderParams, UpdatePetStatusPathParams, UpdatePetStatusResponse,
+};
+use rt_cli_axum_petstore::apis::store_api::{
+    GetInventoryResponse, PlaceOrderResponse, StoreApi,
+};
+use rt_cli_axum_petstore::models::{NewPet, Order, Pet, PetStatus, PetStatusUpdate};
+use rt_cli_axum_petstore::server::{Json, Path, Query, ServerError};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct StoreState {
+    next_pet_id: i64,
+    next_order_id: i64,
+    pets: BTreeMap<i64, Pet>,
+    orders: BTreeMap<i64, Order>,
+}
+
+#[derive(Default)]
+struct PetstoreServer {
+    state: Mutex<StoreState>,
+}
+
+impl PetApi for PetstoreServer {
+    fn list_pets(
+        &self,
+        query: Query<ListPetsQueryParams>,
+        _headers: ListPetsHeaderParams,
+    ) -> Result<ListPetsResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let mut out: Vec<Pet> = guard
+            .pets
+            .values()
+            .filter(|pet| match &query.0.status {
+                Some(statuses) if !statuses.is_empty() => pet
+                    .status
+                    .as_ref()
+                    .is_some_and(|st| statuses.contains(st)),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        if let Some(lim) = query.0.limit {
+            if lim >= 0 {
+                out.truncate(lim as usize);
+            }
+        }
+        Ok(ListPetsResponse::Status200(out))
+    }
+
+    fn create_pet(&self, body: Json<NewPet>) -> Result<CreatePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.next_pet_id += 1;
+        let id = guard.next_pet_id;
+        let req = body.0;
+        let mut pet = Pet::new(id, req.name, req.photo_urls.unwrap_or_default());
+        pet.category = req.category;
+        pet.tags = req.tags;
+        pet.status = req.status.or(Some(PetStatus::Available));
+        guard.pets.insert(id, pet.clone());
+        Ok(CreatePetResponse::Status201(pet))
+    }
+
+    fn get_pet_by_id(
+        &self,
+        path: Path<GetPetByIdPathParams>,
+    ) -> Result<GetPetByIdResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        match guard.pets.get(&path.0.pet_id) {
+            Some(p) => Ok(GetPetByIdResponse::Status200(p.clone())),
+            None => Ok(GetPetByIdResponse::Status404),
+        }
+    }
+
+    fn replace_pet(
+        &self,
+        path: Path<ReplacePetPathParams>,
+        body: Json<NewPet>,
+    ) -> Result<ReplacePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let id = path.0.pet_id;
+        let req = body.0;
+        let mut pet = Pet::new(id, req.name, req.photo_urls.unwrap_or_default());
+        pet.category = req.category;
+        pet.tags = req.tags;
+        pet.status = req.status.or(Some(PetStatus::Available));
+        guard.pets.insert(id, pet.clone());
+        Ok(ReplacePetResponse::Status200(pet))
+    }
+
+    fn delete_pet(
+        &self,
+        path: Path<DeletePetPathParams>,
+        _query: Query<DeletePetQueryParams>,
+    ) -> Result<DeletePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.pets.remove(&path.0.pet_id);
+        Ok(DeletePetResponse::Status204)
+    }
+
+    fn update_pet_status(
+        &self,
+        path: Path<UpdatePetStatusPathParams>,
+        headers: UpdatePetStatusHeaderParams,
+        body: Json<PetStatusUpdate>,
+    ) -> Result<UpdatePetStatusResponse, ServerError> {
+        if headers.if_match.is_empty() {
+            return Err(ServerError::bad_request("missing If-Match header"));
+        }
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let Some(pet) = guard.pets.get_mut(&path.0.pet_id) else {
+            return Err(ServerError::not_found("pet not found"));
+        };
+        pet.status = Some(body.0.status);
+        Ok(UpdatePetStatusResponse::Status200(pet.clone()))
+    }
+}
+
+impl StoreApi for PetstoreServer {
+    fn get_inventory(&self) -> Result<GetInventoryResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let mut counts: BTreeMap<String, i32> = BTreeMap::new();
+        for pet in guard.pets.values() {
+            if let Some(st) = &pet.status {
+                *counts.entry(st.to_string()).or_insert(0) += 1;
+            }
+        }
+        Ok(GetInventoryResponse::Status200(counts))
+    }
+
+    fn place_order(&self, body: Json<Order>) -> Result<PlaceOrderResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.next_order_id += 1;
+        let oid = guard.next_order_id;
+        let mut order = body.0;
+        if order.id.is_none() {
+            order.id = Some(oid);
+        }
+        guard.orders.insert(oid, order.clone());
+        Ok(PlaceOrderResponse::Status200(order))
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let srv = Arc::new(PetstoreServer::default());
+    let app = rt_cli_axum_petstore::router::new(srv);
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    println!("PORT={port}");
+    std::io::stdout().flush()?;
+    rt_cli_axum_petstore::server::serve(listener, app)?;
+    Ok(())
+}
+"#;
+
+    let _ = fs::create_dir_all(srv_bin_dir.join("src"));
+    let _ = fs::write(base_dir.join("Cargo.toml"), ws_toml);
+    let _ = fs::write(srv_bin_dir.join("Cargo.toml"), srv_toml);
+    let _ = fs::write(srv_bin_dir.join("src/main.rs"), srv_main);
+    let _ = fs::copy("Cargo.lock", base_dir.join("Cargo.lock"));
+
+    let target_dir = PathBuf::from("parity/tmp/rust-check-target");
+    let _ = fs::create_dir_all(&target_dir);
+    let abs_target = fs::canonicalize(&target_dir).unwrap_or(target_dir);
+
+    let build = Command::new("cargo")
+        .args(["build", "--workspace", "--offline"])
+        .current_dir(&base_dir)
+        .env("CARGO_TARGET_DIR", &abs_target)
+        .env("RUSTFLAGS", "-D warnings")
+        .output();
+
+    match build {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!(
+                    "cargo build rust-cli + rust-axum failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+            };
+        }
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to run cargo build: {e}"),
+            };
+        }
+    }
+
+    let srv_bin = abs_target.join("debug/rt_cli_axum_server_bin");
+    let cli_bin = abs_target.join("debug/rt_petstore_cli");
+
+    let mut srv_child = match Command::new(&srv_bin)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn rust-axum server: {e}"),
+            };
+        }
+    };
+
+    let stop_srv = |c: &mut std::process::Child| {
+        let _ = c.kill();
+        let _ = c.wait();
+    };
+
+    let port = srv_child.stdout.take().and_then(|stdout| {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line.trim()
+            .strip_prefix("PORT=")
+            .and_then(|p| p.parse::<u16>().ok())
+    });
+    let Some(port) = port else {
+        stop_srv(&mut srv_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "rust-axum server failed to report bound port".to_string(),
+        };
+    };
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    let run_cli = |args: &[&str]| -> Result<(i32, String, String), String> {
+        let out = Command::new(&cli_bin)
+            .args(args)
+            .output()
+            .map_err(|e| format!("failed to invoke rust-cli binary: {e}"))?;
+        let code = out.status.code().unwrap_or(-1);
+        Ok((
+            code,
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    };
+
+    let res: Result<usize, String> = (|| {
+        // 0. --help lists generated subcommands
+        let (code, stdout, stderr) = run_cli(&["--help"])?;
+        if code != 0 || !stdout.contains("create-pet") || !stdout.contains("list-pets") {
+            return Err(format!(
+                "--help failed (code={code}): stdout={stdout} stderr={stderr}"
+            ));
+        }
+
+        // 1. create-pet #1 (Rusty, available) with --bearer-token
+        let (code, stdout, stderr) = run_cli(&[
+            "create-pet",
+            "--base-url",
+            &base_url,
+            "--bearer-token",
+            "cli-bearer-token",
+            "--body-json",
+            r#"{"name":"Rusty","photoUrls":["https://img.example.com/rusty.png"],"status":"available"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #1 failed (code={code}): {stderr}"));
+        }
+        let p1: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #1 non-JSON stdout: {e} ({stdout})"))?;
+        if p1.get("id").and_then(|v| v.as_i64()) != Some(1)
+            || p1.get("name").and_then(|v| v.as_str()) != Some("Rusty")
+            || !stdout.contains('\n')
+        {
+            return Err(format!("create-pet #1 unexpected pretty JSON: {stdout}"));
+        }
+
+        // 2. create-pet #2 (Ferris, pending) with --api-key
+        let (code, stdout, stderr) = run_cli(&[
+            "--base-url",
+            &base_url,
+            "--api-key",
+            "cli-api-key",
+            "create-pet",
+            "--body-json",
+            r#"{"name":"Ferris","photoUrls":["https://img.example.com/ferris.png"],"status":"pending"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #2 failed (code={code}): {stderr}"));
+        }
+        let p2: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #2 non-JSON stdout: {e}"))?;
+        if p2.get("id").and_then(|v| v.as_i64()) != Some(2)
+            || p2.get("name").and_then(|v| v.as_str()) != Some("Ferris")
+        {
+            return Err(format!("create-pet #2 unexpected payload: {stdout}"));
+        }
+
+        // 3. list-pets --query-limit 10 -> returns 2 pets
+        let (code, stdout, stderr) =
+            run_cli(&["list-pets", "--base-url", &base_url, "--query-limit", "10"])?;
+        if code != 0 {
+            return Err(format!("list-pets failed (code={code}): {stderr}"));
+        }
+        let all: Vec<serde_json::Value> =
+            serde_json::from_str(&stdout).map_err(|e| format!("list-pets non-JSON stdout: {e}"))?;
+        if all.len() != 2 {
+            return Err(format!("expected 2 pets from list-pets, got {}", all.len()));
+        }
+
+        // 4. list-pets --query-status available -> returns only Rusty
+        let (code, stdout, stderr) = run_cli(&[
+            "list-pets",
+            "--base-url",
+            &base_url,
+            "--query-status",
+            "available",
+        ])?;
+        if code != 0 {
+            return Err(format!("filtered list-pets failed (code={code}): {stderr}"));
+        }
+        let avail: Vec<serde_json::Value> = serde_json::from_str(&stdout)
+            .map_err(|e| format!("filtered list-pets non-JSON stdout: {e}"))?;
+        if avail.len() != 1 || avail[0].get("name").and_then(|v| v.as_str()) != Some("Rusty") {
+            return Err(format!("filtered list-pets unexpected: {stdout}"));
+        }
+
+        // 5. get-pet-by-id --path-pet-id 1 -> Rusty
+        let (code, stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+        ])?;
+        if code != 0 {
+            return Err(format!("get-pet-by-id(1) failed (code={code}): {stderr}"));
+        }
+        let got: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("get-pet-by-id non-JSON stdout: {e}"))?;
+        if got.get("name").and_then(|v| v.as_str()) != Some("Rusty") {
+            return Err(format!("get-pet-by-id(1) unexpected: {stdout}"));
+        }
+
+        // 6. update-pet-status --path-pet-id 1 --header-if-match '"etag-1"' -> sold
+        let (code, stdout, stderr) = run_cli(&[
+            "update-pet-status",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+            "--header-if-match",
+            "\"etag-1\"",
+            "--body-json",
+            r#"{"status":"sold","reason":"adopted"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("update-pet-status failed (code={code}): {stderr}"));
+        }
+        let patched: serde_json::Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("update-pet-status non-JSON stdout: {e}"))?;
+        if patched.get("status").and_then(|v| v.as_str()) != Some("sold") {
+            return Err(format!("update-pet-status unexpected: {stdout}"));
+        }
+
+        // 7. delete-pet --path-pet-id 2 --query-hard true -> 204 exit 0
+        let (code, _stdout, stderr) = run_cli(&[
+            "delete-pet",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+            "--query-hard",
+            "true",
+        ])?;
+        if code != 0 {
+            return Err(format!("delete-pet(2) failed (code={code}): {stderr}"));
+        }
+
+        // 8. get-pet-by-id --path-pet-id 2 -> 404 non-zero exit code!
+        let (code, _stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+        ])?;
+        if code == 0 || !stderr.contains("404") {
+            return Err(format!(
+                "expected non-zero exit code with HTTP 404 on deleted pet #2, got code={code} stderr={stderr}"
+            ));
+        }
+
+        Ok(8)
+    })();
+
+    stop_srv(&mut srv_child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match res {
+        Ok(reqs) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: reqs,
+            elapsed_ms,
+            detail: format!(
+                "{reqs} live CLI->HTTP requests verified: standalone generated rust-cli binary (--help, create-pet x2, list-pets, filtered list-pets, get-pet-by-id, update-pet-status, delete-pet, 404 non-zero exit) <-> live generated rust-axum server"
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("rust-cli <-> rust-axum failed: {e}"),
+        },
+    }
+}
+
+fn collect_files_with_ext_rt(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                collect_files_with_ext_rt(&p, ext, out);
+            } else if p.extension().and_then(|s| s.to_str()) == Some(ext) {
+                out.push(p);
+            }
+        }
     }
 }

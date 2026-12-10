@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_eighteen_targets() {
+fn cli_list_outputs_all_twenty_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -20,7 +20,7 @@ fn cli_list_outputs_all_eighteen_targets() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(lines.len(), 18);
+    assert_eq!(lines.len(), 20);
     assert!(text.contains("typescript-fetch"));
     assert!(text.contains("typescript-axios"));
     assert!(text.contains("typescript-tanstack-query"));
@@ -29,10 +29,12 @@ fn cli_list_outputs_all_eighteen_targets() {
     assert!(text.contains("typescript-mcp-server"));
     assert!(text.contains("python"));
     assert!(text.contains("python-httpx"));
+    assert!(text.contains("python-stdlib-server"));
     assert!(text.contains("go"));
     assert!(text.contains("go-server"));
     assert!(text.contains("rust"));
     assert!(text.contains("rust-axum"));
+    assert!(text.contains("rust-cli"));
     assert!(text.contains("python-fastapi"));
     assert!(text.contains("java"));
     assert!(text.contains("java-httpclient"));
@@ -81,10 +83,12 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
         ("typescript-mcp-server", "schemas.ts"),
         ("python", "openapi_client/__init__.py"),
         ("python-httpx", "openapi_client/py.typed"),
+        ("python-stdlib-server", "openapi_server/server.py"),
         ("go", "go.mod"),
         ("go-server", "router.go"),
         ("rust", "Cargo.toml"),
         ("rust-axum", "src/router.rs"),
+        ("rust-cli", "src/main.rs"),
         ("python-fastapi", "src/openapi_server/main.py"),
         ("java", "pom.xml"),
         (
