@@ -6,10 +6,10 @@
 //! Pure Rust OpenAPI 3.0 / 3.1 / Swagger 2.0 engine: YAML/JSON loading, multi-file and
 //! JSON-Pointer `$ref` resolution with cycle detection and path-traversal sandboxing, a
 //! language-neutral IR, validation, breaking-change diffing, built-in OpenAPI mock server, and
-//! sixteen production SDK & server generators (`typescript-fetch`, `typescript-axios`,
-//! `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `python`,
-//! `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`,
-//! `java-server`, `php`, `php-server`).
+//! eighteen production SDK & server generators (`typescript-fetch`, `typescript-axios`,
+//! `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`,
+//! `typescript-mcp-server`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`,
+//! `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
@@ -57,6 +57,7 @@ pub enum Target {
     TypescriptTanstackQuery,
     TypescriptZod,
     TypescriptNodeServer,
+    TypescriptMcpServer,
     Python,
     PythonHttpx,
     Go,
@@ -65,18 +66,20 @@ pub enum Target {
     RustAxum,
     PythonFastapi,
     Java,
+    JavaHttpClient,
     JavaServer,
     Php,
     PhpServer,
 }
 
 impl Target {
-    pub const ALL: [Target; 16] = [
+    pub const ALL: [Target; 18] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
         Target::TypescriptTanstackQuery,
         Target::TypescriptZod,
         Target::TypescriptNodeServer,
+        Target::TypescriptMcpServer,
         Target::Python,
         Target::PythonHttpx,
         Target::Go,
@@ -85,6 +88,7 @@ impl Target {
         Target::RustAxum,
         Target::PythonFastapi,
         Target::Java,
+        Target::JavaHttpClient,
         Target::JavaServer,
         Target::Php,
         Target::PhpServer,
@@ -97,6 +101,7 @@ impl Target {
             Target::TypescriptTanstackQuery => "typescript-tanstack-query",
             Target::TypescriptZod => "typescript-zod",
             Target::TypescriptNodeServer => "typescript-node-server",
+            Target::TypescriptMcpServer => "typescript-mcp-server",
             Target::Python => "python",
             Target::PythonHttpx => "python-httpx",
             Target::Go => "go",
@@ -105,6 +110,7 @@ impl Target {
             Target::RustAxum => "rust-axum",
             Target::PythonFastapi => "python-fastapi",
             Target::Java => "java",
+            Target::JavaHttpClient => "java-httpclient",
             Target::JavaServer => "java-server",
             Target::Php => "php",
             Target::PhpServer => "php-server",
@@ -128,6 +134,9 @@ impl Target {
             Target::TypescriptNodeServer => {
                 "Zero-dependency Node 22/24 TypeScript HTTP server stub built on node:http (handler interfaces, typed router, param extraction, JSON validation & createServer)"
             }
+            Target::TypescriptMcpServer => {
+                "Zero-dependency TypeScript Model Context Protocol (MCP) JSON-RPC 2.0 AI tool server (initialize, tools/list with JSON Schema inputSchema, tools/call via fetch)"
+            }
             Target::Python => {
                 "Python 3 client with @dataclass or Pydantic v2 models and a stdlib urllib transport"
             }
@@ -149,6 +158,9 @@ impl Target {
             }
             Target::Java => {
                 "Java 21 client using stdlib java.net.http.HttpClient, record models, enums and zero-dependency JSON codec"
+            }
+            Target::JavaHttpClient => {
+                "Modern zero-dependency JDK 21 java.net.http.HttpClient async/sync SDK (CompletableFuture<T>, fluent builder, virtual threads, record/POJO models, bearer/apiKey/basic auth)"
             }
             Target::JavaServer => {
                 "Java 21 HTTP server stub using stdlib com.sun.net.httpserver.HttpServer, virtual threads, service interfaces, router & zero-dependency JSON codec"
@@ -174,6 +186,9 @@ impl Target {
             "typescript-node-server" | "ts-node-server" | "node-server" | "typescript-server" => {
                 Ok(Target::TypescriptNodeServer)
             }
+            "typescript-mcp-server" | "ts-mcp-server" | "mcp-server" | "typescript-mcp" | "mcp" => {
+                Ok(Target::TypescriptMcpServer)
+            }
             "python" | "py" => Ok(Target::Python),
             "python-httpx" | "py-httpx" | "httpx" | "python-async" => Ok(Target::PythonHttpx),
             "go" | "golang" => Ok(Target::Go),
@@ -182,6 +197,9 @@ impl Target {
             "rust-axum" | "axum" => Ok(Target::RustAxum),
             "python-fastapi" | "fastapi" => Ok(Target::PythonFastapi),
             "java" | "java21" => Ok(Target::Java),
+            "java-httpclient" | "java-native" | "java21-httpclient" | "java-async" => {
+                Ok(Target::JavaHttpClient)
+            }
             "java-server" | "java21-server" | "java-http-server" => Ok(Target::JavaServer),
             "php" | "php8" => Ok(Target::Php),
             "php-server" | "php8-server" | "php-http-server" => Ok(Target::PhpServer),
@@ -337,6 +355,7 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::TypescriptTanstackQuery => codegen::typescript_tanstack_query::generate(ir, opts),
         Target::TypescriptZod => codegen::typescript_zod::generate(ir, opts),
         Target::TypescriptNodeServer => codegen::typescript_node_server::generate(ir, opts),
+        Target::TypescriptMcpServer => codegen::typescript_mcp_server::generate(ir, opts),
         Target::Python => codegen::python::generate(ir, opts),
         Target::PythonHttpx => codegen::python_httpx::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
@@ -345,6 +364,7 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::RustAxum => codegen::rust_axum::generate(ir, opts),
         Target::PythonFastapi => codegen::python_fastapi::generate(ir, opts),
         Target::Java => codegen::java::generate(ir, opts),
+        Target::JavaHttpClient => codegen::java_httpclient::generate(ir, opts),
         Target::JavaServer => codegen::java_server::generate(ir, opts),
         Target::Php => codegen::php::generate(ir, opts),
         Target::PhpServer => codegen::php_server::generate(ir, opts),

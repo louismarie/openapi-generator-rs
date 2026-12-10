@@ -1,0 +1,421 @@
+openapi: 3.0.3
+info:
+  title: Distributed Tracing & Observability Ingestion API
+  description: OTLP-inspired observability ingestion and query API covering trace span batches, exponential/explicit-bucket metric histograms, resource labels, and structured log exports.
+  version: 1.4.0
+servers:
+  - url: https://ingest.telemetry.example.com/v1
+security:
+  - ingestApiKey: []
+  - bearerAuth: []
+tags:
+  - name: traces
+  - name: metrics
+  - name: alerts
+paths:
+  /traces:
+    post:
+      tags: [traces]
+      operationId: ingestTraces
+      summary: Ingest a batch of distributed trace spans
+      parameters:
+        - name: X-Tenant-Id
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: X-Compression
+          in: header
+          schema:
+            type: string
+            enum: [none, gzip, zstd]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TraceIngestBatch'
+      responses:
+        '202':
+          description: Batch accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestAck'
+  /traces/{traceId}:
+    get:
+      tags: [traces]
+      operationId: getTraceById
+      summary: Fetch all spans belonging to a trace ID
+      parameters:
+        - name: traceId
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9a-f]{32}$'
+        - name: includeEvents
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Trace detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceDetail'
+        '404':
+          description: Trace not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryError'
+  /metrics:
+    post:
+      tags: [metrics]
+      operationId: ingestMetrics
+      summary: Ingest gauges, counters, and histogram metric batches
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetricIngestBatch'
+      responses:
+        '202':
+          description: Metrics accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestAck'
+  /metrics/query:
+    post:
+      tags: [metrics]
+      operationId: queryMetricSeries
+      summary: Query aggregated time-series metrics by label matchers
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MetricQueryRequest'
+      responses:
+        '200':
+          description: Matching metric series
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MetricQueryResponse'
+  /alerts:
+    get:
+      tags: [alerts]
+      operationId: listAlertRules
+      summary: List SLO and latency alert rules
+      parameters:
+        - name: severity
+          in: query
+          style: pipeDelimited
+          explode: false
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/AlertSeverity'
+      responses:
+        '200':
+          description: Alert rules
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/AlertRule'
+    post:
+      tags: [alerts]
+      operationId: createAlertRule
+      summary: Create a new metric threshold alert rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlertRule'
+      responses:
+        '201':
+          description: Alert rule created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AlertRule'
+components:
+  securitySchemes:
+    ingestApiKey:
+      type: apiKey
+      in: header
+      name: X-Ingest-Key
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    SpanKind:
+      type: string
+      enum: [UNSPECIFIED, INTERNAL, SERVER, CLIENT, PRODUCER, CONSUMER]
+    SpanStatusCode:
+      type: string
+      enum: [UNSET, OK, ERROR]
+    AlertSeverity:
+      type: string
+      enum: [info, warning, critical, page]
+    ResourceInfo:
+      type: object
+      required: [serviceName]
+      properties:
+        serviceName:
+          type: string
+        serviceVersion:
+          type: string
+        environment:
+          type: string
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+    SpanEvent:
+      type: object
+      required: [name, timestampUnixNano]
+      properties:
+        name:
+          type: string
+        timestampUnixNano:
+          type: integer
+          format: int64
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+    Span:
+      type: object
+      required: [traceId, spanId, name, kind, startTimeUnixNano, endTimeUnixNano, status]
+      properties:
+        traceId:
+          type: string
+        spanId:
+          type: string
+        parentSpanId:
+          type: string
+          nullable: true
+        name:
+          type: string
+        kind:
+          $ref: '#/components/schemas/SpanKind'
+        startTimeUnixNano:
+          type: integer
+          format: int64
+        endTimeUnixNano:
+          type: integer
+          format: int64
+        status:
+          $ref: '#/components/schemas/SpanStatusCode'
+        statusMessage:
+          type: string
+          nullable: true
+        attributes:
+          type: object
+          additionalProperties:
+            type: string
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/SpanEvent'
+    ResourceSpans:
+      type: object
+      required: [resource, spans]
+      properties:
+        resource:
+          $ref: '#/components/schemas/ResourceInfo'
+        spans:
+          type: array
+          items:
+            $ref: '#/components/schemas/Span'
+    TraceIngestBatch:
+      type: object
+      required: [resourceSpans]
+      properties:
+        resourceSpans:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ResourceSpans'
+    TraceDetail:
+      type: object
+      required: [traceId, durationMs, spans]
+      properties:
+        traceId:
+          type: string
+        durationMs:
+          type: number
+          format: double
+        rootService:
+          type: string
+        spans:
+          type: array
+          items:
+            $ref: '#/components/schemas/Span'
+    HistogramDataPoint:
+      type: object
+      required: [timestampUnixNano, count, sum, bucketCounts, explicitBounds]
+      properties:
+        timestampUnixNano:
+          type: integer
+          format: int64
+        count:
+          type: integer
+          format: int64
+        sum:
+          type: number
+          format: double
+        min:
+          type: number
+          format: double
+          nullable: true
+        max:
+          type: number
+          format: double
+          nullable: true
+        bucketCounts:
+          type: array
+          items:
+            type: integer
+            format: int64
+        explicitBounds:
+          type: array
+          items:
+            type: number
+            format: double
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+    ScalarDataPoint:
+      type: object
+      required: [timestampUnixNano, value]
+      properties:
+        timestampUnixNano:
+          type: integer
+          format: int64
+        value:
+          type: number
+          format: double
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+    MetricSeries:
+      type: object
+      required: [name, metricType]
+      properties:
+        name:
+          type: string
+        unit:
+          type: string
+        description:
+          type: string
+        metricType:
+          type: string
+          enum: [gauge, sum, histogram]
+        scalarPoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/ScalarDataPoint'
+        histogramPoints:
+          type: array
+          items:
+            $ref: '#/components/schemas/HistogramDataPoint'
+    MetricIngestBatch:
+      type: object
+      required: [resource, metrics]
+      properties:
+        resource:
+          $ref: '#/components/schemas/ResourceInfo'
+        metrics:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/MetricSeries'
+    MetricQueryRequest:
+      type: object
+      required: [metricName, startTime, endTime]
+      properties:
+        metricName:
+          type: string
+        startTime:
+          type: string
+          format: date-time
+        endTime:
+          type: string
+          format: date-time
+        stepSeconds:
+          type: integer
+          format: int32
+          minimum: 1
+        labelFilters:
+          type: object
+          additionalProperties:
+            type: string
+        aggregation:
+          type: string
+          enum: [avg, sum, min, max, p50, p95, p99]
+    MetricQueryResponse:
+      type: object
+      required: [series]
+      properties:
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/MetricSeries'
+    AlertRule:
+      type: object
+      required: [id, name, metricName, threshold, severity, enabled]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        metricName:
+          type: string
+        threshold:
+          type: number
+          format: double
+        windowSeconds:
+          type: integer
+          format: int32
+        severity:
+          $ref: '#/components/schemas/AlertSeverity'
+        enabled:
+          type: boolean
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+    IngestAck:
+      type: object
+      required: [accepted, rejected]
+      properties:
+        accepted:
+          type: integer
+          format: int64
+        rejected:
+          type: integer
+          format: int64
+        partialErrorMessage:
+          type: string
+          nullable: true
+    TelemetryError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string

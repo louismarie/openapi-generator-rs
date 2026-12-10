@@ -320,6 +320,42 @@
       "category": "Workflow Graph 3.1 (60+ Schemas)",
       "description": "Graph/Workflow automation platform OpenAPI 3.1.0 spec with 60+ schemas, const-tagged DAG nodes, allOf/oneOf unions, recursive subflows, webhooks, binary uploads, SSE streams, $defs & prefixItems tuples",
       "fixture": "fixtures/50_workflow_automation_platform_31.yaml"
+    },
+    {
+      "id": "51_ai_llm_completions_tools_31",
+      "category": "AI/LLM Completions & Tools 3.1",
+      "description": "OpenAPI 3.1.0 AI/LLM inference gateway with chat completions, SSE streaming, discriminated content parts, tool calling with JSON Schema objects, and dense embeddings",
+      "fixture": "fixtures/51_ai_llm_completions_tools_31.yaml"
+    },
+    {
+      "id": "52_observability_otlp_tracing",
+      "category": "Observability OTLP Tracing",
+      "description": "Distributed tracing & observability ingestion API with OTLP span batches, explicit-bucket histograms, metric label matchers, and pipeDelimited alert rule queries",
+      "fixture": "fixtures/52_observability_otlp_tracing.yaml"
+    },
+    {
+      "id": "53_ecommerce_cart_checkout_fulfillment",
+      "category": "E-Commerce Cart & Fulfillment",
+      "description": "Multi-currency e-commerce inventory, cart, idempotent checkout session, shipment fulfillment, and order lifecycle webhook OpenAPI 3.1.0 API",
+      "fixture": "fixtures/53_ecommerce_cart_checkout_fulfillment.yaml"
+    },
+    {
+      "id": "54_openfinance_psd2_banking",
+      "category": "OpenFinance PSD2 Banking",
+      "description": "OpenFinance PSD2 banking API with OAuth2 AISP/PISP scopes, consent lifecycle, IBAN/BIC accounts, balances, ISO 20022 transactions, and SEPA payment initiation",
+      "fixture": "fixtures/54_openfinance_psd2_banking.yaml"
+    },
+    {
+      "id": "55_cloud_container_orchestration_31",
+      "category": "Cloud Container Control-Plane 3.1",
+      "description": "OpenAPI 3.1.0 container orchestration control-plane API with namespaces, deployments, pods, NDJSON watch streams, RFC 6902 JSON Patch ops, const tags & prefixItems port ranges",
+      "fixture": "fixtures/55_cloud_container_orchestration_31.yaml"
+    },
+    {
+      "id": "56_collab_docs_crdt_comments",
+      "category": "Collaborative Docs & CRDT",
+      "description": "Collaborative document & real-time comments API with CRDT state vectors, recursive nested comment replies, ACL permission grants, and multipart binary attachments",
+      "fixture": "fixtures/56_collab_docs_crdt_comments.yaml"
     }
   ]
 }

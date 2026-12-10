@@ -1429,7 +1429,7 @@ fn readme_file(ir: &Ir, base_pkg: &str, ctx: &JavaCtx) -> String {
     s
 }
 
-fn api_exception_java(ctx: &JavaCtx) -> String {
+pub(crate) fn api_exception_java(ctx: &JavaCtx) -> String {
     let mut c = Code::new("    ");
     ctx.header(&mut c);
     c.line(format!("package {};", ctx.base_pkg));
@@ -1479,7 +1479,7 @@ public class ApiException extends Exception {
     c.finish()
 }
 
-fn api_response_java(ctx: &JavaCtx) -> String {
+pub(crate) fn api_response_java(ctx: &JavaCtx) -> String {
     let mut c = Code::new("    ");
     ctx.header(&mut c);
     c.line(format!("package {};", ctx.base_pkg));

@@ -1,0 +1,378 @@
+openapi: 3.0.3
+info:
+  title: OpenFinance PSD2 Banking API
+  description: Berlin Group / PSD2 OpenFinance API with OAuth2 scopes, AIS consent lifecycle, IBAN/BIC accounts, booked/pending balances, ISO 20022 transaction history, and SEPA payment initiation.
+  version: 1.3.6
+servers:
+  - url: https://openbanking.example.eu/psd2/v1
+security:
+  - oauth2Psd2: [aisp, pisp]
+tags:
+  - name: consents
+  - name: accounts
+  - name: payments
+paths:
+  /consents:
+    post:
+      tags: [consents]
+      operationId: createAccountConsent
+      summary: Initiate an Account Information Service (AIS) consent
+      security:
+        - oauth2Psd2: [aisp]
+      parameters:
+        - name: X-Request-ID
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: PSU-IP-Address
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConsentRequest'
+      responses:
+        '201':
+          description: Consent created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConsentResponse'
+  /accounts:
+    get:
+      tags: [accounts]
+      operationId: listAccounts
+      summary: List bank accounts accessible under an active consent
+      security:
+        - oauth2Psd2: [aisp]
+      parameters:
+        - name: Consent-ID
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: withBalance
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Accessible bank accounts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountListResponse'
+  /accounts/{accountId}/transactions:
+    get:
+      tags: [accounts]
+      operationId: getAccountTransactions
+      summary: Fetch ISO 20022 booked and pending account transactions
+      security:
+        - oauth2Psd2: [aisp]
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: Consent-ID
+          in: header
+          required: true
+          schema:
+            type: string
+        - name: dateFrom
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: dateTo
+          in: query
+          schema:
+            type: string
+            format: date
+        - name: bookingStatus
+          in: query
+          required: true
+          schema:
+            $ref: '#/components/schemas/BookingStatus'
+      responses:
+        '200':
+          description: Account transactions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransactionListResponse'
+  /payments/sepa-credit-transfers:
+    post:
+      tags: [payments]
+      operationId: initiateSepaPayment
+      summary: Initiate a SEPA Credit Transfer (SCT) payment
+      security:
+        - oauth2Psd2: [pisp]
+      parameters:
+        - name: X-Request-ID
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SepaPaymentInitiationRequest'
+      responses:
+        '201':
+          description: Payment initiated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentInitiationResponse'
+  /payments/sepa-credit-transfers/{paymentId}/status:
+    get:
+      tags: [payments]
+      operationId: getSepaPaymentStatus
+      summary: Query ISO 20022 transaction status for a SEPA payment
+      security:
+        - oauth2Psd2: [pisp]
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Payment status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentStatusResponse'
+components:
+  securitySchemes:
+    oauth2Psd2:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://auth.openbanking.example.eu/oauth2/authorize
+          tokenUrl: https://auth.openbanking.example.eu/oauth2/token
+          scopes:
+            aisp: Account Information Service Provider read access
+            pisp: Payment Initiation Service Provider write access
+  schemas:
+    BookingStatus:
+      type: string
+      enum: [booked, pending, both]
+    ConsentStatus:
+      type: string
+      enum: [received, rejected, valid, revokedByPsu, expired, terminatedByTpp]
+    Iso20022PaymentStatus:
+      type: string
+      enum: [RCVD, PDNG, PATC, ACSP, ACSC, ACCP, RJCT, CANC]
+    Iso20022PurposeCode:
+      type: string
+      enum: [SALA, SUPP, TAXS, RENT, INVS, LOAR, OTHR]
+    AccountReference:
+      type: object
+      required: [iban]
+      properties:
+        iban:
+          type: string
+          pattern: '^[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}$'
+        bic:
+          type: string
+          pattern: '^[A-Z]{6}[A-Z0-9]{2}([A-Z0-9]{3})?$'
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+    Amount:
+      type: object
+      required: [currency, amount]
+      properties:
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        amount:
+          type: string
+          format: decimal
+    Balance:
+      type: object
+      required: [balanceAmount, balanceType]
+      properties:
+        balanceAmount:
+          $ref: '#/components/schemas/Amount'
+        balanceType:
+          type: string
+          enum: [closingBooked, expected, interimAvailable, openingBooked]
+        referenceDate:
+          type: string
+          format: date
+    AccountDetails:
+      type: object
+      required: [resourceId, iban, currency]
+      properties:
+        resourceId:
+          type: string
+        iban:
+          type: string
+        bban:
+          type: string
+          nullable: true
+        currency:
+          type: string
+        name:
+          type: string
+        product:
+          type: string
+        cashAccountType:
+          type: string
+          enum: [CACC, SVGS, LOAN, CARD]
+        balances:
+          type: array
+          items:
+            $ref: '#/components/schemas/Balance'
+    AccountListResponse:
+      type: object
+      required: [accounts]
+      properties:
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountDetails'
+    ConsentRequest:
+      type: object
+      required: [recurringIndicator, validUntil, frequencyPerDay]
+      properties:
+        recurringIndicator:
+          type: boolean
+        validUntil:
+          type: string
+          format: date
+        frequencyPerDay:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 4
+        combinedServiceIndicator:
+          type: boolean
+        accounts:
+          type: array
+          items:
+            $ref: '#/components/schemas/AccountReference'
+    ConsentResponse:
+      type: object
+      required: [consentId, consentStatus]
+      properties:
+        consentId:
+          type: string
+        consentStatus:
+          $ref: '#/components/schemas/ConsentStatus'
+        scaRedirectUrl:
+          type: string
+          format: uri
+          nullable: true
+    BankTransaction:
+      type: object
+      required: [transactionId, transactionAmount]
+      properties:
+        transactionId:
+          type: string
+        endToEndId:
+          type: string
+          nullable: true
+        bookingDate:
+          type: string
+          format: date
+          nullable: true
+        valueDate:
+          type: string
+          format: date
+          nullable: true
+        transactionAmount:
+          $ref: '#/components/schemas/Amount'
+        creditorName:
+          type: string
+          nullable: true
+        debtorName:
+          type: string
+          nullable: true
+        remittanceInformationUnstructured:
+          type: string
+          nullable: true
+        purposeCode:
+          $ref: '#/components/schemas/Iso20022PurposeCode'
+    TransactionListResponse:
+      type: object
+      required: [account, booked, pending]
+      properties:
+        account:
+          $ref: '#/components/schemas/AccountReference'
+        booked:
+          type: array
+          items:
+            $ref: '#/components/schemas/BankTransaction'
+        pending:
+          type: array
+          items:
+            $ref: '#/components/schemas/BankTransaction'
+    SepaPaymentInitiationRequest:
+      type: object
+      required: [instructedAmount, debtorAccount, creditorName, creditorAccount]
+      properties:
+        endToEndIdentification:
+          type: string
+          maxLength: 35
+        instructedAmount:
+          $ref: '#/components/schemas/Amount'
+        debtorAccount:
+          $ref: '#/components/schemas/AccountReference'
+        creditorName:
+          type: string
+          maxLength: 70
+        creditorAccount:
+          $ref: '#/components/schemas/AccountReference'
+        remittanceInformationUnstructured:
+          type: string
+          maxLength: 140
+        purposeCode:
+          $ref: '#/components/schemas/Iso20022PurposeCode'
+        requestedExecutionDate:
+          type: string
+          format: date
+    PaymentInitiationResponse:
+      type: object
+      required: [paymentId, transactionStatus]
+      properties:
+        paymentId:
+          type: string
+        transactionStatus:
+          $ref: '#/components/schemas/Iso20022PaymentStatus'
+        scaRedirectUrl:
+          type: string
+          format: uri
+          nullable: true
+    PaymentStatusResponse:
+      type: object
+      required: [paymentId, transactionStatus]
+      properties:
+        paymentId:
+          type: string
+        transactionStatus:
+          $ref: '#/components/schemas/Iso20022PaymentStatus'
+        fundsAvailable:
+          type: boolean
+          nullable: true

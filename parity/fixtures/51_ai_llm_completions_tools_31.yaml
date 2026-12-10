@@ -1,0 +1,436 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: AI LLM Completions, Embeddings & Tool-Calling API
+  description: Production OpenAPI 3.1.0 LLM inference gateway covering chat completions, SSE streaming events, function/tool calling with arbitrary JSON Schema objects, structured outputs, embeddings, and model catalog.
+  version: 2026.1.0
+servers:
+  - url: https://api.llm-gateway.example.com/v1
+security:
+  - bearerAuth: []
+  - apiKeyHeader: []
+tags:
+  - name: completions
+  - name: embeddings
+  - name: models
+paths:
+  /chat/completions:
+    post:
+      tags: [completions]
+      operationId: createChatCompletion
+      summary: Create a chat completion with optional tool calling
+      parameters:
+        - name: X-Request-Id
+          in: header
+          schema:
+            type: string
+            format: uuid
+        - name: X-Organization-Id
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatCompletionRequest'
+      responses:
+        '200':
+          description: Chat completion response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatCompletionResponse'
+        '400':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+        '429':
+          description: Rate limited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+  /chat/completions/stream:
+    post:
+      tags: [completions]
+      operationId: streamChatCompletion
+      summary: Stream chat completion deltas via Server-Sent Events
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatCompletionRequest'
+      responses:
+        '200':
+          description: SSE event stream of completion chunks
+          content:
+            text/event-stream:
+              schema:
+                type: string
+  /embeddings:
+    post:
+      tags: [embeddings]
+      operationId: createEmbeddings
+      summary: Generate dense vector embeddings for input strings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EmbeddingRequest'
+      responses:
+        '200':
+          description: Generated embedding vectors
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbeddingResponse'
+  /models:
+    get:
+      tags: [models]
+      operationId: listModels
+      summary: List available foundation models and capabilities
+      parameters:
+        - name: capability
+          in: query
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/ModelCapability'
+          style: form
+          explode: true
+        - name: includeDeprecated
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Model catalog
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelListResponse'
+  /models/{modelId}:
+    get:
+      tags: [models]
+      operationId: getModel
+      summary: Retrieve metadata and token pricing for a single model
+      parameters:
+        - name: modelId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Model details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ModelInfo'
+        '404':
+          description: Model not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+  schemas:
+    MessageRole:
+      type: string
+      enum: [system, user, assistant, tool]
+    FinishReason:
+      type: string
+      enum: [stop, length, tool_calls, content_filter]
+    ModelCapability:
+      type: string
+      enum: [chat, tools, vision, embeddings, structured_output, reasoning]
+    TextContentPart:
+      type: object
+      required: [type, text]
+      properties:
+        type:
+          const: text
+        text:
+          type: string
+    ImageUrlContentPart:
+      type: object
+      required: [type, imageUrl]
+      properties:
+        type:
+          const: image_url
+        imageUrl:
+          type: string
+          format: uri
+        detail:
+          type: string
+          enum: [auto, low, high]
+    ToolResultContentPart:
+      type: object
+      required: [type, toolCallId, output]
+      properties:
+        type:
+          const: tool_result
+        toolCallId:
+          type: string
+        output:
+          type: string
+        isError:
+          type: boolean
+    ContentPart:
+      oneOf:
+        - $ref: '#/components/schemas/TextContentPart'
+        - $ref: '#/components/schemas/ImageUrlContentPart'
+        - $ref: '#/components/schemas/ToolResultContentPart'
+      discriminator:
+        propertyName: type
+        mapping:
+          text: '#/components/schemas/TextContentPart'
+          image_url: '#/components/schemas/ImageUrlContentPart'
+          tool_result: '#/components/schemas/ToolResultContentPart'
+    ToolCall:
+      type: object
+      required: [id, name, argumentsJson]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+          minLength: 1
+          maxLength: 64
+        argumentsJson:
+          type: string
+    ChatMessage:
+      type: object
+      required: [role]
+      properties:
+        role:
+          $ref: '#/components/schemas/MessageRole'
+        content:
+          type: [string, 'null']
+        parts:
+          type: array
+          items:
+            $ref: '#/components/schemas/ContentPart'
+        toolCalls:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolCall'
+        toolCallId:
+          type: [string, 'null']
+    ToolDefinition:
+      type: object
+      required: [name, inputSchema]
+      properties:
+        name:
+          type: string
+          pattern: '^[a-zA-Z0-9_-]{1,64}$'
+        description:
+          type: string
+        strict:
+          type: boolean
+        inputSchema:
+          type: object
+          additionalProperties: true
+    ResponseFormat:
+      type: object
+      required: [type]
+      properties:
+        type:
+          type: string
+          enum: [text, json_object, json_schema]
+        schemaName:
+          type: string
+        jsonSchema:
+          type: object
+          additionalProperties: true
+    ChatCompletionRequest:
+      type: object
+      required: [model, messages]
+      properties:
+        model:
+          type: string
+          minLength: 1
+        messages:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ChatMessage'
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolDefinition'
+        toolChoice:
+          type: string
+          enum: [auto, none, required]
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+        topP:
+          type: number
+          minimum: 0
+          maximum: 1
+        maxTokens:
+          type: integer
+          format: int32
+          minimum: 1
+        stream:
+          type: boolean
+        stop:
+          type: array
+          maxItems: 4
+          items:
+            type: string
+        responseFormat:
+          $ref: '#/components/schemas/ResponseFormat'
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    TokenUsage:
+      type: object
+      required: [promptTokens, completionTokens, totalTokens]
+      properties:
+        promptTokens:
+          type: integer
+          format: int32
+        completionTokens:
+          type: integer
+          format: int32
+        cachedTokens:
+          type: integer
+          format: int32
+        totalTokens:
+          type: integer
+          format: int32
+    CompletionChoice:
+      type: object
+      required: [index, message, finishReason]
+      properties:
+        index:
+          type: integer
+          format: int32
+        message:
+          $ref: '#/components/schemas/ChatMessage'
+        finishReason:
+          $ref: '#/components/schemas/FinishReason'
+    ChatCompletionResponse:
+      type: object
+      required: [id, model, createdAt, choices, usage]
+      properties:
+        id:
+          type: string
+        model:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        choices:
+          type: array
+          items:
+            $ref: '#/components/schemas/CompletionChoice'
+        usage:
+          $ref: '#/components/schemas/TokenUsage'
+    EmbeddingRequest:
+      type: object
+      required: [model, input]
+      properties:
+        model:
+          type: string
+        input:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        dimensions:
+          type: integer
+          format: int32
+          minimum: 1
+        encodingFormat:
+          type: string
+          enum: [float, base64]
+    EmbeddingVector:
+      type: object
+      required: [index, values]
+      properties:
+        index:
+          type: integer
+          format: int32
+        values:
+          type: array
+          items:
+            type: number
+            format: float
+    EmbeddingResponse:
+      type: object
+      required: [model, data, usage]
+      properties:
+        model:
+          type: string
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/EmbeddingVector'
+        usage:
+          $ref: '#/components/schemas/TokenUsage'
+    ModelInfo:
+      type: object
+      required: [id, contextWindow, capabilities]
+      properties:
+        id:
+          type: string
+        displayName:
+          type: string
+        contextWindow:
+          type: integer
+          format: int64
+        maxOutputTokens:
+          type: integer
+          format: int32
+        capabilities:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelCapability'
+        inputPricePerMillionUsd:
+          type: number
+          format: double
+        outputPricePerMillionUsd:
+          type: number
+          format: double
+        deprecated:
+          type: boolean
+    ModelListResponse:
+      type: object
+      required: [models]
+      properties:
+        models:
+          type: array
+          items:
+            $ref: '#/components/schemas/ModelInfo'
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        param:
+          type: [string, 'null']
+        retryAfterSeconds:
+          type: [integer, 'null']

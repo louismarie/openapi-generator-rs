@@ -901,17 +901,37 @@ fn check_java_batch_docker(
         }
     };
     let script = r#"
+batch=0
 for spec in "$@"; do
   id="${spec%%:*}"
   tgt="${spec#*:}"
-  rm -rf /tmp/jclasses && mkdir -p /tmp/jclasses
-  find "/work/$id/$tgt/src" -name '*.java' | sort > /tmp/jsources.txt
-  if out=$(javac -d /tmp/jclasses @/tmp/jsources.txt 2>&1); then
-    echo "===OK:$spec==="
-  else
-    echo "===FAIL:$spec==="
-    printf '%s\n' "$out" | head -n 12 | sed "s/^/ERR:$spec: /"
+  (
+    cdir="/tmp/jc_${id}_${tgt}"
+    sfile="/tmp/js_${id}_${tgt}.txt"
+    lfile="/tmp/jl_${id}_${tgt}.log"
+    rm -rf "$cdir" && mkdir -p "$cdir"
+    find "/work/$id/$tgt/src" -name '*.java' | sort > "$sfile"
+    if out=$(javac -d "$cdir" "@$sfile" 2>&1); then
+      echo "===OK:$spec===" > "$lfile"
+    else
+      {
+        echo "===FAIL:$spec==="
+        printf '%s\n' "$out" | head -n 12 | sed "s/^/ERR:$spec: /"
+      } > "$lfile"
+    fi
+    rm -rf "$cdir" "$sfile"
+  ) &
+  batch=$((batch + 1))
+  if [ "$batch" -ge 4 ]; then
+    wait
+    batch=0
   fi
+done
+wait
+for spec in "$@"; do
+  id="${spec%%:*}"
+  tgt="${spec#*:}"
+  cat "/tmp/jl_${id}_${tgt}.log"
 done
 "#;
     let mut cmd = Command::new("docker");
@@ -1700,7 +1720,8 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
         | Target::TypescriptAxios
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
-        | Target::TypescriptNodeServer => {
+        | Target::TypescriptNodeServer
+        | Target::TypescriptMcpServer => {
             if let Ok(rd) = fs::read_dir(out_dir.join("models")) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -1890,11 +1911,11 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Java | Target::JavaServer => {
-            let sub_pkg = if target == Target::JavaServer {
-                "server"
-            } else {
-                "client"
+        Target::Java | Target::JavaHttpClient | Target::JavaServer => {
+            let sub_pkg = match target {
+                Target::JavaServer => "server",
+                Target::JavaHttpClient => "httpclient",
+                _ => "client",
             };
             let model_dir = out_dir.join(format!("src/main/java/org/openapitools/{sub_pkg}/model"));
             if let Ok(rd) = fs::read_dir(model_dir) {
@@ -2172,7 +2193,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-server`, `php`, `php-server`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-mcp-server`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
@@ -2182,11 +2203,11 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
     md.push_str("### Compiler & Runtime Verification Gates\n\n");
     md.push_str(&format!(
-        "- **TypeScript (`typescript-fetch` + `typescript-axios` + `typescript-tanstack-query` + `typescript-zod` + `typescript-node-server`, `tsc --noEmit --strict`):** {}\n",
+        "- **TypeScript (`typescript-fetch` + `typescript-axios` + `typescript-tanstack-query` + `typescript-zod` + `typescript-node-server` + `typescript-mcp-server`, `tsc --noEmit --strict`):** {}\n",
         report.tsc_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Node.js (live mock HTTP, `typescript-node-server` live HTTP server, client<->server & built-in OpenAPI mock runtime execution):** {}\n",
+        "- **Node.js (live mock HTTP, `typescript-node-server` live HTTP server, `typescript-mcp-server` live MCP JSON-RPC 2.0 tool server, client<->server & built-in OpenAPI mock runtime execution):** {}\n",
         report.node_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
@@ -2198,7 +2219,7 @@ fn render_parity_md(report: &ParityReport) -> String {
         report.go_check_mode
     ));
     md.push_str(&format!(
-        "- **Java 21 (`java` + `java-server`, JDK 21 `HttpClient` + `HttpServer`):** {}\n",
+        "- **Java 21 (`java` + `java-httpclient` + `java-server`, JDK 21 `HttpClient` async/sync + `HttpServer`):** {}\n",
         report.java_check_mode
     ));
     md.push_str(&format!(
@@ -2211,10 +2232,10 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `typescript-node-server` | `python` | `python-httpx` | `go` | `go-server` | `rust` | `rust-axum` | `python-fastapi` | `java` | `java-server` | `php` | `php-server` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `typescript-node-server` | `typescript-mcp-server` | `python` | `python-httpx` | `go` | `go-server` | `rust` | `rust-axum` | `python-fastapi` | `java` | `java-httpclient` | `java-server` | `php` | `php-server` |\n",
     );
     md.push_str(
-        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
@@ -2231,7 +2252,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
@@ -2242,6 +2263,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("typescript-tanstack-query"),
             cell("typescript-zod"),
             cell("typescript-node-server"),
+            cell("typescript-mcp-server"),
             cell("python"),
             cell("python-httpx"),
             cell("go"),
@@ -2250,6 +2272,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("rust-axum"),
             cell("python-fastapi"),
             cell("java"),
+            cell("java-httpclient"),
             cell("java-server"),
             cell("php"),
             cell("php-server"),
@@ -2258,11 +2281,11 @@ fn render_parity_md(report: &ParityReport) -> String {
 
     if !report.runtime_tests.is_empty() {
         md.push_str(&format!(
-            "\n## Live End-to-End Runtime HTTP Contract & Client<->Server Interop Tests ({}/{} Suites)\n\n",
+            "\n## Live End-to-End Runtime HTTP/MCP Contract & Client<->Server Interop Tests ({}/{} Suites)\n\n",
             report.runtime_tests.iter().filter(|r| r.passed).count(),
             report.runtime_tests.len(),
         ));
-        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `python-httpx` async, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`), `typescript-node-server` (zero-dependency Node `node:http`), AND `php-server` (PHP 8.3 built-in HTTP server) servers are driven end-to-end by generated cross-language clients, **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
+        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `python-httpx` async, `go`, `rust`, `java-httpclient` JDK 21 async/sync) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server or live generated servers; live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`), `typescript-node-server` (zero-dependency Node `node:http`), and `php-server` (PHP 8.3 built-in HTTP server) servers are driven end-to-end by generated cross-language clients; the generated `typescript-mcp-server` JSON-RPC 2.0 AI tool server (`initialize`, `tools/list`, `tools/call`) is driven live against the generated `rust-axum` server; **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -2504,7 +2527,8 @@ fn run_verify(
             let (compiler_ok, compiler_check, compiler_detail) = match target {
                 Target::TypescriptFetch
                 | Target::TypescriptAxios
-                | Target::TypescriptTanstackQuery => match tsc_bin.as_deref() {
+                | Target::TypescriptTanstackQuery
+                | Target::TypescriptMcpServer => match tsc_bin.as_deref() {
                     Some(bin) => match check_typescript(&out_dir, bin) {
                         Ok(()) => (true, "tsc ✓".to_string(), "ok".to_string()),
                         Err(e) => (false, "tsc ✗".to_string(), e),
@@ -2577,7 +2601,7 @@ fn run_verify(
                         }
                     }
                 }
-                Target::Java | Target::JavaServer => {
+                Target::Java | Target::JavaHttpClient | Target::JavaServer => {
                     if local_javac {
                         match check_java_local(&out_dir) {
                             Ok(()) => (true, "javac ✓".to_string(), "ok".to_string()),
@@ -2703,17 +2727,17 @@ fn run_verify(
         }
     }
 
-    // Batch Docker Java 21 `javac` check across all fixtures (both `java` + `java-server`) when local `javac` is absent.
+    // Batch Docker Java 21 `javac` check across all fixtures (`java`, `java-httpclient`, `java-server`) when local `javac` is absent.
     if !local_javac {
         if let Some(ref img) = docker_java_img {
             if !java_entries.is_empty() {
                 println!(
-                    "Running batch `javac` across {} Java 21 packages (java + java-server) via Docker ({img})...",
+                    "Running batch `javac` across {} Java 21 packages (java + java-httpclient + java-server) via Docker ({img})...",
                     java_entries.len()
                 );
                 let docker_java = check_java_batch_docker(&tmp_root, &java_entries, img);
                 for case in &mut cases {
-                    for tgt in ["java", "java-server"] {
+                    for tgt in ["java", "java-httpclient", "java-server"] {
                         if let Some(j_res) = case.targets.iter_mut().find(|t| t.target == tgt) {
                             if let Some(verdict) =
                                 docker_java.get(&(case.id.clone(), tgt.to_string()))
@@ -2811,7 +2835,7 @@ fn run_verify(
     let runtime_tests = if skip_runtime {
         Vec::new()
     } else {
-        println!("Running live runtime contract & client<->server interop tests (11 suites: TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go, typescript-node-server<->Python-httpx+Go+Rust, php-server<->TS+Python-httpx)...");
+        println!("Running live runtime contract & client<->server interop tests (13 suites: TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go, typescript-node-server<->Python-httpx+Go+Rust, php-server<->TS+Python-httpx, typescript-mcp-server<->rust-axum, java-httpclient<->java-server+go-server)...");
         let res = run_runtime_contract_suite(
             tsc_bin.as_deref(),
             local_go,
@@ -2853,15 +2877,18 @@ fn run_verify(
         for (fid, rel) in live_targets {
             for target in Target::ALL {
                 // Native openapi-generator-rs targets (`typescript-tanstack-query`, `typescript-zod`,
-                // `typescript-node-server`, `python-httpx`, `go-server`, `java-server`, `php-server`)
-                // have no 1:1 upstream JVM generator surface match.
+                // `typescript-node-server`, `typescript-mcp-server`, `python-httpx`, `go-server`,
+                // `java-httpclient`, `java-server`, `php-server`) have no 1:1 upstream JVM generator
+                // surface match.
                 if matches!(
                     target,
                     Target::TypescriptTanstackQuery
                         | Target::TypescriptZod
                         | Target::TypescriptNodeServer
+                        | Target::TypescriptMcpServer
                         | Target::PythonHttpx
                         | Target::GoServer
+                        | Target::JavaHttpClient
                         | Target::JavaServer
                         | Target::PhpServer
                 ) {
@@ -3020,8 +3047,10 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
                     Target::TypescriptTanstackQuery
                         | Target::TypescriptZod
                         | Target::TypescriptNodeServer
+                        | Target::TypescriptMcpServer
                         | Target::PythonHttpx
                         | Target::GoServer
+                        | Target::JavaHttpClient
                         | Target::JavaServer
                         | Target::PhpServer
                 ) {

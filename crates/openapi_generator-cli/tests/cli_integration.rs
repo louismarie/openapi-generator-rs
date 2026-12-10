@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_sixteen_targets() {
+fn cli_list_outputs_all_eighteen_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -20,12 +20,13 @@ fn cli_list_outputs_all_sixteen_targets() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(lines.len(), 16);
+    assert_eq!(lines.len(), 18);
     assert!(text.contains("typescript-fetch"));
     assert!(text.contains("typescript-axios"));
     assert!(text.contains("typescript-tanstack-query"));
     assert!(text.contains("typescript-zod"));
     assert!(text.contains("typescript-node-server"));
+    assert!(text.contains("typescript-mcp-server"));
     assert!(text.contains("python"));
     assert!(text.contains("python-httpx"));
     assert!(text.contains("go"));
@@ -34,6 +35,7 @@ fn cli_list_outputs_all_sixteen_targets() {
     assert!(text.contains("rust-axum"));
     assert!(text.contains("python-fastapi"));
     assert!(text.contains("java"));
+    assert!(text.contains("java-httpclient"));
     assert!(text.contains("java-server"));
     assert!(text.contains("php"));
     assert!(text.contains("php-server"));
@@ -75,14 +77,26 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
         ("typescript-axios", "common.ts"),
         ("typescript-tanstack-query", "hooks/queryKeys.ts"),
         ("typescript-zod", "auth.ts"),
+        ("typescript-node-server", "server.ts"),
+        ("typescript-mcp-server", "schemas.ts"),
         ("python", "openapi_client/__init__.py"),
+        ("python-httpx", "openapi_client/py.typed"),
         ("go", "go.mod"),
         ("go-server", "router.go"),
         ("rust", "Cargo.toml"),
         ("rust-axum", "src/router.rs"),
         ("python-fastapi", "src/openapi_server/main.py"),
         ("java", "pom.xml"),
+        (
+            "java-httpclient",
+            "src/main/java/org/openapitools/httpclient/ApiClient.java",
+        ),
+        (
+            "java-server",
+            "src/main/java/org/openapitools/server/ApiServer.java",
+        ),
         ("php", "composer.json"),
+        ("php-server", "lib/Router.php"),
     ] {
         let out_dir = base.join(target);
         let res = Command::new(bin())

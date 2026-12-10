@@ -1082,7 +1082,7 @@ fn pass5_openapi31_typescript_zod_and_go_server_targets() {
     );
     assert_eq!(Target::from_name("zod").unwrap(), Target::TypescriptZod);
     assert_eq!(Target::from_name("go-server").unwrap(), Target::GoServer);
-    assert_eq!(Target::ALL.len(), 16);
+    assert_eq!(Target::ALL.len(), 18);
 
     // Fixture 36: OpenAPI 3.1.0 JSON Schema 2020-12 full feature coverage
     let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
@@ -1188,7 +1188,7 @@ fn pass6_python_httpx_java_server_and_fixtures_41_to_45() {
         Target::from_name("java21-server").unwrap(),
         Target::JavaServer
     );
-    assert_eq!(Target::ALL.len(), 16);
+    assert_eq!(Target::ALL.len(), 18);
 
     // Verify all 14 targets generate deterministically for fixtures 41..=45
     for rel in [
@@ -1310,7 +1310,7 @@ fn pass7_typescript_node_server_php_server_and_fixtures_46_to_50() {
     );
     assert_eq!(Target::from_name("php-server").unwrap(), Target::PhpServer);
     assert_eq!(Target::from_name("php8-server").unwrap(), Target::PhpServer);
-    assert_eq!(Target::ALL.len(), 16);
+    assert_eq!(Target::ALL.len(), 18);
 
     // Verify all 16 targets generate deterministically for fixtures 46..=50
     for rel in [
@@ -1387,4 +1387,100 @@ fn pass7_typescript_node_server_php_server_and_fixtures_46_to_50() {
     let pet_dto = php_srv.files.get("lib/Model/Pet.php").unwrap();
     assert!(pet_dto.contains("public static function fromArray(array $data): self"));
     assert!(pet_dto.contains("public function toArray(): array"));
+}
+
+#[test]
+fn pass8_typescript_mcp_server_java_httpclient_and_fixtures_51_to_56() {
+    let opts = GeneratorOptions::default();
+
+    // Target parsing + aliases
+    assert_eq!(
+        Target::from_name("typescript-mcp-server").unwrap(),
+        Target::TypescriptMcpServer
+    );
+    assert_eq!(
+        Target::from_name("ts-mcp-server").unwrap(),
+        Target::TypescriptMcpServer
+    );
+    assert_eq!(
+        Target::from_name("mcp-server").unwrap(),
+        Target::TypescriptMcpServer
+    );
+    assert_eq!(
+        Target::from_name("java-httpclient").unwrap(),
+        Target::JavaHttpClient
+    );
+    assert_eq!(
+        Target::from_name("java-native").unwrap(),
+        Target::JavaHttpClient
+    );
+    assert_eq!(Target::ALL.len(), 18);
+
+    // Verify all 18 targets generate deterministically for fixtures 51..=56
+    for rel in [
+        "51_ai_llm_completions_tools_31.yaml",
+        "52_observability_otlp_tracing.yaml",
+        "53_ecommerce_cart_checkout_fulfillment.yaml",
+        "54_openfinance_psd2_banking.yaml",
+        "55_cloud_container_orchestration_31.yaml",
+        "56_collab_docs_crdt_comments.yaml",
+    ] {
+        let doc = load_fixture(rel);
+        assert!(
+            validate(&doc).is_valid(),
+            "{rel}: {:?}",
+            validate(&doc).errors
+        );
+        for target in Target::ALL {
+            let a = generate(&doc, target, &opts).unwrap();
+            let b = generate(&doc, target, &opts).unwrap();
+            assert_eq!(a, b, "non-deterministic output for {rel} / {target}");
+            assert!(!a.files.is_empty());
+        }
+    }
+
+    // Verify typescript-mcp-server emits zero-dep MCP JSON-RPC 2.0 server, inputSchema,
+    // initialize / tools/list / tools/call & fetch forwarding
+    let f01 = load_fixture("01_petstore_crud.yaml");
+    let mcp = generate(&f01, Target::TypescriptMcpServer, &opts).unwrap();
+    let rt = mcp.files.get("runtime.ts").unwrap();
+    assert!(rt.contains("class McpServer"));
+    assert!(rt.contains("\"initialize\""));
+    assert!(rt.contains("\"tools/list\""));
+    assert!(rt.contains("\"tools/call\""));
+    assert!(rt.contains("resolveJsonSchema"));
+    assert!(mcp.files.contains_key("schemas.ts"));
+    let srv = mcp.files.get("server.ts").unwrap();
+    assert!(srv.contains("export function createMcpServer("));
+    assert!(srv.contains("ALL_MCP_TOOLS"));
+    let pet_tools = mcp.files.get("apis/PetApiTools.ts").unwrap();
+    assert!(pet_tools.contains("\"listPets\""));
+    assert!(pet_tools.contains("\"createPet\""));
+    assert!(pet_tools.contains("\"inputSchema\""));
+
+    // Verify java-httpclient emits JDK 21 java.net.http.HttpClient async/sync SDK with
+    // CompletableFuture<T>, fluent Builder, virtual threads, and zero external dependencies
+    let jhc = generate(&f01, Target::JavaHttpClient, &opts).unwrap();
+    let pom = jhc.files.get("pom.xml").unwrap();
+    assert!(pom.contains("<maven.compiler.release>21</maven.compiler.release>"));
+    assert!(!pom.contains("<dependencies>"));
+    let client = jhc
+        .files
+        .get("src/main/java/org/openapitools/httpclient/ApiClient.java")
+        .unwrap();
+    assert!(client.contains("java.net.http.HttpClient"));
+    assert!(client.contains("CompletableFuture<ApiResponse<String>> sendAsync("));
+    assert!(client.contains("public static Builder builder()"));
+    assert!(client.contains("newVirtualThreadPerTaskExecutor"));
+    let pet_api = jhc
+        .files
+        .get("src/main/java/org/openapitools/httpclient/api/PetApi.java")
+        .unwrap();
+    assert!(pet_api.contains(
+        "CompletableFuture<java.util.List<org.openapitools.httpclient.model.Pet>> listPetsAsync("
+    ));
+    assert!(
+        pet_api.contains("public java.util.List<org.openapitools.httpclient.model.Pet> listPets(")
+    );
+    assert!(pet_api.contains("CompletableFuture<ApiResponse<org.openapitools.httpclient.model.Pet>> createPetWithHttpInfoAsync("));
 }

@@ -506,7 +506,8 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
         | Target::TypescriptAxios
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
-        | Target::TypescriptNodeServer => {
+        | Target::TypescriptNodeServer
+        | Target::TypescriptMcpServer => {
             if rel == "models/index.ts" {
                 FileKind::ModelIndex
             } else if rel.starts_with("models/") && rel.ends_with(".ts") {
@@ -557,7 +558,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Java | Target::JavaServer => {
+        Target::Java | Target::JavaHttpClient | Target::JavaServer => {
             if rel.contains("/model/") && rel.ends_with(".java") {
                 FileKind::Model
             } else if rel.contains("/api/") && rel.ends_with(".java") {
@@ -642,9 +643,11 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
         | Target::TypescriptNodeServer
+        | Target::TypescriptMcpServer
         | Target::Go
         | Target::GoServer
         | Target::Java
+        | Target::JavaHttpClient
         | Target::JavaServer
         | Target::Php
         | Target::PhpServer => {
@@ -733,9 +736,11 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
         | Target::TypescriptNodeServer
+        | Target::TypescriptMcpServer
         | Target::Rust
         | Target::RustAxum
         | Target::Java
+        | Target::JavaHttpClient
         | Target::JavaServer => {
             format!("{block}\n{content}")
         }

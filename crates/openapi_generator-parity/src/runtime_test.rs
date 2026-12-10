@@ -552,10 +552,10 @@ fn generate_fixture_sdk(
     write_sdk_files(dir, &sdk.files)
 }
 
-/// Run the full end-to-end live mock HTTP runtime execution suite across all generated
+/// Run the full end-to-end live mock HTTP/MCP runtime execution suite across all generated
 /// client & server targets (`typescript-fetch`, `typescript-axios`, `python` + `python-httpx`,
 /// `go`, `rust`, `rust-axum`, `mock`, `go-server`, `java-server`, `typescript-node-server`,
-/// and `php-server`).
+/// `php-server`, `typescript-mcp-server`, and `java-httpclient`).
 pub fn run_runtime_contract_suite(
     tsc_bin: Option<&Path>,
     local_go: bool,
@@ -720,6 +720,31 @@ pub fn run_runtime_contract_suite(
             detail: "tsc not available for php-server client<->server interop test".to_string(),
         });
     }
+
+    // 12. Generated `typescript-mcp-server` (zero-dependency MCP JSON-RPC 2.0 AI tool server) <->
+    //     generated `rust-axum` live HTTP server interop!
+    if let Some(tsc) = tsc_bin {
+        results.push(run_ts_mcp_server_rust_axum_live(&tmp_root, tsc));
+    } else {
+        results.push(RuntimeTestResult {
+            suite: "petstore-mcp-server<->rust-axum".to_string(),
+            target: "typescript-mcp-server<->rust-axum".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "tsc not available for typescript-mcp-server live test".to_string(),
+        });
+    }
+
+    // 13. Generated `java-httpclient` (JDK 21 async/sync HttpClient + CompletableFuture) <->
+    //     BOTH live generated `java-server` AND live generated `go-server`!
+    results.push(run_java_httpclient_java_and_go_servers_live(
+        &tmp_root,
+        local_go,
+        docker_go_img,
+        local_javac,
+        docker_java_img,
+    ));
 
     results
 }
@@ -6439,6 +6464,1596 @@ asyncio.run(main())
             requests_verified: 6,
             elapsed_ms,
             detail: format!("failed to run python-httpx client against php-server: {e}"),
+        },
+    }
+}
+
+/// 12th live runtime suite: invokes `initialize`, `ping`, `tools/list`, and `tools/call` (plus
+/// newline-delimited JSON-RPC 2.0 stdio framing & error handling) on a compiled generated
+/// `typescript-mcp-server` talking LIVE over HTTP to a compiled generated `rust-axum` server!
+fn run_ts_mcp_server_rust_axum_live(tmp_root: &Path, tsc: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-mcp-server<->rust-axum".to_string();
+    let target_label = "typescript-mcp-server<->rust-axum".to_string();
+    let base_dir = tmp_root.join("interop-mcp-axum");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let axum_dir = base_dir.join("axum_petstore");
+    let mcp_src = base_dir.join("mcp-src");
+    let mcp_dist = base_dir.join("mcp-dist");
+
+    let axum_opts = GeneratorOptions {
+        package_name: Some("rt_mcp_axum_petstore".to_string()),
+        ..GeneratorOptions::default()
+    };
+    let default_opts = GeneratorOptions::default();
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::RustAxum,
+        &axum_opts,
+        &axum_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::TypescriptMcpServer,
+            &default_opts,
+            &mcp_src,
+        )
+    })
+    .and_then(|_| compile_ts_to_cjs(&mcp_src, &mcp_dist, tsc))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen/compile setup failed: {e}"),
+        };
+    }
+
+    let ws_toml = r#"[workspace]
+resolver = "2"
+members = [
+    "axum_petstore",
+    "server_bin",
+]
+"#;
+    let srv_toml = r#"[package]
+name = "rt_mcp_axum_server_bin"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rt_mcp_axum_petstore = { path = "../axum_petstore" }
+"#;
+    let srv_main = r#"#![forbid(unsafe_code)]
+
+use rt_mcp_axum_petstore::apis::pet_api::{
+    CreatePetResponse, DeletePetPathParams, DeletePetQueryParams, DeletePetResponse,
+    GetPetByIdPathParams, GetPetByIdResponse, ListPetsHeaderParams, ListPetsQueryParams,
+    ListPetsResponse, PetApi, ReplacePetPathParams, ReplacePetResponse,
+    UpdatePetStatusHeaderParams, UpdatePetStatusPathParams, UpdatePetStatusResponse,
+};
+use rt_mcp_axum_petstore::apis::store_api::{
+    GetInventoryResponse, PlaceOrderResponse, StoreApi,
+};
+use rt_mcp_axum_petstore::models::{NewPet, Order, Pet, PetStatus, PetStatusUpdate};
+use rt_mcp_axum_petstore::server::{Json, Path, Query, ServerError};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+struct StoreState {
+    next_pet_id: i64,
+    next_order_id: i64,
+    pets: BTreeMap<i64, Pet>,
+    orders: BTreeMap<i64, Order>,
+}
+
+#[derive(Default)]
+struct PetstoreServer {
+    state: Mutex<StoreState>,
+}
+
+impl PetApi for PetstoreServer {
+    fn list_pets(
+        &self,
+        query: Query<ListPetsQueryParams>,
+        _headers: ListPetsHeaderParams,
+    ) -> Result<ListPetsResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let mut out: Vec<Pet> = guard
+            .pets
+            .values()
+            .filter(|pet| match &query.0.status {
+                Some(statuses) if !statuses.is_empty() => pet
+                    .status
+                    .as_ref()
+                    .is_some_and(|st| statuses.contains(st)),
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        if let Some(lim) = query.0.limit {
+            if lim >= 0 {
+                out.truncate(lim as usize);
+            }
+        }
+        Ok(ListPetsResponse::Status200(out))
+    }
+
+    fn create_pet(&self, body: Json<NewPet>) -> Result<CreatePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.next_pet_id += 1;
+        let id = guard.next_pet_id;
+        let req = body.0;
+        let mut pet = Pet::new(id, req.name, req.photo_urls.unwrap_or_default());
+        pet.category = req.category;
+        pet.tags = req.tags;
+        pet.status = req.status.or(Some(PetStatus::Available));
+        pet.birth_date = Some("2025-04-10".to_string());
+        guard.pets.insert(id, pet.clone());
+        Ok(CreatePetResponse::Status201(pet))
+    }
+
+    fn get_pet_by_id(
+        &self,
+        path: Path<GetPetByIdPathParams>,
+    ) -> Result<GetPetByIdResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        match guard.pets.get(&path.0.pet_id) {
+            Some(p) => Ok(GetPetByIdResponse::Status200(p.clone())),
+            None => Ok(GetPetByIdResponse::Status404),
+        }
+    }
+
+    fn replace_pet(
+        &self,
+        path: Path<ReplacePetPathParams>,
+        body: Json<NewPet>,
+    ) -> Result<ReplacePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let id = path.0.pet_id;
+        let req = body.0;
+        let mut pet = Pet::new(id, req.name, req.photo_urls.unwrap_or_default());
+        pet.category = req.category;
+        pet.tags = req.tags;
+        pet.status = req.status.or(Some(PetStatus::Available));
+        guard.pets.insert(id, pet.clone());
+        Ok(ReplacePetResponse::Status200(pet))
+    }
+
+    fn delete_pet(
+        &self,
+        path: Path<DeletePetPathParams>,
+        _query: Query<DeletePetQueryParams>,
+    ) -> Result<DeletePetResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.pets.remove(&path.0.pet_id);
+        Ok(DeletePetResponse::Status204)
+    }
+
+    fn update_pet_status(
+        &self,
+        path: Path<UpdatePetStatusPathParams>,
+        headers: UpdatePetStatusHeaderParams,
+        body: Json<PetStatusUpdate>,
+    ) -> Result<UpdatePetStatusResponse, ServerError> {
+        if headers.if_match.is_empty() {
+            return Err(ServerError::bad_request("missing If-Match header"));
+        }
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let Some(pet) = guard.pets.get_mut(&path.0.pet_id) else {
+            return Err(ServerError::not_found("pet not found"));
+        };
+        pet.status = Some(body.0.status);
+        Ok(UpdatePetStatusResponse::Status200(pet.clone()))
+    }
+}
+
+impl StoreApi for PetstoreServer {
+    fn get_inventory(&self) -> Result<GetInventoryResponse, ServerError> {
+        let guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        let mut counts: BTreeMap<String, i32> = BTreeMap::new();
+        for pet in guard.pets.values() {
+            let key = pet
+                .status
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            *counts.entry(key).or_insert(0) += 1;
+        }
+        Ok(GetInventoryResponse::Status200(counts))
+    }
+
+    fn place_order(&self, body: Json<Order>) -> Result<PlaceOrderResponse, ServerError> {
+        let mut guard = self.state.lock().map_err(|_| ServerError::internal("lock"))?;
+        guard.next_order_id += 1;
+        let id = body.0.id.unwrap_or(200 + guard.next_order_id);
+        let mut order = body.0;
+        order.id = Some(id);
+        guard.orders.insert(id, order.clone());
+        Ok(PlaceOrderResponse::Status200(order))
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let server = Arc::new(PetstoreServer::default());
+    let app = rt_mcp_axum_petstore::router::new(server);
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    println!("PORT={port}");
+    std::io::stdout().flush()?;
+    rt_mcp_axum_petstore::server::serve(listener, app)?;
+    Ok(())
+}
+"#;
+
+    let srv_dir = base_dir.join("server_bin");
+    if let Err(e) = fs::create_dir_all(srv_dir.join("src"))
+        .and_then(|_| fs::write(base_dir.join("Cargo.toml"), ws_toml))
+        .and_then(|_| fs::write(srv_dir.join("Cargo.toml"), srv_toml))
+        .and_then(|_| fs::write(srv_dir.join("src/main.rs"), srv_main))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write axum server binary: {e}"),
+        };
+    }
+
+    let _ = fs::copy("Cargo.lock", base_dir.join("Cargo.lock"));
+    let target_dir = PathBuf::from("parity/tmp/rust-check-target");
+    let _ = fs::create_dir_all(&target_dir);
+    let abs_target = fs::canonicalize(&target_dir).unwrap_or(target_dir);
+
+    let build = Command::new("cargo")
+        .args(["build", "-p", "rt_mcp_axum_server_bin", "--offline"])
+        .current_dir(&base_dir)
+        .env("CARGO_TARGET_DIR", &abs_target)
+        .env("RUSTFLAGS", "-D warnings")
+        .output();
+    match build {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            let snippet: String = err
+                .lines()
+                .filter(|l| l.contains("error") || l.contains("-->"))
+                .take(10)
+                .collect::<Vec<_>>()
+                .join(" | ");
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("rust-axum server build failed: {snippet}"),
+            };
+        }
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("cargo build failed: {e}"),
+            };
+        }
+    }
+
+    let server_exe = abs_target.join("debug/rt_mcp_axum_server_bin");
+    let mut child = match Command::new(&server_exe)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn rust-axum server: {e}"),
+            };
+        }
+    };
+
+    let port = {
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: "no stdout from rust-axum server".to_string(),
+            };
+        };
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line.trim()
+            .strip_prefix("PORT=")
+            .and_then(|p| p.parse::<u16>().ok())
+    };
+
+    let Some(port) = port else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "rust-axum server failed to report bound port".to_string(),
+        };
+    };
+
+    let base_url = format!("http://127.0.0.1:{port}");
+    let driver_js = r#"
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const [baseUrl, distDir] = process.argv.slice(2);
+const { createMcpServer, MCP_PROTOCOL_VERSION } = require(path.resolve(distDir, 'index.js'));
+
+async function main() {
+    const mcp = createMcpServer({
+        baseUrl,
+        bearerToken: 'mcp-live-jwt',
+        defaultHeaders: { 'X-MCP-Client': 'openapi-generator-rs-suite12' },
+    });
+
+    // 1. JSON-RPC 2.0 initialize handshake
+    const initResp = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+            protocolVersion: MCP_PROTOCOL_VERSION,
+            clientInfo: { name: 'parity-harness', version: '1.0.0' },
+        },
+    });
+    assert.equal(initResp.jsonrpc, '2.0');
+    assert.equal(initResp.id, 1);
+    assert.equal(initResp.result.protocolVersion, MCP_PROTOCOL_VERSION);
+    assert.ok(initResp.result.capabilities.tools);
+    assert.ok(initResp.result.serverInfo.name.includes('petstore'));
+
+    // 2. Notification returns null (no response per JSON-RPC 2.0)
+    const notifResp = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        method: 'notifications/initialized',
+    });
+    assert.equal(notifResp, null);
+
+    // 3. ping
+    const pingResp = await mcp.handleRequest({ jsonrpc: '2.0', id: 2, method: 'ping' });
+    assert.deepEqual(pingResp.result, {});
+
+    // 4. tools/list: verify all 8 OpenAPI operations + expanded JSON Schema inputSchema
+    const listResp = await mcp.handleRequest({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    const tools = listResp.result.tools;
+    assert.equal(tools.length, 8, `expected 8 MCP tools, got ${tools.length}`);
+    const toolByName = Object.fromEntries(tools.map((t) => [t.name, t]));
+    for (const expected of [
+        'listPets',
+        'createPet',
+        'getPetById',
+        'replacePet',
+        'updatePetStatus',
+        'deletePet',
+        'placeOrder',
+        'getInventory',
+    ]) {
+        assert.ok(toolByName[expected], `missing MCP tool ${expected}`);
+        assert.equal(toolByName[expected].inputSchema.type, 'object');
+    }
+    // Verify `#/models/NewPet` was fully expanded into createPet's inputSchema
+    const createSchema = toolByName.createPet.inputSchema;
+    assert.deepEqual(createSchema.required, ['newPet']);
+    assert.equal(createSchema.properties.newPet.type, 'object');
+    assert.ok(createSchema.properties.newPet.properties.name);
+    assert.ok(createSchema.properties.newPet.required.includes('name'));
+
+    // 5. tools/call: createPet #1 (POST /pets -> 201)
+    const c1 = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: {
+            name: 'createPet',
+            arguments: {
+                newPet: {
+                    name: 'McpFox',
+                    photoUrls: ['https://img.example.com/fox.png'],
+                    status: 'available',
+                },
+            },
+        },
+    });
+    assert.equal(c1.result.isError, false);
+    assert.equal(c1.result.content[0].type, 'text');
+    const pet1 = JSON.parse(c1.result.content[0].text);
+    assert.equal(pet1.id, 1);
+    assert.equal(pet1.name, 'McpFox');
+    assert.equal(pet1.status, 'available');
+
+    // 6. tools/call: createPet #2 (POST /pets -> 201)
+    const c2 = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: {
+            name: 'createPet',
+            arguments: {
+                newPet: {
+                    name: 'McpOwl',
+                    photoUrls: ['https://img.example.com/owl.png'],
+                    status: 'pending',
+                },
+            },
+        },
+    });
+    assert.equal(c2.result.isError, false);
+    const pet2 = JSON.parse(c2.result.content[0].text);
+    assert.equal(pet2.id, 2);
+    assert.equal(pet2.status, 'pending');
+
+    // 7. tools/call: listPets with query & header params (GET /pets?status=available&limit=10)
+    const lp = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: {
+            name: 'listPets',
+            arguments: {
+                limit: 10,
+                status: ['available'],
+                xRequestID: '11111111-2222-4333-8444-555555555555',
+            },
+        },
+    });
+    assert.equal(lp.result.isError, false);
+    const availPets = JSON.parse(lp.result.content[0].text);
+    assert.equal(availPets.length, 1);
+    assert.equal(availPets[0].name, 'McpFox');
+
+    // 8. tools/call: getPetById (GET /pets/1)
+    const gp = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: { name: 'getPetById', arguments: { petId: 1 } },
+    });
+    assert.equal(gp.result.isError, false);
+    assert.equal(JSON.parse(gp.result.content[0].text).name, 'McpFox');
+
+    // 9. tools/call: updatePetStatus (PATCH /pets/1 with If-Match header)
+    const up = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: {
+            name: 'updatePetStatus',
+            arguments: {
+                petId: 1,
+                ifMatch: '"etag-mcp-1"',
+                petStatusUpdate: { status: 'sold', reason: 'adopted via MCP' },
+            },
+        },
+    });
+    assert.equal(up.result.isError, false);
+    assert.equal(JSON.parse(up.result.content[0].text).status, 'sold');
+
+    // 10. tools/call: replacePet (PUT /pets/2)
+    const rp = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: {
+            name: 'replacePet',
+            arguments: {
+                petId: 2,
+                newPet: {
+                    name: 'McpOwlPrime',
+                    photoUrls: ['https://img.example.com/owl2.png'],
+                    status: 'available',
+                },
+            },
+        },
+    });
+    assert.equal(rp.result.isError, false);
+    assert.equal(JSON.parse(rp.result.content[0].text).name, 'McpOwlPrime');
+
+    // 11. tools/call: placeOrder (POST /store/orders)
+    const po = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: {
+            name: 'placeOrder',
+            arguments: {
+                order: { petId: 1, quantity: 1, status: 'placed', complete: false },
+            },
+        },
+    });
+    assert.equal(po.result.isError, false);
+    const placed = JSON.parse(po.result.content[0].text);
+    assert.equal(placed.petId, 1);
+    assert.ok(placed.id >= 201);
+
+    // 12. tools/call: getInventory (GET /store/inventory)
+    const inv = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 11,
+        method: 'tools/call',
+        params: { name: 'getInventory', arguments: {} },
+    });
+    assert.equal(inv.result.isError, false);
+    const counts = JSON.parse(inv.result.content[0].text);
+    assert.equal(counts.sold, 1);
+    assert.equal(counts.available, 1);
+
+    // 13. tools/call: deletePet (DELETE /pets/2?hard=true -> 204)
+    const del = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/call',
+        params: { name: 'deletePet', arguments: { petId: 2, hard: true } },
+    });
+    assert.equal(del.result.isError, false);
+    assert.equal(JSON.parse(del.result.content[0].text).status, 204);
+
+    // 14. tools/call: HTTP 404 returns structured MCP isError=true content (not crash!)
+    const nf = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 13,
+        method: 'tools/call',
+        params: { name: 'getPetById', arguments: { petId: 2 } },
+    });
+    assert.equal(nf.result.isError, true);
+    const errObj = JSON.parse(nf.result.content[0].text);
+    assert.equal(errObj.status, 404);
+
+    // 15. tools/call: missing required argument returns structured MCP validation error
+    const missing = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 14,
+        method: 'tools/call',
+        params: { name: 'getPetById', arguments: {} },
+    });
+    assert.equal(missing.result.isError, true);
+    assert.ok(missing.result.content[0].text.includes('Missing required argument'));
+
+    // 16. JSON-RPC 2.0 error codes: unknown tool (-32602), unknown method (-32601), parse error (-32700)
+    const unkTool = await mcp.handleRequest({
+        jsonrpc: '2.0',
+        id: 15,
+        method: 'tools/call',
+        params: { name: 'doesNotExist', arguments: {} },
+    });
+    assert.equal(unkTool.error.code, -32602);
+    const unkMethod = await mcp.handleRequest({ jsonrpc: '2.0', id: 16, method: 'foo/bar' });
+    assert.equal(unkMethod.error.code, -32601);
+    const parseErr = JSON.parse(await mcp.handleRawMessage('{not-valid-json'));
+    assert.equal(parseErr.error.code, -32700);
+
+    // 17. Newline-delimited stdio transport framing (startStdio with custom McpStdioTransport)
+    let onLineCb = null;
+    const outLines = [];
+    mcp.startStdio({
+        onLine(cb) { onLineCb = cb; },
+        writeLine(line) { outLines.push(line); },
+    });
+    onLineCb(JSON.stringify({ jsonrpc: '2.0', id: 's1', method: 'initialize' }));
+    onLineCb(JSON.stringify({ jsonrpc: '2.0', id: 's2', method: 'tools/call', params: { name: 'listPets', arguments: {} } }));
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(outLines.length, 2);
+    assert.equal(JSON.parse(outLines[0]).id, 's1');
+    const stdioPets = JSON.parse(JSON.parse(outLines[1]).result.content[0].text);
+    assert.equal(stdioPets.length, 1);
+    assert.equal(stdioPets[0].name, 'McpFox');
+}
+
+main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+});
+"#;
+    let driver_path = base_dir.join("mcp_axum_driver.js");
+    let _ = fs::write(&driver_path, driver_js);
+
+    let out = Command::new("node")
+        .arg(&driver_path)
+        .arg(&base_url)
+        .arg(&mcp_dist)
+        .output();
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match out {
+        Ok(o) if o.status.success() => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: 11,
+            elapsed_ms,
+            detail: "11 live MCP<->HTTP requests verified: generated typescript-mcp-server (initialize, tools/list with expanded JSON Schema, tools/call, error handling & stdio framing) <-> live generated rust-axum server".to_string(),
+        },
+        Ok(o) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!(
+                "typescript-mcp-server <-> rust-axum failed: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("failed to run node MCP driver: {e}"),
+        },
+    }
+}
+
+/// 13th live runtime suite: compiles and runs a generated JDK 21 `java-httpclient` SDK
+/// (`java.net.http.HttpClient`, `CompletableFuture<T>` async + sync methods, fluent builder,
+/// virtual threads, zero external JARs) calling BOTH a live generated `java-server` AND a live
+/// generated `go-server` over real HTTP!
+fn run_java_httpclient_java_and_go_servers_live(
+    tmp_root: &Path,
+    local_go: bool,
+    docker_go_img: Option<&str>,
+    local_javac: bool,
+    docker_java_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-java-httpclient<->java+go-servers".to_string();
+    let target_label = "java-httpclient<->java-server+go-server".to_string();
+
+    if !local_javac && docker_java_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "neither local `javac`/`java` nor Docker Java 21 image available".to_string(),
+        };
+    }
+    if !local_go && docker_go_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "neither local `go` nor Docker Go image available".to_string(),
+        };
+    }
+
+    let base_dir = tmp_root.join("interop-java-httpclient-dual");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let jhc_dir = base_dir.join("java-httpclient");
+    let java_srv_dir = base_dir.join("java-server");
+    let go_srv_root = base_dir.join("go-server");
+
+    let jhc_opts = GeneratorOptions {
+        package_name: Some("org.interop.jhc".to_string()),
+        ..GeneratorOptions::default()
+    };
+    let java_srv_opts = GeneratorOptions {
+        package_name: Some("org.interop.jhcsrv".to_string()),
+        ..GeneratorOptions::default()
+    };
+    let mut go_props = BTreeMap::new();
+    go_props.insert(
+        "moduleName".to_string(),
+        "example.com/jhcinterop/petserver".to_string(),
+    );
+    let go_srv_opts = GeneratorOptions {
+        package_name: Some("petserver".to_string()),
+        additional_properties: go_props,
+        ..GeneratorOptions::default()
+    };
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::JavaHttpClient,
+        &jhc_opts,
+        &jhc_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::JavaServer,
+            &java_srv_opts,
+            &java_srv_dir,
+        )
+    })
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::GoServer,
+            &go_srv_opts,
+            &go_srv_root.join("petserver"),
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    // 1. Write & compile live `java-server`
+    let java_srv_main = r#"package org.interop.jhcsrv;
+
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.UUID;
+import org.interop.jhcsrv.api.PetApiController;
+import org.interop.jhcsrv.api.PetApiService;
+import org.interop.jhcsrv.api.StoreApiController;
+import org.interop.jhcsrv.api.StoreApiService;
+import org.interop.jhcsrv.model.NewPet;
+import org.interop.jhcsrv.model.Order;
+import org.interop.jhcsrv.model.Pet;
+import org.interop.jhcsrv.model.PetStatus;
+import org.interop.jhcsrv.model.PetStatusUpdate;
+
+public final class Main {
+    private static final class InMemoryPetstore implements PetApiService, StoreApiService {
+        private long nextPetId = 0;
+        private long nextOrderId = 0;
+        private final Map<Long, Pet> pets = new TreeMap<>();
+        private final Map<Long, Order> orders = new TreeMap<>();
+
+        @Override
+        public synchronized ServerResponse<List<Pet>> listPets(
+                Integer limit, List<PetStatus> status, UUID xRequestId, ServerRequest request) {
+            List<Pet> out = new ArrayList<>();
+            for (Pet p : this.pets.values()) {
+                if (status != null && !status.isEmpty()) {
+                    if (p.status() == null || !status.contains(p.status())) {
+                        continue;
+                    }
+                }
+                out.add(p);
+            }
+            if (limit != null && limit < out.size()) {
+                out = new ArrayList<>(out.subList(0, Math.max(0, limit)));
+            }
+            return ServerResponse.ok(out);
+        }
+
+        @Override
+        public synchronized ServerResponse<Pet> createPet(NewPet newPet, ServerRequest request) {
+            long id = ++this.nextPetId;
+            PetStatus st = newPet.status() != null ? newPet.status() : PetStatus.AVAILABLE;
+            List<String> photos = newPet.photoUrls() != null ? newPet.photoUrls() : List.of();
+            Pet pet = new Pet(null, newPet.category(), id, newPet.name(), photos, st, newPet.tags(), null);
+            this.pets.put(id, pet);
+            return ServerResponse.created(pet);
+        }
+
+        @Override
+        public synchronized ServerResponse<Pet> getPetById(Long petId, ServerRequest request) {
+            Pet pet = this.pets.get(petId);
+            if (pet == null) {
+                throw ApiServerException.notFound("pet " + petId + " not found");
+            }
+            return ServerResponse.ok(pet);
+        }
+
+        @Override
+        public synchronized ServerResponse<Pet> replacePet(Long petId, NewPet newPet, ServerRequest request) {
+            if (!this.pets.containsKey(petId)) {
+                throw ApiServerException.notFound("pet " + petId + " not found");
+            }
+            PetStatus st = newPet.status() != null ? newPet.status() : PetStatus.AVAILABLE;
+            List<String> photos = newPet.photoUrls() != null ? newPet.photoUrls() : List.of();
+            Pet pet = new Pet(null, newPet.category(), petId, newPet.name(), photos, st, newPet.tags(), null);
+            this.pets.put(petId, pet);
+            return ServerResponse.ok(pet);
+        }
+
+        @Override
+        public synchronized ServerResponse<Pet> updatePetStatus(
+                Long petId, String ifMatch, PetStatusUpdate body, ServerRequest request) {
+            Pet existing = this.pets.get(petId);
+            if (existing == null) {
+                throw ApiServerException.notFound("pet " + petId + " not found");
+            }
+            Pet updated = new Pet(
+                existing.birthDate(), existing.category(), existing.id(), existing.name(),
+                existing.photoUrls(), body.status(), existing.tags(), existing.weightKg()
+            );
+            this.pets.put(petId, updated);
+            return ServerResponse.ok(updated);
+        }
+
+        @Override
+        public synchronized ServerResponse<Void> deletePet(Long petId, Boolean hard, ServerRequest request) {
+            if (this.pets.remove(petId) == null) {
+                throw ApiServerException.notFound("pet " + petId + " not found");
+            }
+            return ServerResponse.noContent();
+        }
+
+        @Override
+        public synchronized ServerResponse<Map<String, Integer>> getInventory(ServerRequest request) {
+            Map<String, Integer> counts = new LinkedHashMap<>();
+            for (Pet p : this.pets.values()) {
+                if (p.status() != null) {
+                    String k = p.status().getValue();
+                    counts.put(k, counts.getOrDefault(k, 0) + 1);
+                }
+            }
+            return ServerResponse.ok(counts);
+        }
+
+        @Override
+        public synchronized ServerResponse<Order> placeOrder(Order order, ServerRequest request) {
+            long id = (order.id() != null && order.id() != 0) ? order.id() : ++this.nextOrderId;
+            Order saved = new Order(
+                order.complete() != null ? order.complete() : Boolean.TRUE,
+                id, order.petId(), order.quantity(), order.shipDate(), order.status()
+            );
+            this.orders.put(id, saved);
+            return ServerResponse.ok(saved);
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        InMemoryPetstore impl = new InMemoryPetstore();
+        ApiRouter router = new ApiRouter(
+            new PetApiController(impl),
+            new StoreApiController(impl)
+        );
+        ApiServer server = ApiServer.create("127.0.0.1", 0, router);
+        server.start();
+        System.out.println("PORT=" + server.port());
+        System.out.flush();
+        Thread.sleep(600_000L);
+    }
+}
+"#;
+    if let Err(e) = fs::write(
+        java_srv_dir.join("src/main/java/org/interop/jhcsrv/Main.java"),
+        java_srv_main,
+    ) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write java-server Main.java: {e}"),
+        };
+    }
+
+    let java_srv_classes = java_srv_dir.join("classes");
+    let _ = fs::create_dir_all(&java_srv_classes);
+    let compile_java_dir = |dir: &Path, classes: &Path| -> Result<(), String> {
+        let out = if local_javac {
+            let mut java_files = Vec::new();
+            let mut stack = vec![dir.join("src")];
+            while let Some(d) = stack.pop() {
+                if let Ok(rd) = fs::read_dir(&d) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            stack.push(p);
+                        } else if p.extension().and_then(|s| s.to_str()) == Some("java") {
+                            java_files.push(p);
+                        }
+                    }
+                }
+            }
+            java_files.sort();
+            Command::new("javac")
+                .args(["-d"])
+                .arg(classes)
+                .args(&java_files)
+                .output()
+        } else {
+            let img = docker_java_img.unwrap_or("eclipse-temurin:21-jdk-alpine");
+            let abs_dir = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            let uid_gid = crate::current_uid_gid();
+            Command::new("docker")
+                .args([
+                    "run",
+                    "--rm",
+                    "--network",
+                    "none",
+                    "--user",
+                    &uid_gid,
+                    "-v",
+                    &format!("{}:/work", abs_dir.display()),
+                    img,
+                    "sh",
+                    "-c",
+                    "find /work/src -name '*.java' | sort > /tmp/jsrc.txt && javac -d /work/classes @/tmp/jsrc.txt",
+                ])
+                .output()
+        };
+        match out {
+            Ok(o) if o.status.success() => Ok(()),
+            Ok(o) => Err(String::from_utf8_lossy(&o.stderr)
+                .lines()
+                .take(10)
+                .collect::<Vec<_>>()
+                .join(" | ")),
+            Err(e) => Err(format!("failed to run javac: {e}")),
+        }
+    };
+
+    if let Err(e) = compile_java_dir(&java_srv_dir, &java_srv_classes) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("java-server javac failed: {e}"),
+        };
+    }
+
+    // 2. Write & compile live `go-server`
+    let go_mod = r#"module example.com/jhcinterop/cmd
+
+go 1.22
+
+require example.com/jhcinterop/petserver v0.0.0
+
+replace example.com/jhcinterop/petserver => ./petserver
+"#;
+    let go_main = r#"package main
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"sort"
+	"sync"
+
+	"example.com/jhcinterop/petserver"
+)
+
+type petstoreImpl struct {
+	mu          sync.Mutex
+	nextPetID   int64
+	nextOrderID int64
+	pets        map[int64]petserver.Pet
+	orders      map[int64]petserver.Order
+}
+
+func newPetstoreImpl() *petstoreImpl {
+	return &petstoreImpl{
+		pets:   make(map[int64]petserver.Pet),
+		orders: make(map[int64]petserver.Order),
+	}
+}
+
+func (s *petstoreImpl) ListPets(_ context.Context, params petserver.ListPetsParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := make([]int64, 0, len(s.pets))
+	for id := range s.pets {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	out := make([]petserver.Pet, 0, len(ids))
+	for _, id := range ids {
+		p := s.pets[id]
+		if len(params.Status) > 0 {
+			matched := false
+			for _, want := range params.Status {
+				if p.Status != nil && *p.Status == want {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	if params.Limit != nil && int(*params.Limit) < len(out) {
+		out = out[:int(*params.Limit)]
+	}
+	return petserver.ListPets200Response(out), nil
+}
+
+func (s *petstoreImpl) CreatePet(_ context.Context, body petserver.NewPet) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextPetID++
+	id := s.nextPetID
+	st := petserver.PET_STATUS_AVAILABLE
+	if body.Status != nil {
+		st = *body.Status
+	}
+	photos := body.PhotoUrls
+	if photos == nil {
+		photos = []string{}
+	}
+	pet := petserver.Pet{
+		Id:        id,
+		Name:      body.Name,
+		Category:  body.Category,
+		PhotoUrls: photos,
+		Tags:      body.Tags,
+		Status:    &st,
+	}
+	s.pets[id] = pet
+	return petserver.CreatePet201Response(pet), nil
+}
+
+func (s *petstoreImpl) GetPetById(_ context.Context, params petserver.GetPetByIdParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pet, ok := s.pets[params.PetId]
+	if !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	return petserver.GetPetById200Response(pet), nil
+}
+
+func (s *petstoreImpl) ReplacePet(_ context.Context, params petserver.ReplacePetParams, body petserver.NewPet) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pets[params.PetId]; !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	st := petserver.PET_STATUS_AVAILABLE
+	if body.Status != nil {
+		st = *body.Status
+	}
+	pet := petserver.Pet{
+		Id:        params.PetId,
+		Name:      body.Name,
+		Category:  body.Category,
+		PhotoUrls: body.PhotoUrls,
+		Tags:      body.Tags,
+		Status:    &st,
+	}
+	s.pets[params.PetId] = pet
+	return petserver.ReplacePet200Response(pet), nil
+}
+
+func (s *petstoreImpl) UpdatePetStatus(_ context.Context, params petserver.UpdatePetStatusParams, body petserver.PetStatusUpdate) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	pet, ok := s.pets[params.PetId]
+	if !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	st := body.Status
+	pet.Status = &st
+	s.pets[params.PetId] = pet
+	return petserver.UpdatePetStatus200Response(pet), nil
+}
+
+func (s *petstoreImpl) DeletePet(_ context.Context, params petserver.DeletePetParams) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.pets[params.PetId]; !ok {
+		return petserver.ImplResponse{}, petserver.NotFoundError(fmt.Sprintf("pet %d not found", params.PetId))
+	}
+	delete(s.pets, params.PetId)
+	return petserver.DeletePet204Response(), nil
+}
+
+func (s *petstoreImpl) GetInventory(_ context.Context) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	counts := make(map[string]int32)
+	for _, p := range s.pets {
+		if p.Status != nil {
+			counts[string(*p.Status)]++
+		}
+	}
+	return petserver.GetInventory200Response(counts), nil
+}
+
+func (s *petstoreImpl) PlaceOrder(_ context.Context, body petserver.Order) (petserver.ImplResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := int64(0)
+	if body.Id != nil {
+		id = *body.Id
+	}
+	if id == 0 {
+		s.nextOrderID++
+		id = s.nextOrderID
+	}
+	body.Id = &id
+	s.orders[id] = body
+	return petserver.PlaceOrder200Response(body), nil
+}
+
+func main() {
+	impl := newPetstoreImpl()
+	mux := petserver.NewRouter(
+		petserver.NewPetAPIController(impl),
+		petserver.NewStoreAPIController(impl),
+	)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "listen failed: %v\n", err)
+		os.Exit(1)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	fmt.Printf("PORT=%d\n", port)
+	_ = os.Stdout.Sync()
+	if err := http.Serve(ln, mux); err != nil {
+		fmt.Fprintf(os.Stderr, "serve failed: %v\n", err)
+		os.Exit(1)
+	}
+}
+"#;
+    if let Err(e) = fs::write(go_srv_root.join("go.mod"), go_mod)
+        .and_then(|_| fs::write(go_srv_root.join("main.go"), go_main))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write go-server harness: {e}"),
+        };
+    }
+
+    let go_bin_name = if cfg!(windows) {
+        "go_jhc_server.exe"
+    } else {
+        "go_jhc_server"
+    };
+    let go_bin_path = go_srv_root.join(go_bin_name);
+    let go_build = if local_go {
+        Command::new("go")
+            .args(["build", "-o", go_bin_name, "."])
+            .current_dir(&go_srv_root)
+            .env("CGO_ENABLED", "0")
+            .output()
+    } else {
+        let img = docker_go_img.unwrap_or("golang:1.26-bookworm");
+        let abs_dir = fs::canonicalize(&go_srv_root).unwrap_or_else(|_| go_srv_root.clone());
+        let uid_gid = crate::current_uid_gid();
+        Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--network",
+                "none",
+                "--user",
+                &uid_gid,
+                "-e",
+                "CGO_ENABLED=0",
+                "-e",
+                "GOCACHE=/tmp/go-build",
+                "-e",
+                "GOPATH=/tmp/go",
+                "-v",
+                &format!("{}:/work", abs_dir.display()),
+                "-w",
+                "/work",
+                img,
+                "go",
+                "build",
+                "-o",
+                go_bin_name,
+                ".",
+            ])
+            .output()
+    };
+    match go_build {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!(
+                    "go-server build failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ),
+            };
+        }
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to build go-server: {e}"),
+            };
+        }
+    }
+
+    // 3. Write & compile the JDK 21 `java-httpclient` driver
+    let driver_java = r#"package org.interop.jhc;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import org.interop.jhc.api.PetApi;
+import org.interop.jhc.api.StoreApi;
+import org.interop.jhc.model.NewPet;
+import org.interop.jhc.model.Order;
+import org.interop.jhc.model.Pet;
+import org.interop.jhc.model.PetStatus;
+import org.interop.jhc.model.PetStatusUpdate;
+
+public final class HttpClientInteropDriver {
+    private static void check(boolean cond, String msg) {
+        if (!cond) {
+            throw new AssertionError(msg);
+        }
+    }
+
+    private static void verifyAgainstServer(String label, String baseUrl) throws Exception {
+        try (ApiClient client = ApiClient.builder()
+                .basePath(baseUrl)
+                .bearerToken("jdk21-live-token")
+                .apiKey("X-API-Key", "jdk21-api-key")
+                .basicAuth("alice", "s3cr3t")
+                .defaultHeader("X-SDK", "java-httpclient-jdk21")
+                .connectTimeout(Duration.ofSeconds(10))
+                .requestTimeout(Duration.ofSeconds(15))
+                .useVirtualThreads()
+                .build()) {
+            PetApi petApi = new PetApi(client);
+            StoreApi storeApi = new StoreApi(client);
+
+            // 1. Async createPetWithHttpInfoAsync (POST /pets -> 201)
+            ApiResponse<Pet> c1Resp = petApi.createPetWithHttpInfoAsync(
+                new NewPet(null, "JavaDuck-" + label, List.of("https://img.example.com/duck.png"), PetStatus.AVAILABLE, null)
+            ).join();
+            check(c1Resp.statusCode() == 201, label + ": expected 201, got " + c1Resp.statusCode());
+            Pet p1 = c1Resp.data();
+            check(p1 != null && p1.id() == 1L && ("JavaDuck-" + label).equals(p1.name()), label + ": bad pet #1");
+
+            // 2. Async createPetAsync (POST /pets -> 201)
+            Pet p2 = petApi.createPetAsync(
+                new NewPet(null, "JavaCat-" + label, List.of("https://img.example.com/cat.png"), PetStatus.PENDING, null)
+            ).join();
+            check(p2 != null && p2.id() == 2L && p2.status() == PetStatus.PENDING, label + ": bad pet #2");
+
+            // 3, 4, 5. Parallel CompletableFuture.allOf: listPetsWithHttpInfoAsync + getPetByIdAsync + getInventoryAsync
+            CompletableFuture<ApiResponse<List<Pet>>> listF = petApi.listPetsWithHttpInfoAsync(
+                10, List.of(PetStatus.AVAILABLE), UUID.randomUUID()
+            );
+            CompletableFuture<Pet> getF = petApi.getPetByIdAsync(1L);
+            CompletableFuture<Map<String, Integer>> invF = storeApi.getInventoryAsync();
+            CompletableFuture.allOf(listF, getF, invF).join();
+
+            ApiResponse<List<Pet>> listResp = listF.join();
+            check(listResp.statusCode() == 200 && listResp.data().size() == 1, label + ": filtered list failed");
+            check(getF.join().name().equals("JavaDuck-" + label), label + ": getPetByIdAsync mismatch");
+            Map<String, Integer> inv = invF.join();
+            check(Integer.valueOf(1).equals(inv.get("available")) && Integer.valueOf(1).equals(inv.get("pending")),
+                label + ": inventory mismatch: " + inv);
+
+            // 6. Sync updatePetStatus (PATCH /pets/1 with If-Match)
+            Pet patched = petApi.updatePetStatus(1L, "\"etag-1\"", new PetStatusUpdate("adopted", PetStatus.SOLD));
+            check(patched.status() == PetStatus.SOLD, label + ": patch status failed");
+
+            // 7. Sync replacePet (PUT /pets/2)
+            Pet replaced = petApi.replacePet(
+                2L,
+                new NewPet(null, "JavaCatPrime-" + label, List.of("https://img.example.com/cat2.png"), PetStatus.AVAILABLE, null)
+            );
+            check(("JavaCatPrime-" + label).equals(replaced.name()) && replaced.status() == PetStatus.AVAILABLE,
+                label + ": replacePet failed");
+
+            // 8. Async placeOrderAsync (POST /store/orders)
+            Order placed = storeApi.placeOrderAsync(
+                new Order(Boolean.FALSE, null, 1L, 2, null, Order.OrderStatusEnum.PLACED)
+            ).join();
+            check(placed != null && placed.id() != null && placed.petId() == 1L, label + ": placeOrderAsync failed");
+
+            // 9. Sync deletePet (DELETE /pets/2?hard=true -> 204)
+            petApi.deletePet(2L, Boolean.TRUE);
+
+            // 10. Async 404 error propagation (CompletableFuture completes exceptionally with ApiException(404))
+            boolean gotAsync404 = false;
+            try {
+                petApi.getPetByIdAsync(2L).join();
+            } catch (CompletionException ce) {
+                Throwable cause = ce.getCause();
+                while (cause instanceof CompletionException && cause.getCause() != null) {
+                    cause = cause.getCause();
+                }
+                if (cause instanceof ApiException ae && ae.getStatusCode() == 404) {
+                    gotAsync404 = true;
+                } else {
+                    throw new AssertionError(label + ": unexpected async error: " + cause);
+                }
+            }
+            check(gotAsync404, label + ": expected async 404 ApiException");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        check(args.length == 2, "expected <javaServerUrl> <goServerUrl>");
+        verifyAgainstServer("java-server", args[0]);
+        verifyAgainstServer("go-server", args[1]);
+        System.out.println("OK_DUAL_INTEROP");
+    }
+}
+"#;
+    if let Err(e) = fs::write(
+        jhc_dir.join("src/main/java/org/interop/jhc/HttpClientInteropDriver.java"),
+        driver_java,
+    ) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write HttpClientInteropDriver.java: {e}"),
+        };
+    }
+
+    let jhc_classes = jhc_dir.join("classes");
+    let _ = fs::create_dir_all(&jhc_classes);
+    if let Err(e) = compile_java_dir(&jhc_dir, &jhc_classes) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("java-httpclient javac failed: {e}"),
+        };
+    }
+
+    // 4. Spawn live `java-server`
+    let java_container_name = format!("oapi-jhc-javasrv-{}", std::process::id());
+    let mut java_child = if local_javac {
+        match Command::new("java")
+            .args(["-cp"])
+            .arg(&java_srv_classes)
+            .arg("org.interop.jhcsrv.Main")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RuntimeTestResult {
+                    suite,
+                    target: target_label,
+                    passed: false,
+                    requests_verified: 0,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    detail: format!("failed to spawn java-server: {e}"),
+                };
+            }
+        }
+    } else {
+        let img = docker_java_img.unwrap_or("eclipse-temurin:21-jdk-alpine");
+        let abs_dir = fs::canonicalize(&java_srv_dir).unwrap_or_else(|_| java_srv_dir.clone());
+        match Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--name",
+                &java_container_name,
+                "--network",
+                "host",
+                "-v",
+                &format!("{}:/work:ro", abs_dir.display()),
+                img,
+                "java",
+                "-cp",
+                "/work/classes",
+                "org.interop.jhcsrv.Main",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RuntimeTestResult {
+                    suite,
+                    target: target_label,
+                    passed: false,
+                    requests_verified: 0,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    detail: format!("failed to spawn docker java-server: {e}"),
+                };
+            }
+        }
+    };
+
+    let stop_java = |c: &mut std::process::Child| {
+        if !local_javac {
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &java_container_name])
+                .output();
+        }
+        let _ = c.kill();
+        let _ = c.wait();
+    };
+
+    let java_port = java_child.stdout.take().and_then(|stdout| {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line.trim()
+            .strip_prefix("PORT=")
+            .and_then(|p| p.parse::<u16>().ok())
+    });
+    let Some(java_port) = java_port else {
+        stop_java(&mut java_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "java-server failed to report bound port".to_string(),
+        };
+    };
+
+    // 5. Spawn live `go-server`
+    let mut go_child = match Command::new(&go_bin_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            stop_java(&mut java_child);
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn go-server binary: {e}"),
+            };
+        }
+    };
+
+    let go_port = go_child.stdout.take().and_then(|stdout| {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line.trim()
+            .strip_prefix("PORT=")
+            .and_then(|p| p.parse::<u16>().ok())
+    });
+    let Some(go_port) = go_port else {
+        let _ = go_child.kill();
+        let _ = go_child.wait();
+        stop_java(&mut java_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "go-server failed to report bound port".to_string(),
+        };
+    };
+
+    let java_url = format!("http://127.0.0.1:{java_port}");
+    let go_url = format!("http://127.0.0.1:{go_port}");
+
+    // 6. Execute JDK 21 `java-httpclient` driver against BOTH live servers!
+    let run_out = if local_javac {
+        Command::new("java")
+            .args(["-cp"])
+            .arg(&jhc_classes)
+            .arg("org.interop.jhc.HttpClientInteropDriver")
+            .arg(&java_url)
+            .arg(&go_url)
+            .output()
+    } else {
+        let img = docker_java_img.unwrap_or("eclipse-temurin:21-jdk-alpine");
+        let abs_jhc = fs::canonicalize(&jhc_dir).unwrap_or_else(|_| jhc_dir.clone());
+        Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--network",
+                "host",
+                "-v",
+                &format!("{}:/work:ro", abs_jhc.display()),
+                img,
+                "java",
+                "-cp",
+                "/work/classes",
+                "org.interop.jhc.HttpClientInteropDriver",
+                &java_url,
+                &go_url,
+            ])
+            .output()
+    };
+
+    let _ = go_child.kill();
+    let _ = go_child.wait();
+    stop_java(&mut java_child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match run_out {
+        Ok(o) if o.status.success() => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: 20,
+            elapsed_ms,
+            detail: "20 live JDK 21 requests verified (10 vs java-server + 10 vs go-server): generated java-httpclient async CompletableFuture + virtual threads + sync API (POST/GET/parallel allOf/PATCH/PUT/DELETE/404)".to_string(),
+        },
+        Ok(o) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!(
+                "java-httpclient dual-server interop failed: {} {}",
+                String::from_utf8_lossy(&o.stdout).trim(),
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("failed to execute java-httpclient driver: {e}"),
         },
     }
 }

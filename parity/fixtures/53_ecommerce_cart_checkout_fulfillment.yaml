@@ -1,0 +1,383 @@
+openapi: 3.1.0
+info:
+  title: E-Commerce Inventory, Cart, Checkout & Fulfillment API
+  description: Multi-currency e-commerce platform covering SKU inventory reservations, shopping carts, idempotent checkout sessions, shipment fulfillment, and signed order lifecycle webhooks.
+  version: 2.3.0
+servers:
+  - url: https://commerce.example.com/v2
+security:
+  - bearerAuth: []
+tags:
+  - name: inventory
+  - name: cart
+  - name: checkout
+  - name: fulfillment
+paths:
+  /inventory/{sku}:
+    get:
+      tags: [inventory]
+      operationId: getSkuInventory
+      summary: Retrieve stock availability across warehouses for a SKU
+      parameters:
+        - name: sku
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: warehouseIds
+          in: query
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Inventory snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SkuInventory'
+  /carts:
+    post:
+      tags: [cart]
+      operationId: createCart
+      summary: Create a shopping cart in a target currency
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCartRequest'
+      responses:
+        '201':
+          description: Created cart
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cart'
+  /carts/{cartId}/items:
+    post:
+      tags: [cart]
+      operationId: addCartItem
+      summary: Add or update a line item in a shopping cart
+      parameters:
+        - name: cartId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CartItemInput'
+      responses:
+        '200':
+          description: Updated cart
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cart'
+  /checkout/sessions:
+    post:
+      tags: [checkout]
+      operationId: createCheckoutSession
+      summary: Start an idempotent checkout session from a cart
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 8
+            maxLength: 128
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CheckoutRequest'
+      responses:
+        '201':
+          description: Checkout session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSession'
+  /orders/{orderId}/shipments:
+    post:
+      tags: [fulfillment]
+      operationId: createShipment
+      summary: Dispatch a fulfillment shipment with carrier tracking
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateShipmentRequest'
+      responses:
+        '201':
+          description: Shipment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shipment'
+    get:
+      tags: [fulfillment]
+      operationId: listOrderShipments
+      summary: List all shipments for an order
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Order shipments
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Shipment'
+webhooks:
+  orderStatusChanged:
+    post:
+      tags: [fulfillment]
+      operationId: onOrderStatusChanged
+      summary: Webhook emitted whenever an order or shipment changes state
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderWebhookEvent'
+      responses:
+        '204':
+          description: Webhook acknowledged
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    CurrencyCode:
+      type: string
+      enum: [USD, EUR, GBP, JPY, CAD, AUD, CHF]
+    Money:
+      type: object
+      required: [amountMinor, currency]
+      properties:
+        amountMinor:
+          type: integer
+          format: int64
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+    WarehouseStock:
+      type: object
+      required: [warehouseId, available, reserved]
+      properties:
+        warehouseId:
+          type: string
+        available:
+          type: integer
+          format: int32
+          minimum: 0
+        reserved:
+          type: integer
+          format: int32
+          minimum: 0
+    SkuInventory:
+      type: object
+      required: [sku, totalAvailable, warehouses, updatedAt]
+      properties:
+        sku:
+          type: string
+        totalAvailable:
+          type: integer
+          format: int32
+        warehouses:
+          type: array
+          items:
+            $ref: '#/components/schemas/WarehouseStock'
+        updatedAt:
+          type: string
+          format: date-time
+    Address:
+      type: object
+      required: [recipient, line1, city, postalCode, countryCode]
+      properties:
+        recipient:
+          type: string
+        line1:
+          type: string
+        line2:
+          type: [string, 'null']
+        city:
+          type: string
+        postalCode:
+          type: string
+        countryCode:
+          type: string
+          minLength: 2
+          maxLength: 2
+    CartItemInput:
+      type: object
+      required: [sku, quantity]
+      properties:
+        sku:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+          minimum: 1
+        giftNote:
+          type: [string, 'null']
+    CartLineItem:
+      type: object
+      required: [lineId, sku, title, quantity, unitPrice, lineTotal]
+      properties:
+        lineId:
+          type: string
+        sku:
+          type: string
+        title:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        unitPrice:
+          $ref: '#/components/schemas/Money'
+        lineTotal:
+          $ref: '#/components/schemas/Money'
+    CreateCartRequest:
+      type: object
+      required: [currency]
+      properties:
+        customerId:
+          type: [string, 'null']
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        promoCode:
+          type: [string, 'null']
+    Cart:
+      type: object
+      required: [id, currency, items, subtotal, expiresAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CartLineItem'
+        subtotal:
+          $ref: '#/components/schemas/Money'
+        discount:
+          $ref: '#/components/schemas/Money'
+        expiresAt:
+          type: string
+          format: date-time
+    CheckoutRequest:
+      type: object
+      required: [cartId, shippingAddress, paymentMethodToken]
+      properties:
+        cartId:
+          type: string
+          format: uuid
+        shippingAddress:
+          $ref: '#/components/schemas/Address'
+        billingAddress:
+          $ref: '#/components/schemas/Address'
+        paymentMethodToken:
+          type: string
+        email:
+          type: string
+          format: email
+    CheckoutSession:
+      type: object
+      required: [sessionId, orderId, status, total, createdAt]
+      properties:
+        sessionId:
+          type: string
+          format: uuid
+        orderId:
+          type: string
+        status:
+          type: string
+          enum: [pending_payment, authorized, paid, failed, expired]
+        total:
+          $ref: '#/components/schemas/Money'
+        redirectUrl:
+          type: [string, 'null']
+        createdAt:
+          type: string
+          format: date-time
+    ShipmentStatus:
+      type: string
+      enum: [label_created, in_transit, out_for_delivery, delivered, exception, returned]
+    CreateShipmentRequest:
+      type: object
+      required: [warehouseId, carrier, trackingNumber, skus]
+      properties:
+        warehouseId:
+          type: string
+        carrier:
+          type: string
+        trackingNumber:
+          type: string
+        skus:
+          type: array
+          minItems: 1
+          items:
+            type: string
+    Shipment:
+      type: object
+      required: [shipmentId, orderId, carrier, trackingNumber, status, createdAt]
+      properties:
+        shipmentId:
+          type: string
+        orderId:
+          type: string
+        carrier:
+          type: string
+        trackingNumber:
+          type: string
+        status:
+          $ref: '#/components/schemas/ShipmentStatus'
+        estimatedDeliveryDate:
+          type: [string, 'null']
+          format: date
+        createdAt:
+          type: string
+          format: date-time
+    OrderWebhookEvent:
+      type: object
+      required: [eventId, eventType, orderId, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        eventType:
+          type: string
+          enum: [order.paid, order.cancelled, shipment.dispatched, shipment.delivered]
+        orderId:
+          type: string
+        shipment:
+          $ref: '#/components/schemas/Shipment'
+        occurredAt:
+          type: string
+          format: date-time
