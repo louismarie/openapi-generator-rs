@@ -9962,10 +9962,24 @@ fn run_go_cli_go_server_live(
 
     let base_dir = tmp_root.join("interop-go-cli-server");
     let _ = fs::remove_dir_all(&base_dir);
-    let _ = fs::create_dir_all(&base_dir);
+    if let Err(e) = fs::create_dir_all(&base_dir) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to create working directory: {e}"),
+        };
+    }
+    let abs_base_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&base_dir))
+            .unwrap_or_else(|_| base_dir.clone())
+    });
 
-    let go_srv_pkg_dir = base_dir.join("server/petserver");
-    let go_cli_dir = base_dir.join("cli");
+    let go_srv_pkg_dir = abs_base_dir.join("server/petserver");
+    let go_cli_dir = abs_base_dir.join("cli");
 
     let mut srv_props = BTreeMap::new();
     srv_props.insert(
@@ -10202,7 +10216,7 @@ func main() {
 }
 "#;
 
-    let srv_root = base_dir.join("server");
+    let srv_root = abs_base_dir.join("server");
     if let Err(e) = fs::write(srv_root.join("go.mod"), srv_mod)
         .and_then(|_| fs::write(srv_root.join("main.go"), srv_main))
     {
@@ -10226,8 +10240,17 @@ func main() {
     } else {
         "go_cli_bin"
     };
-    let srv_bin_path = base_dir.join(srv_bin_name);
-    let cli_bin_path = base_dir.join(cli_bin_name);
+    let srv_bin_path = abs_base_dir.join(srv_bin_name);
+    let cli_bin_path = abs_base_dir.join(cli_bin_name);
+
+    let format_cmd_err = |out: &std::process::Output| -> String {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if !stderr.is_empty() {
+            stderr
+        } else {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        }
+    };
 
     let build_res: Result<(), String> = if local_go {
         (|| {
@@ -10241,8 +10264,9 @@ func main() {
                 .map_err(|e| format!("go build server: {e}"))?;
             if !b1.status.success() {
                 return Err(format!(
-                    "go-server build failed: {}",
-                    String::from_utf8_lossy(&b1.stderr).trim()
+                    "go-server build failed (exit {:?}): {}",
+                    b1.status.code(),
+                    format_cmd_err(&b1)
                 ));
             }
             let b2 = Command::new("go")
@@ -10257,16 +10281,18 @@ func main() {
                 Ok(())
             } else {
                 Err(format!(
-                    "go-cli build failed: {}",
-                    String::from_utf8_lossy(&b2.stderr).trim()
+                    "go-cli build failed (exit {:?}): {}",
+                    b2.status.code(),
+                    format_cmd_err(&b2)
                 ))
             }
         })()
     } else {
         let img = docker_go_img.unwrap_or("golang:1.26-bookworm");
-        let abs_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| base_dir.clone());
         let uid_gid = crate::current_uid_gid();
-        let build_script = "set -e; (cd /work/server && go build -o /work/go_srv_bin .); (cd /work/cli && go vet ./... && go build -o /work/go_cli_bin ./cmd/petcli)";
+        let build_script = format!(
+            "set -e; (cd /work/server && go build -o /work/{srv_bin_name} .); (cd /work/cli && go vet ./... && go build -o /work/{cli_bin_name} ./cmd/petcli)"
+        );
         Command::new("docker")
             .args([
                 "run",
@@ -10282,11 +10308,11 @@ func main() {
                 "-e",
                 "GOPATH=/tmp/go",
                 "-v",
-                &format!("{}:/work", abs_dir.display()),
+                &format!("{}:/work", abs_base_dir.display()),
                 img,
                 "sh",
                 "-c",
-                build_script,
+                &build_script,
             ])
             .output()
             .map_err(|e| format!("docker go build failed: {e}"))
@@ -10295,8 +10321,9 @@ func main() {
                     Ok(())
                 } else {
                     Err(format!(
-                        "docker go build failed: {}",
-                        String::from_utf8_lossy(&o.stderr).trim()
+                        "docker go build failed (exit {:?}): {}",
+                        o.status.code(),
+                        format_cmd_err(&o)
                     ))
                 }
             })
@@ -10313,6 +10340,33 @@ func main() {
         };
     }
 
+    if !srv_bin_path.is_file() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!(
+                "go-server binary missing after build: {}",
+                srv_bin_path.display()
+            ),
+        };
+    }
+    if !cli_bin_path.is_file() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!(
+                "go-cli binary missing after build: {}",
+                cli_bin_path.display()
+            ),
+        };
+    }
+
     let mut srv_child = match Command::new(&srv_bin_path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -10326,7 +10380,10 @@ func main() {
                 passed: false,
                 requests_verified: 0,
                 elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
-                detail: format!("failed to spawn go-server binary: {e}"),
+                detail: format!(
+                    "failed to spawn go-server binary ({}): {e}",
+                    srv_bin_path.display()
+                ),
             };
         }
     };
@@ -10361,7 +10418,12 @@ func main() {
         let out = Command::new(&cli_bin_path)
             .args(args)
             .output()
-            .map_err(|e| format!("failed to invoke go-cli binary: {e}"))?;
+            .map_err(|e| {
+                format!(
+                    "failed to invoke go-cli binary ({}): {e}",
+                    cli_bin_path.display()
+                )
+            })?;
         let code = out.status.code().unwrap_or(-1);
         Ok((
             code,
