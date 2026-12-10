@@ -7,6 +7,7 @@
     "typescript-axios",
     "typescript-tanstack-query",
     "typescript-zod",
+    "typescript-node-server",
     "python",
     "python-httpx",
     "go",
@@ -16,7 +17,8 @@
     "python-fastapi",
     "java",
     "java-server",
-    "php"
+    "php",
+    "php-server"
   ],
   "cases": [
     {
@@ -288,6 +290,36 @@
       "category": "Microservices Mesh 3.1",
       "description": "Massive 8-domain multi-tag OpenAPI 3.1.0 microservices spec (58+ schemas, 43+ operations, recursive org/category/permission trees, const discriminators, prefixItems tuples, $defs & webhooks)",
       "fixture": "fixtures/45_massive_microservices_31.yaml"
+    },
+    {
+      "id": "46_payments_idempotency_ledger",
+      "category": "Payments & Ledger",
+      "description": "Financial payments & double-entry idempotency ledger API with Idempotency-Key enforcement, decimal money strings, nested refunds, and 409 Conflict / 422 Problem errors",
+      "fixture": "fixtures/46_payments_idempotency_ledger.yaml"
+    },
+    {
+      "id": "47_iot_telemetry_device_twin",
+      "category": "IoT Telemetry & Twins",
+      "description": "Real-time IoT telemetry & device-twin OpenAPI 3.1.0 API with discriminated polymorphic sensor readings, prefixItems tuples, time-series rollups, and desired/reported twins",
+      "fixture": "fixtures/47_iot_telemetry_device_twin.yaml"
+    },
+    {
+      "id": "48_healthcare_fhir_clinical",
+      "category": "Healthcare FHIR Clinical",
+      "description": "Deeply recursive FHIR-style clinical document spec with Patient, Encounter, Observation, CodeableConcept, recursive extensions/hasMember trees, and nullable arrays",
+      "fixture": "fixtures/48_healthcare_fhir_clinical.yaml"
+    },
+    {
+      "id": "49_multitenant_saas_iam_rbac",
+      "category": "Multi-Tenant IAM & RBAC",
+      "description": "Multi-tenant SaaS IAM & RBAC API with scoped API tokens, role bindings, bulk patch mutations, OAuth2/Bearer/ApiKey auth, and immutable audit event streams",
+      "fixture": "fixtures/49_multitenant_saas_iam_rbac.yaml"
+    },
+    {
+      "id": "50_workflow_automation_platform_31",
+      "category": "Workflow Graph 3.1 (60+ Schemas)",
+      "description": "Graph/Workflow automation platform OpenAPI 3.1.0 spec with 60+ schemas, const-tagged DAG nodes, allOf/oneOf unions, recursive subflows, webhooks, binary uploads, SSE streams, $defs & prefixItems tuples",
+      "fixture": "fixtures/50_workflow_automation_platform_31.yaml"
     }
   ]
 }

@@ -5,6 +5,7 @@ pub mod go_server;
 pub mod java;
 pub mod java_server;
 pub mod php;
+pub mod php_server;
 pub mod python;
 pub mod python_fastapi;
 pub mod python_httpx;
@@ -12,6 +13,7 @@ pub mod rust_axum;
 pub mod rust_client;
 pub mod typescript_axios;
 pub mod typescript_fetch;
+pub mod typescript_node_server;
 pub mod typescript_tanstack_query;
 pub mod typescript_zod;
 

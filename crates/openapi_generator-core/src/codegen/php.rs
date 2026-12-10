@@ -251,12 +251,16 @@ pub fn generate(ir: &Ir, opts: &GeneratorOptions) -> Result<GeneratedSdk> {
 }
 
 fn resolve_namespace(opts: &GeneratorOptions) -> String {
+    resolve_namespace_with_default(opts, "OpenAPI\\Client")
+}
+
+pub(crate) fn resolve_namespace_with_default(opts: &GeneratorOptions, default_ns: &str) -> String {
     let raw = opts
         .package_name
         .as_deref()
         .or_else(|| opts.get("invokerPackage"))
         .or_else(|| opts.get("packageName"))
-        .unwrap_or("OpenAPI\\Client");
+        .unwrap_or(default_ns);
     let parts: Vec<String> = raw
         .split(['\\', '/', '.', '-'])
         .filter(|s| !s.is_empty())
@@ -272,7 +276,7 @@ fn resolve_namespace(opts: &GeneratorOptions) -> String {
         })
         .collect();
     if parts.is_empty() {
-        "OpenAPI\\Client".to_string()
+        default_ns.to_string()
     } else {
         parts.join("\\")
     }
@@ -301,7 +305,7 @@ fn php_model_symbol(ir_name: &str) -> String {
     name
 }
 
-fn php_var_name(raw: &str) -> String {
+pub(crate) fn php_var_name(raw: &str) -> String {
     let mut name = snake_case(raw);
     if name.is_empty() {
         name = "value".to_string();
@@ -312,7 +316,7 @@ fn php_var_name(raw: &str) -> String {
     name
 }
 
-fn php_method_name(op_id: &str) -> String {
+pub(crate) fn php_method_name(op_id: &str) -> String {
     let mut name = camel_case(op_id);
     if name.is_empty() {
         name = "callOperation".to_string();
@@ -324,7 +328,7 @@ fn php_method_name(op_id: &str) -> String {
     name
 }
 
-fn dedupe_ci(base: &str, used_lower: &mut BTreeSet<String>) -> String {
+pub(crate) fn dedupe_ci(base: &str, used_lower: &mut BTreeSet<String>) -> String {
     if used_lower.insert(base.to_ascii_lowercase()) {
         return base.to_string();
     }
@@ -340,7 +344,7 @@ fn dedupe_ci(base: &str, used_lower: &mut BTreeSet<String>) -> String {
 
 /// Safe PHP string literal (single-quoted when ASCII printable, double-quoted with `$` escaped
 /// when control characters are present).
-fn php_string(s: &str) -> String {
+pub(crate) fn php_string(s: &str) -> String {
     let needs_dq = s.chars().any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f);
     if !needs_dq {
         let escaped = s.replace('\\', "\\\\").replace('\'', "\\'");
@@ -387,14 +391,14 @@ fn php_const_ident(raw: &str) -> String {
     }
 }
 
-struct PhpCtx<'a> {
-    ir: &'a Ir,
-    root_ns: String,
-    names: BTreeMap<String, String>,
+pub(crate) struct PhpCtx<'a> {
+    pub(crate) ir: &'a Ir,
+    pub(crate) root_ns: String,
+    pub(crate) names: BTreeMap<String, String>,
 }
 
 impl<'a> PhpCtx<'a> {
-    fn new(ir: &'a Ir, root_ns: &str) -> Self {
+    pub(crate) fn new(ir: &'a Ir, root_ns: &str) -> Self {
         let mut used_lower = BTreeSet::new();
         let mut names = BTreeMap::new();
         for k in ir.models.keys() {
@@ -408,18 +412,18 @@ impl<'a> PhpCtx<'a> {
         }
     }
 
-    fn model_name(&self, ir_name: &str) -> String {
+    pub(crate) fn model_name(&self, ir_name: &str) -> String {
         self.names
             .get(ir_name)
             .cloned()
             .unwrap_or_else(|| php_model_symbol(ir_name))
     }
 
-    fn model_fqcn(&self, ir_name: &str) -> String {
+    pub(crate) fn model_fqcn(&self, ir_name: &str) -> String {
         format!("\\{}\\Model\\{}", self.root_ns, self.model_name(ir_name))
     }
 
-    fn header(&self, c: &mut Code, namespace: &str) {
+    pub(crate) fn header(&self, c: &mut Code, namespace: &str) {
         c.line("<?php");
         c.line("declare(strict_types=1);");
         c.blank();
@@ -468,7 +472,7 @@ impl<'a> PhpCtx<'a> {
         }
     }
 
-    fn php_type(&self, t: &TypeRef, optional: bool) -> String {
+    pub(crate) fn php_type(&self, t: &TypeRef, optional: bool) -> String {
         let base = self.php_base_type(t);
         if base == "mixed" {
             "mixed".to_string()
@@ -479,7 +483,13 @@ impl<'a> PhpCtx<'a> {
         }
     }
 
-    fn hydrate_expr(&self, t: &TypeRef, expr: &str, optional: bool, depth: usize) -> String {
+    pub(crate) fn hydrate_expr(
+        &self,
+        t: &TypeRef,
+        expr: &str,
+        optional: bool,
+        depth: usize,
+    ) -> String {
         let os = format!("\\{}\\ObjectSerializer", self.root_ns);
         let nullable = optional || t.nullable;
         let inner = match &t.kind {
@@ -544,7 +554,7 @@ impl<'a> PhpCtx<'a> {
         }
     }
 
-    fn model_file(&self, php_name: &str, model: &Model) -> String {
+    pub(crate) fn model_file(&self, php_name: &str, model: &Model) -> String {
         let mut c = Code::new("    ");
         self.header(&mut c, &format!("{}\\Model", self.root_ns));
 
@@ -822,6 +832,12 @@ impl<'a> PhpCtx<'a> {
         }
         c.line("return $out;");
         c.dedent();
+        c.line("}");
+        c.blank();
+        c.line("/** @return array<string, mixed> */");
+        c.line("public function toArray(): array");
+        c.line("{");
+        c.line("    return $this->jsonSerialize();");
         c.line("}");
 
         c.dedent();
@@ -1206,7 +1222,7 @@ impl<'a> PhpCtx<'a> {
     }
 }
 
-fn is_php_backed_enum(e: &EnumModel) -> bool {
+pub(crate) fn is_php_backed_enum(e: &EnumModel) -> bool {
     matches!(e.base, EnumBase::String | EnumBase::Integer) && !e.values.is_empty()
 }
 
@@ -1326,7 +1342,7 @@ fn api_exception_php(ctx: &PhpCtx) -> String {
     c.finish()
 }
 
-fn object_serializer_php(ctx: &PhpCtx) -> String {
+pub(crate) fn object_serializer_php(ctx: &PhpCtx) -> String {
     let mut c = Code::new("    ");
     ctx.header(&mut c, &ctx.root_ns);
     c.raw(

@@ -1,0 +1,1213 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Graph & Workflow Automation Platform API (OpenAPI 3.1.0)
+  description: Large-scale OpenAPI 3.1.0 workflow orchestration platform with 58+ schemas, const-tagged DAG nodes, allOf/oneOf unions, recursive subflows, webhooks, binary artifact uploads, SSE execution log streams, and prefixItems tuples.
+  version: 5.0.0
+servers:
+  - url: https://workflows.platform.example.com/api/v5
+security:
+  - bearerAuth: []
+tags:
+  - name: workflows
+  - name: runs
+  - name: artifacts
+  - name: triggers
+  - name: approvals
+  - name: connectors
+paths:
+  /workflows:
+    get:
+      tags: [workflows]
+      operationId: listWorkflows
+      parameters:
+        - name: workspaceId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/WorkflowStatus'
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Page of workflow definitions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowPage'
+    post:
+      tags: [workflows]
+      operationId: createWorkflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWorkflowRequest'
+      responses:
+        '201':
+          description: Created workflow
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDefinition'
+  /workflows/{workflowId}:
+    parameters:
+      - name: workflowId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [workflows]
+      operationId: getWorkflow
+      responses:
+        '200':
+          description: Workflow DAG definition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDefinition'
+    put:
+      tags: [workflows]
+      operationId: replaceWorkflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWorkflowRequest'
+      responses:
+        '200':
+          description: Updated workflow
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowDefinition'
+    delete:
+      tags: [workflows]
+      operationId: deleteWorkflow
+      responses:
+        '204':
+          description: Deleted
+  /workflows/{workflowId}/validate:
+    post:
+      tags: [workflows]
+      operationId: validateWorkflowGraph
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Graph lint and cycle report
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GraphValidationReport'
+  /workflows/{workflowId}/versions:
+    get:
+      tags: [workflows]
+      operationId: listWorkflowVersions
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Published workflow versions
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkflowVersionSummary'
+  /workflows/{workflowId}/runs:
+    parameters:
+      - name: workflowId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [runs]
+      operationId: listWorkflowRuns
+      parameters:
+        - name: state
+          in: query
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/RunState'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+      responses:
+        '200':
+          description: Execution runs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RunPage'
+    post:
+      tags: [runs]
+      operationId: startWorkflowRun
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartRunRequest'
+      responses:
+        '201':
+          description: Started workflow run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+  /runs/{runId}:
+    parameters:
+      - name: runId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [runs]
+      operationId: getWorkflowRun
+      responses:
+        '200':
+          description: Detailed run state and step executions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+  /runs/{runId}/cancel:
+    post:
+      tags: [runs]
+      operationId: cancelWorkflowRun
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CancelRunRequest'
+      responses:
+        '200':
+          description: Cancelled run
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRun'
+  /runs/{runId}/stream:
+    get:
+      tags: [runs]
+      operationId: streamRunEvents
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Last-Event-ID
+          in: header
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Server-Sent Events stream of live execution logs and node transitions
+          content:
+            text/event-stream:
+              schema:
+                type: string
+  /runs/{runId}/artifacts:
+    post:
+      tags: [artifacts]
+      operationId: uploadRunArtifact
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [name, file]
+              properties:
+                name:
+                  type: string
+                stepId:
+                  type: string
+                file:
+                  type: string
+                  contentMediaType: application/octet-stream
+      responses:
+        '201':
+          description: Stored artifact metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactMetadata'
+  /artifacts/{artifactId}/download:
+    get:
+      tags: [artifacts]
+      operationId: downloadArtifact
+      parameters:
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Raw binary artifact stream
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+  /artifacts/{artifactId}/raw:
+    put:
+      tags: [artifacts]
+      operationId: uploadRawArtifactBytes
+      parameters:
+        - name: artifactId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              contentMediaType: application/octet-stream
+      responses:
+        '200':
+          description: Updated artifact metadata
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactMetadata'
+  /triggers:
+    get:
+      tags: [triggers]
+      operationId: listTriggers
+      responses:
+        '200':
+          description: Configured triggers
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TriggerBinding'
+    post:
+      tags: [triggers]
+      operationId: createTrigger
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTriggerRequest'
+      responses:
+        '201':
+          description: Created trigger
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TriggerBinding'
+  /approvals/{approvalId}/decide:
+    post:
+      tags: [approvals]
+      operationId: submitApprovalDecision
+      parameters:
+        - name: approvalId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalDecisionRequest'
+      responses:
+        '200':
+          description: Recorded approval decision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalRecord'
+  /connectors:
+    get:
+      tags: [connectors]
+      operationId: listConnectors
+      responses:
+        '200':
+          description: Installed integration connectors
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ConnectorSummary'
+    post:
+      tags: [connectors]
+      operationId: registerConnector
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterConnectorRequest'
+      responses:
+        '201':
+          description: Registered connector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectorSummary'
+webhooks:
+  runLifecycleChanged:
+    post:
+      tags: [runs]
+      operationId: onRunLifecycleChanged
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookDeliveryEnvelope'
+      responses:
+        '200':
+          description: Webhook acknowledged
+  approvalRequested:
+    post:
+      tags: [approvals]
+      operationId: onApprovalRequested
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApprovalWebhookEvent'
+      responses:
+        '200':
+          description: Approval callback acknowledged
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    webhookSecret:
+      type: apiKey
+      in: header
+      name: X-Workflow-Signature
+  schemas:
+    # 1-10: Core enums, tuples, and common types
+    WorkflowStatus:
+      type: string
+      enum: [draft, published, paused, archived]
+    RunState:
+      type: string
+      enum: [queued, running, waiting_approval, succeeded, failed, cancelled, timed_out]
+    StepState:
+      type: string
+      enum: [pending, running, retrying, succeeded, failed, skipped]
+    HttpVerb:
+      type: string
+      enum: [GET, POST, PUT, PATCH, DELETE]
+    ApprovalOutcome:
+      type: string
+      enum: [approved, rejected, escalated]
+    SeverityLevel:
+      type: string
+      enum: [info, warning, error]
+    TriggerKind:
+      type: string
+      enum: [cron, webhook, queue, manual]
+    ConnectorAuthMode:
+      type: string
+      enum: [none, api_key, oauth2, mtls]
+    CanvasPositionTuple:
+      type: array
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+      description: "[x, y] canvas coordinates"
+    RetryBackoffTuple:
+      type: array
+      prefixItems:
+        - type: integer
+          format: int32
+        - type: integer
+          format: int32
+        - type: number
+          format: double
+      description: "[maxAttempts, initialDelayMs, multiplier]"
+
+    # 11-22: Retry, SLA, Secret, and Node Base + 8 Const-Tagged Node Types
+    RetryPolicy:
+      type: object
+      required: [backoff, retryOnStatusCodes]
+      properties:
+        backoff:
+          $ref: '#/components/schemas/RetryBackoffTuple'
+        retryOnStatusCodes:
+          type: array
+          items:
+            type: integer
+            format: int32
+        jitterEnabled:
+          type: boolean
+    SlaPolicy:
+      type: object
+      required: [timeoutSeconds]
+      properties:
+        timeoutSeconds:
+          type: integer
+          format: int32
+        warnAfterSeconds:
+          type: [integer, 'null']
+          format: int32
+    SecretRef:
+      type: object
+      required: [vaultKey, version]
+      properties:
+        vaultKey:
+          type: string
+        version:
+          type: string
+    NodeBase:
+      type: object
+      required: [nodeId, label, position]
+      properties:
+        nodeId:
+          type: string
+        label:
+          type: string
+        position:
+          $ref: '#/components/schemas/CanvasPositionTuple'
+        retryPolicy:
+          $ref: '#/components/schemas/RetryPolicy'
+        sla:
+          $ref: '#/components/schemas/SlaPolicy'
+    TriggerNode:
+      allOf:
+        - $ref: '#/components/schemas/NodeBase'
+        - type: object
+          required: [nodeType, triggerKind]
+          properties:
+            nodeType:
+              const: trigger
+            triggerKind:
+              $ref: '#/components/schemas/TriggerKind'
+            cronExpression:
+              type: [string, 'null']
+    HttpActionNode:
+      allOf:
+        - $ref: '#/components/schemas/NodeBase'
+        - type: object
+          required: [nodeType, method, urlTemplate]
+          properties:
+            nodeType:
+              const: http_action
+            method:
+              $ref: '#/components/schemas/HttpVerb'
+            urlTemplate:
+              type: string
+            headers:
+              type: object
+              additionalProperties:
+                type: string
+            connectorId:
+              type: [string, 'null']
+              format: uuid
+    BranchCondition:
+      type: object
+      required: [expression, targetEdgeId]
+      properties:
+        expression:
+          type: string
+        targetEdgeId:
+          type: string
+    BranchNode:
+      allOf:
+        - $ref: '#/components/schemas/NodeBase'
+        - type: object
+          required: [nodeType, conditions]
+          properties:
+            nodeType:
+              const: branch
+            conditions:
+              type: array
+              items:
+                $ref: '#/components/schemas/BranchCondition'
+            defaultEdgeId:
+              type: [string, 'null']
+    LoopNode:
+      allOf:
+        - $ref: '#/components/schemas/NodeBase'
+        - type: object
+          required: [nodeType, collectionExpr, maxConcurrency]
+          properties:
+            nodeType:
+              const: loop
+            collectionExpr:
+              type: string
+            maxConcurrency:
+              type: integer
+              format: int32
+    DelayNode:
+      allOf:
+        - $ref: '#/components/schemas/NodeBase'
+        - type: object
+          required: [nodeType, durationSeconds]
+          properties:
+            nodeType:
+              const: delay
+            durationSeconds:
+              type: integer
+              format: int64
+    ScriptNode:
+      allOf:
+        - $ref: '#/components/schemas/NodeBase'
+        - type: object
+          required: [nodeType, runtime, sourceCode]
+          properties:
+            nodeType:
+              const: script
+            runtime:
+              type: string
+              enum: [wasm_js, python_sandbox, jq]
+            sourceCode:
+              type: string
+            secretRefs:
+              type: array
+              items:
+                $ref: '#/components/schemas/SecretRef'
+    HumanApprovalNode:
+      allOf:
+        - $ref: '#/components/schemas/NodeBase'
+        - type: object
+          required: [nodeType, approverRoles, quorum]
+          properties:
+            nodeType:
+              const: human_approval
+            approverRoles:
+              type: array
+              items:
+                type: string
+            quorum:
+              type: integer
+              format: int32
+    SubflowNode:
+      allOf:
+        - $ref: '#/components/schemas/NodeBase'
+        - type: object
+          required: [nodeType, targetWorkflowId]
+          properties:
+            nodeType:
+              const: subflow
+            targetWorkflowId:
+              type: string
+              format: uuid
+            inlineGraph:
+              $ref: '#/components/schemas/WorkflowGraph'
+
+    # 23-35: Discriminated Node Union, Graph, Edges, Definitions & Validation
+    WorkflowNode:
+      oneOf:
+        - $ref: '#/components/schemas/TriggerNode'
+        - $ref: '#/components/schemas/HttpActionNode'
+        - $ref: '#/components/schemas/BranchNode'
+        - $ref: '#/components/schemas/LoopNode'
+        - $ref: '#/components/schemas/DelayNode'
+        - $ref: '#/components/schemas/ScriptNode'
+        - $ref: '#/components/schemas/HumanApprovalNode'
+        - $ref: '#/components/schemas/SubflowNode'
+      discriminator:
+        propertyName: nodeType
+        mapping:
+          trigger: '#/components/schemas/TriggerNode'
+          http_action: '#/components/schemas/HttpActionNode'
+          branch: '#/components/schemas/BranchNode'
+          loop: '#/components/schemas/LoopNode'
+          delay: '#/components/schemas/DelayNode'
+          script: '#/components/schemas/ScriptNode'
+          human_approval: '#/components/schemas/HumanApprovalNode'
+          subflow: '#/components/schemas/SubflowNode'
+    GraphEdge:
+      type: object
+      required: [edgeId, sourceNodeId, targetNodeId]
+      properties:
+        edgeId:
+          type: string
+        sourceNodeId:
+          type: string
+        targetNodeId:
+          type: string
+        conditionLabel:
+          type: [string, 'null']
+    VariableSchemaBinding:
+      type: object
+      required: [name, dataType, required]
+      properties:
+        name:
+          type: string
+        dataType:
+          type: string
+          enum: [string, number, boolean, object, array]
+        required:
+          type: boolean
+        defaultValue:
+          type: [string, 'null']
+    WorkflowGraph:
+      type: object
+      required: [nodes, edges]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkflowNode'
+        edges:
+          type: array
+          items:
+            $ref: '#/components/schemas/GraphEdge'
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/VariableSchemaBinding'
+    WorkflowDefinition:
+      type: object
+      required: [id, workspaceId, slug, name, version, status, graph, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        workspaceId:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        version:
+          type: integer
+          format: int32
+        status:
+          $ref: '#/components/schemas/WorkflowStatus'
+        graph:
+          $ref: '#/components/schemas/WorkflowGraph'
+        tags:
+          type: array
+          items:
+            type: string
+        updatedAt:
+          type: string
+          format: date-time
+          readOnly: true
+    CreateWorkflowRequest:
+      type: object
+      required: [workspaceId, slug, name, graph]
+      properties:
+        workspaceId:
+          type: string
+          format: uuid
+        slug:
+          type: string
+        name:
+          type: string
+        graph:
+          $ref: '#/components/schemas/WorkflowGraph'
+        tags:
+          type: array
+          items:
+            type: string
+    WorkflowPage:
+      type: object
+      required: [items, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkflowDefinition'
+        nextCursor:
+          type: [string, 'null']
+        hasMore:
+          type: boolean
+    WorkflowVersionSummary:
+      type: object
+      required: [workflowId, version, checksum, publishedAt]
+      properties:
+        workflowId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int32
+        checksum:
+          type: string
+        publishedAt:
+          type: string
+          format: date-time
+    GraphDiagnostic:
+      type: object
+      required: [code, severity, message]
+      properties:
+        code:
+          type: string
+        severity:
+          $ref: '#/components/schemas/SeverityLevel'
+        nodeId:
+          type: [string, 'null']
+        message:
+          type: string
+    GraphValidationReport:
+      type: object
+      required: [valid, hasCycle, diagnostics]
+      properties:
+        valid:
+          type: boolean
+        hasCycle:
+          type: boolean
+        diagnostics:
+          type: array
+          items:
+            $ref: '#/components/schemas/GraphDiagnostic'
+
+    # 36-47: Execution Runs, Steps, Metrics, Artifacts
+    StepAttempt:
+      type: object
+      required: [attemptNumber, startedAt, state]
+      properties:
+        attemptNumber:
+          type: integer
+          format: int32
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        state:
+          $ref: '#/components/schemas/StepState'
+        errorMessage:
+          type: [string, 'null']
+    StepExecution:
+      type: object
+      required: [stepId, nodeId, state, attempts]
+      properties:
+        stepId:
+          type: string
+          format: uuid
+        nodeId:
+          type: string
+        state:
+          $ref: '#/components/schemas/StepState'
+        attempts:
+          type: array
+          items:
+            $ref: '#/components/schemas/StepAttempt'
+        outputSummary:
+          type: object
+          additionalProperties: true
+    RunMetrics:
+      type: object
+      required: [durationMs, completedSteps, failedSteps, billedUnits]
+      properties:
+        durationMs:
+          type: integer
+          format: int64
+        completedSteps:
+          type: integer
+          format: int32
+        failedSteps:
+          type: integer
+          format: int32
+        billedUnits:
+          type: number
+          format: double
+    WorkflowRun:
+      type: object
+      required: [runId, workflowId, workflowVersion, state, startedAt, steps, metrics]
+      properties:
+        runId:
+          type: string
+          format: uuid
+          readOnly: true
+        workflowId:
+          type: string
+          format: uuid
+        workflowVersion:
+          type: integer
+          format: int32
+        state:
+          $ref: '#/components/schemas/RunState'
+        startedAt:
+          type: string
+          format: date-time
+        finishedAt:
+          type: [string, 'null']
+          format: date-time
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/StepExecution'
+        metrics:
+          $ref: '#/components/schemas/RunMetrics'
+        correlationId:
+          type: [string, 'null']
+    StartRunRequest:
+      type: object
+      required: [inputs]
+      properties:
+        version:
+          type: [integer, 'null']
+          format: int32
+        inputs:
+          type: object
+          additionalProperties: true
+        priority:
+          type: integer
+          format: int32
+    CancelRunRequest:
+      type: object
+      properties:
+        reason:
+          type: [string, 'null']
+        forceTerminate:
+          type: boolean
+    RunPage:
+      type: object
+      required: [runs, hasMore]
+      properties:
+        runs:
+          type: array
+          items:
+            $ref: '#/components/schemas/WorkflowRun'
+        nextCursor:
+          type: [string, 'null']
+        hasMore:
+          type: boolean
+    ArtifactChecksum:
+      type: object
+      required: [algorithm, digestHex]
+      properties:
+        algorithm:
+          type: string
+          enum: [sha256, blake3]
+        digestHex:
+          type: string
+    ArtifactMetadata:
+      type: object
+      required: [artifactId, runId, name, contentType, sizeBytes, checksum, createdAt]
+      properties:
+        artifactId:
+          type: string
+          format: uuid
+          readOnly: true
+        runId:
+          type: string
+          format: uuid
+        stepId:
+          type: [string, 'null']
+        name:
+          type: string
+        contentType:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        checksum:
+          $ref: '#/components/schemas/ArtifactChecksum'
+        createdAt:
+          type: string
+          format: date-time
+
+    # 48-58+: Triggers, Approvals, Connectors, and Polymorphic Webhook Payloads
+    CronScheduleSpec:
+      type: object
+      required: [kind, expression, timezone]
+      properties:
+        kind:
+          const: cron
+        expression:
+          type: string
+        timezone:
+          type: string
+    WebhookSourceSpec:
+      type: object
+      required: [kind, endpointSlug, verifyHmac]
+      properties:
+        kind:
+          const: webhook
+        endpointSlug:
+          type: string
+        verifyHmac:
+          type: boolean
+    QueueSourceSpec:
+      type: object
+      required: [kind, topic, consumerGroup]
+      properties:
+        kind:
+          const: queue
+        topic:
+          type: string
+        consumerGroup:
+          type: string
+    TriggerSourceSpec:
+      oneOf:
+        - $ref: '#/components/schemas/CronScheduleSpec'
+        - $ref: '#/components/schemas/WebhookSourceSpec'
+        - $ref: '#/components/schemas/QueueSourceSpec'
+      discriminator:
+        propertyName: kind
+        mapping:
+          cron: '#/components/schemas/CronScheduleSpec'
+          webhook: '#/components/schemas/WebhookSourceSpec'
+          queue: '#/components/schemas/QueueSourceSpec'
+    TriggerBinding:
+      type: object
+      required: [triggerId, workflowId, enabled, source]
+      properties:
+        triggerId:
+          type: string
+          format: uuid
+          readOnly: true
+        workflowId:
+          type: string
+          format: uuid
+        enabled:
+          type: boolean
+        source:
+          $ref: '#/components/schemas/TriggerSourceSpec'
+    CreateTriggerRequest:
+      type: object
+      required: [workflowId, source]
+      properties:
+        workflowId:
+          type: string
+          format: uuid
+        enabled:
+          type: boolean
+        source:
+          $ref: '#/components/schemas/TriggerSourceSpec'
+    ApprovalDecisionRequest:
+      type: object
+      required: [outcome]
+      properties:
+        outcome:
+          $ref: '#/components/schemas/ApprovalOutcome'
+        comment:
+          type: [string, 'null']
+    ApprovalRecord:
+      type: object
+      required: [approvalId, runId, nodeId, outcome, decidedBy, decidedAt]
+      properties:
+        approvalId:
+          type: string
+          format: uuid
+        runId:
+          type: string
+          format: uuid
+        nodeId:
+          type: string
+        outcome:
+          $ref: '#/components/schemas/ApprovalOutcome'
+        decidedBy:
+          type: string
+        comment:
+          type: [string, 'null']
+        decidedAt:
+          type: string
+          format: date-time
+    ConnectorCapability:
+      type: object
+      required: [actionName, idempotent]
+      properties:
+        actionName:
+          type: string
+        idempotent:
+          type: boolean
+        rateLimitPerMin:
+          type: [integer, 'null']
+          format: int32
+    ConnectorSummary:
+      type: object
+      required: [connectorId, name, baseUrl, authMode, capabilities]
+      properties:
+        connectorId:
+          type: string
+          format: uuid
+          readOnly: true
+        name:
+          type: string
+        baseUrl:
+          type: string
+          format: uri
+        authMode:
+          $ref: '#/components/schemas/ConnectorAuthMode'
+        capabilities:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConnectorCapability'
+    RegisterConnectorRequest:
+      type: object
+      required: [name, baseUrl, authMode]
+      properties:
+        name:
+          type: string
+        baseUrl:
+          type: string
+          format: uri
+        authMode:
+          $ref: '#/components/schemas/ConnectorAuthMode'
+        secretRef:
+          $ref: '#/components/schemas/SecretRef'
+    RunStartedEvent:
+      type: object
+      required: [eventType, runId, workflowId, startedAt]
+      properties:
+        eventType:
+          const: run.started
+        runId:
+          type: string
+          format: uuid
+        workflowId:
+          type: string
+          format: uuid
+        startedAt:
+          type: string
+          format: date-time
+    RunCompletedEvent:
+      type: object
+      required: [eventType, runId, state, metrics]
+      properties:
+        eventType:
+          const: run.completed
+        runId:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/RunState'
+        metrics:
+          $ref: '#/components/schemas/RunMetrics'
+    StepFailedEvent:
+      type: object
+      required: [eventType, runId, stepId, nodeId, errorMessage]
+      properties:
+        eventType:
+          const: step.failed
+        runId:
+          type: string
+          format: uuid
+        stepId:
+          type: string
+          format: uuid
+        nodeId:
+          type: string
+        errorMessage:
+          type: string
+    WorkflowWebhookEvent:
+      oneOf:
+        - $ref: '#/components/schemas/RunStartedEvent'
+        - $ref: '#/components/schemas/RunCompletedEvent'
+        - $ref: '#/components/schemas/StepFailedEvent'
+      discriminator:
+        propertyName: eventType
+        mapping:
+          run.started: '#/components/schemas/RunStartedEvent'
+          run.completed: '#/components/schemas/RunCompletedEvent'
+          step.failed: '#/components/schemas/StepFailedEvent'
+    WebhookDeliveryEnvelope:
+      type: object
+      required: [deliveryId, sentAt, payload]
+      $defs:
+        DeliveryTrace:
+          type: object
+          required: [traceId, spanId]
+          properties:
+            traceId:
+              type: string
+            spanId:
+              type: string
+      properties:
+        deliveryId:
+          type: string
+          format: uuid
+        sentAt:
+          type: string
+          format: date-time
+        trace:
+          $ref: '#/components/schemas/WebhookDeliveryEnvelope/$defs/DeliveryTrace'
+        payload:
+          $ref: '#/components/schemas/WorkflowWebhookEvent'
+    ApprovalWebhookEvent:
+      type: object
+      required: [approvalId, runId, workflowId, nodeId, requestedAt]
+      properties:
+        approvalId:
+          type: string
+          format: uuid
+        runId:
+          type: string
+          format: uuid
+        workflowId:
+          type: string
+          format: uuid
+        nodeId:
+          type: string
+        requestedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: [string, 'null']
+          format: date-time

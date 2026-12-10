@@ -505,7 +505,8 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
         Target::TypescriptFetch
         | Target::TypescriptAxios
         | Target::TypescriptTanstackQuery
-        | Target::TypescriptZod => {
+        | Target::TypescriptZod
+        | Target::TypescriptNodeServer => {
             if rel == "models/index.ts" {
                 FileKind::ModelIndex
             } else if rel.starts_with("models/") && rel.ends_with(".ts") {
@@ -565,7 +566,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Php => {
+        Target::Php | Target::PhpServer => {
             if rel.starts_with("lib/Model/") && rel.ends_with(".php") {
                 FileKind::Model
             } else if rel.starts_with("lib/Api/") && rel.ends_with(".php") {
@@ -640,11 +641,13 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         | Target::TypescriptAxios
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
+        | Target::TypescriptNodeServer
         | Target::Go
         | Target::GoServer
         | Target::Java
         | Target::JavaServer
-        | Target::Php => {
+        | Target::Php
+        | Target::PhpServer => {
             let mut out = String::from("/*\n");
             for line in trimmed.lines() {
                 if line.is_empty() {
@@ -729,13 +732,14 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         | Target::TypescriptAxios
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
+        | Target::TypescriptNodeServer
         | Target::Rust
         | Target::RustAxum
         | Target::Java
         | Target::JavaServer => {
             format!("{block}\n{content}")
         }
-        Target::Php => {
+        Target::Php | Target::PhpServer => {
             const STRICT_TAG: &str = "<?php\ndeclare(strict_types=1);\n";
             if let Some(rest) = content.strip_prefix(STRICT_TAG) {
                 format!("{STRICT_TAG}\n{block}\n{rest}")
@@ -804,7 +808,7 @@ pub(crate) fn apply_template_overrides(
         }
         if let Some(ref hdr) = rendered_header {
             if !hdr.is_empty() {
-                if target == Target::Php {
+                if matches!(target, Target::Php | Target::PhpServer) {
                     const PHP_PREFIX: &str = "<?php\ndeclare(strict_types=1);\n";
                     if let Some(rest) = content.strip_prefix(PHP_PREFIX) {
                         *content = format!("{PHP_PREFIX}\n{hdr}{rest}");

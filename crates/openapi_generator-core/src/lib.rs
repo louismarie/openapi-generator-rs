@@ -6,9 +6,10 @@
 //! Pure Rust OpenAPI 3.0 / 3.1 / Swagger 2.0 engine: YAML/JSON loading, multi-file and
 //! JSON-Pointer `$ref` resolution with cycle detection and path-traversal sandboxing, a
 //! language-neutral IR, validation, breaking-change diffing, built-in OpenAPI mock server, and
-//! fourteen production SDK & server generators (`typescript-fetch`, `typescript-axios`,
-//! `typescript-tanstack-query`, `typescript-zod`, `python`, `python-httpx`, `go`, `go-server`,
-//! `rust`, `rust-axum`, `python-fastapi`, `java`, `java-server`, `php`).
+//! sixteen production SDK & server generators (`typescript-fetch`, `typescript-axios`,
+//! `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `python`,
+//! `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`,
+//! `java-server`, `php`, `php-server`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
@@ -55,6 +56,7 @@ pub enum Target {
     TypescriptAxios,
     TypescriptTanstackQuery,
     TypescriptZod,
+    TypescriptNodeServer,
     Python,
     PythonHttpx,
     Go,
@@ -65,14 +67,16 @@ pub enum Target {
     Java,
     JavaServer,
     Php,
+    PhpServer,
 }
 
 impl Target {
-    pub const ALL: [Target; 14] = [
+    pub const ALL: [Target; 16] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
         Target::TypescriptTanstackQuery,
         Target::TypescriptZod,
+        Target::TypescriptNodeServer,
         Target::Python,
         Target::PythonHttpx,
         Target::Go,
@@ -83,6 +87,7 @@ impl Target {
         Target::Java,
         Target::JavaServer,
         Target::Php,
+        Target::PhpServer,
     ];
 
     pub fn name(self) -> &'static str {
@@ -91,6 +96,7 @@ impl Target {
             Target::TypescriptAxios => "typescript-axios",
             Target::TypescriptTanstackQuery => "typescript-tanstack-query",
             Target::TypescriptZod => "typescript-zod",
+            Target::TypescriptNodeServer => "typescript-node-server",
             Target::Python => "python",
             Target::PythonHttpx => "python-httpx",
             Target::Go => "go",
@@ -101,6 +107,7 @@ impl Target {
             Target::Java => "java",
             Target::JavaServer => "java-server",
             Target::Php => "php",
+            Target::PhpServer => "php-server",
         }
     }
 
@@ -117,6 +124,9 @@ impl Target {
             }
             Target::TypescriptZod => {
                 "TypeScript Zod v3/v4 runtime validation schemas (z.object/z.enum/z.union/z.tuple/z.lazy) + inferred types"
+            }
+            Target::TypescriptNodeServer => {
+                "Zero-dependency Node 22/24 TypeScript HTTP server stub built on node:http (handler interfaces, typed router, param extraction, JSON validation & createServer)"
             }
             Target::Python => {
                 "Python 3 client with @dataclass or Pydantic v2 models and a stdlib urllib transport"
@@ -146,6 +156,9 @@ impl Target {
             Target::Php => {
                 "Strict PHP 8.2+ client (declare(strict_types=1)), readonly DTOs, backed enums and typed API clients"
             }
+            Target::PhpServer => {
+                "Zero-dependency strict PHP 8.3 HTTP server router, per-tag handler interfaces, readonly DTOs (fromArray/toArray) and JSON response writer"
+            }
         }
     }
 
@@ -158,6 +171,9 @@ impl Target {
             | "react-query"
             | "ts-tanstack-query" => Ok(Target::TypescriptTanstackQuery),
             "typescript-zod" | "ts-zod" | "zod" => Ok(Target::TypescriptZod),
+            "typescript-node-server" | "ts-node-server" | "node-server" | "typescript-server" => {
+                Ok(Target::TypescriptNodeServer)
+            }
             "python" | "py" => Ok(Target::Python),
             "python-httpx" | "py-httpx" | "httpx" | "python-async" => Ok(Target::PythonHttpx),
             "go" | "golang" => Ok(Target::Go),
@@ -168,6 +184,7 @@ impl Target {
             "java" | "java21" => Ok(Target::Java),
             "java-server" | "java21-server" | "java-http-server" => Ok(Target::JavaServer),
             "php" | "php8" => Ok(Target::Php),
+            "php-server" | "php8-server" | "php-http-server" => Ok(Target::PhpServer),
             other => Err(GeneratorError::UnknownGenerator(other.to_string())),
         }
     }
@@ -319,6 +336,7 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::TypescriptAxios => codegen::typescript_axios::generate(ir, opts),
         Target::TypescriptTanstackQuery => codegen::typescript_tanstack_query::generate(ir, opts),
         Target::TypescriptZod => codegen::typescript_zod::generate(ir, opts),
+        Target::TypescriptNodeServer => codegen::typescript_node_server::generate(ir, opts),
         Target::Python => codegen::python::generate(ir, opts),
         Target::PythonHttpx => codegen::python_httpx::generate(ir, opts),
         Target::Go => codegen::go::generate(ir, opts),
@@ -329,6 +347,7 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::Java => codegen::java::generate(ir, opts),
         Target::JavaServer => codegen::java_server::generate(ir, opts),
         Target::Php => codegen::php::generate(ir, opts),
+        Target::PhpServer => codegen::php_server::generate(ir, opts),
     }?;
     config::apply_template_overrides(&mut sdk, ir, target, opts)?;
     config::apply_global_properties(&mut sdk, target, opts);

@@ -1082,7 +1082,7 @@ fn pass5_openapi31_typescript_zod_and_go_server_targets() {
     );
     assert_eq!(Target::from_name("zod").unwrap(), Target::TypescriptZod);
     assert_eq!(Target::from_name("go-server").unwrap(), Target::GoServer);
-    assert_eq!(Target::ALL.len(), 14);
+    assert_eq!(Target::ALL.len(), 16);
 
     // Fixture 36: OpenAPI 3.1.0 JSON Schema 2020-12 full feature coverage
     let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
@@ -1188,7 +1188,7 @@ fn pass6_python_httpx_java_server_and_fixtures_41_to_45() {
         Target::from_name("java21-server").unwrap(),
         Target::JavaServer
     );
-    assert_eq!(Target::ALL.len(), 14);
+    assert_eq!(Target::ALL.len(), 16);
 
     // Verify all 14 targets generate deterministically for fixtures 41..=45
     for rel in [
@@ -1289,4 +1289,102 @@ fn pass6_python_httpx_java_server_and_fixtures_41_to_45() {
         .get("src/main/java/org/openapitools/server/api/PetApiController.java")
         .unwrap();
     assert!(pet_ctrl.contains("router.register(\"GET\", \"/pets/{petId}\""));
+}
+
+#[test]
+fn pass7_typescript_node_server_php_server_and_fixtures_46_to_50() {
+    let opts = GeneratorOptions::default();
+
+    // Target parsing + aliases
+    assert_eq!(
+        Target::from_name("typescript-node-server").unwrap(),
+        Target::TypescriptNodeServer
+    );
+    assert_eq!(
+        Target::from_name("ts-node-server").unwrap(),
+        Target::TypescriptNodeServer
+    );
+    assert_eq!(
+        Target::from_name("node-server").unwrap(),
+        Target::TypescriptNodeServer
+    );
+    assert_eq!(Target::from_name("php-server").unwrap(), Target::PhpServer);
+    assert_eq!(Target::from_name("php8-server").unwrap(), Target::PhpServer);
+    assert_eq!(Target::ALL.len(), 16);
+
+    // Verify all 16 targets generate deterministically for fixtures 46..=50
+    for rel in [
+        "46_payments_idempotency_ledger.yaml",
+        "47_iot_telemetry_device_twin.yaml",
+        "48_healthcare_fhir_clinical.yaml",
+        "49_multitenant_saas_iam_rbac.yaml",
+        "50_workflow_automation_platform_31.yaml",
+    ] {
+        let doc = load_fixture(rel);
+        assert!(
+            validate(&doc).is_valid(),
+            "{rel}: {:?}",
+            validate(&doc).errors
+        );
+        for target in Target::ALL {
+            let a = generate(&doc, target, &opts).unwrap();
+            let b = generate(&doc, target, &opts).unwrap();
+            assert_eq!(a, b, "non-deterministic output for {rel} / {target}");
+            assert!(!a.files.is_empty());
+        }
+    }
+
+    // Verify fixture 50 scale (55+ schemas, webhooks, recursive graph, const tags, prefixItems)
+    let f50 = load_fixture("50_workflow_automation_platform_31.yaml");
+    let ir50 = build_ir(&f50).unwrap();
+    assert!(
+        ir50.models.len() >= 55,
+        "expected >=55 models in fixture 50, got {}",
+        ir50.models.len()
+    );
+    assert!(ir50.operations.iter().any(|op| op.is_webhook));
+
+    // Verify typescript-node-server emits zero-dep node:http runtime, handler interfaces,
+    // createServer(handlers), JSON body validation & readOnly fields preserved in ToJSON
+    let f01 = load_fixture("01_petstore_crud.yaml");
+    let ts_srv = generate(&f01, Target::TypescriptNodeServer, &opts).unwrap();
+    let pkg_json = ts_srv.files.get("package.json").unwrap();
+    assert!(pkg_json.contains("\"dependencies\": {}"));
+    let rt_ts = ts_srv.files.get("runtime.ts").unwrap();
+    assert!(rt_ts.contains("from 'node:http'"));
+    assert!(rt_ts.contains("IncomingMessage"));
+    assert!(rt_ts.contains("ServerResponse"));
+    assert!(rt_ts.contains("validateRequiredObject"));
+    let srv_ts = ts_srv.files.get("server.ts").unwrap();
+    assert!(srv_ts.contains("export function createServer("));
+    assert!(srv_ts.contains("export interface ServerHandlers"));
+    let pet_api_ts = ts_srv.files.get("apis/PetApi.ts").unwrap();
+    assert!(pet_api_ts.contains("export interface PetApiHandler"));
+    assert!(pet_api_ts.contains("registerPetApiRoutes"));
+    let pet_model_ts = ts_srv.files.get("models/Pet.ts").unwrap();
+    assert!(
+        pet_model_ts.contains("'id': value['id']"),
+        "server model ToJSON must preserve readOnly fields like id"
+    );
+
+    // Verify php-server emits strict PHP 8.3 router, handler interfaces, controllers, autoloader,
+    // zero Composer runtime deps, and DTOs with both fromArray() and toArray()
+    let php_srv = generate(&f01, Target::PhpServer, &opts).unwrap();
+    let composer = php_srv.files.get("composer.json").unwrap();
+    assert!(composer.contains("\"php\": \"^8.2 || ^8.3\""));
+    assert!(php_srv.files.contains_key("lib/autoload.php"));
+    assert!(php_srv.files.contains_key("public/index.php"));
+    let router_php = php_srv.files.get("lib/Router.php").unwrap();
+    assert!(router_php.contains("declare(strict_types=1);"));
+    assert!(router_php.contains("final class Router"));
+    let pet_iface = php_srv
+        .files
+        .get("lib/Api/PetApiHandlerInterface.php")
+        .unwrap();
+    assert!(pet_iface.contains("interface PetApiHandlerInterface"));
+    let pet_ctrl = php_srv.files.get("lib/Api/PetApiController.php").unwrap();
+    assert!(pet_ctrl.contains("final class PetApiController"));
+    let pet_dto = php_srv.files.get("lib/Model/Pet.php").unwrap();
+    assert!(pet_dto.contains("public static function fromArray(array $data): self"));
+    assert!(pet_dto.contains("public function toArray(): array"));
 }

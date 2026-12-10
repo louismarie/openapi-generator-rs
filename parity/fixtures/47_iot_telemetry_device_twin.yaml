@@ -1,0 +1,444 @@
+openapi: 3.1.0
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Real-Time IoT Telemetry & Device-Twin API
+  description: OpenAPI 3.1.0 IoT fleet platform with deeply nested polymorphic sensor readings, prefixItems coordinate/calibration tuples, time-series queries, and desired/reported device twins.
+  version: 3.1.0
+servers:
+  - url: https://iot.telemetry.example.com/v3
+security:
+  - apiKeyHeader: []
+  - bearerAuth: []
+tags:
+  - name: devices
+  - name: telemetry
+  - name: twins
+paths:
+  /devices:
+    get:
+      tags: [devices]
+      operationId: listDevices
+      parameters:
+        - name: fleetId
+          in: query
+          schema:
+            type: string
+        - name: online
+          in: query
+          schema:
+            type: boolean
+        - name: tags
+          in: query
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Registered IoT devices
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeviceSummary'
+    post:
+      tags: [devices]
+      operationId: provisionDevice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProvisionDeviceRequest'
+      responses:
+        '201':
+          description: Provisioned device
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceSummary'
+  /devices/{deviceId}/twin:
+    parameters:
+      - name: deviceId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [twins]
+      operationId: getDeviceTwin
+      responses:
+        '200':
+          description: Current desired and reported device twin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceTwin'
+    patch:
+      tags: [twins]
+      operationId: patchDesiredTwin
+      parameters:
+        - name: If-Match
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TwinPatchRequest'
+      responses:
+        '200':
+          description: Updated device twin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceTwin'
+  /devices/{deviceId}/telemetry/ingest:
+    post:
+      tags: [telemetry]
+      operationId: ingestTelemetryBatch
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryBatch'
+      responses:
+        '202':
+          description: Accepted batch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestAck'
+  /devices/{deviceId}/telemetry/query:
+    get:
+      tags: [telemetry]
+      operationId: queryTimeSeries
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: from
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date-time
+        - name: bucketSeconds
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+        - name: channels
+          in: query
+          explode: true
+          schema:
+            type: array
+            items:
+              type: string
+      responses:
+        '200':
+          description: Time-series rollup points
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TimeSeriesResponse'
+components:
+  securitySchemes:
+    apiKeyHeader:
+      type: apiKey
+      in: header
+      name: X-Device-Api-Key
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    GeoCoordTuple:
+      type: array
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+        - type: number
+          format: double
+      description: "[latitude, longitude, altitudeMeters]"
+    CalibrationBoundsTuple:
+      type: array
+      prefixItems:
+        - type: number
+          format: double
+        - type: number
+          format: double
+        - type: string
+      description: "[minValue, maxValue, unit]"
+    DeviceSummary:
+      type: object
+      required: [deviceId, fleetId, firmwareVersion, online, location, calibration]
+      properties:
+        deviceId:
+          type: string
+        fleetId:
+          type: string
+        firmwareVersion:
+          type: string
+        online:
+          type: boolean
+        location:
+          $ref: '#/components/schemas/GeoCoordTuple'
+        calibration:
+          $ref: '#/components/schemas/CalibrationBoundsTuple'
+        lastSeenAt:
+          type: [string, 'null']
+          format: date-time
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+    ProvisionDeviceRequest:
+      type: object
+      required: [fleetId, serialNumber, location]
+      properties:
+        fleetId:
+          type: string
+        serialNumber:
+          type: string
+        location:
+          $ref: '#/components/schemas/GeoCoordTuple'
+        calibration:
+          $ref: '#/components/schemas/CalibrationBoundsTuple'
+        labels:
+          type: object
+          additionalProperties:
+            type: string
+    DeviceTwin:
+      type: object
+      required: [deviceId, version, desired, reported, updatedAt]
+      properties:
+        deviceId:
+          type: string
+        version:
+          type: integer
+          format: int64
+        etag:
+          type: [string, 'null']
+        desired:
+          $ref: '#/components/schemas/TwinStateSection'
+        reported:
+          $ref: '#/components/schemas/TwinStateSection'
+        updatedAt:
+          type: string
+          format: date-time
+    TwinStateSection:
+      type: object
+      required: [samplingIntervalMs, alertThresholds]
+      properties:
+        samplingIntervalMs:
+          type: integer
+          format: int32
+        otaChannel:
+          type: string
+          enum: [stable, canary, nightly]
+        alertThresholds:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/CalibrationBoundsTuple'
+        customProperties:
+          type: object
+          additionalProperties: true
+    TwinPatchRequest:
+      type: object
+      required: [desired]
+      properties:
+        desired:
+          $ref: '#/components/schemas/TwinStateSection'
+        reason:
+          type: [string, 'null']
+    TemperatureReading:
+      type: object
+      required: [sensorType, celsius, humidityPct]
+      properties:
+        sensorType:
+          const: temperature
+        celsius:
+          type: number
+          format: double
+        humidityPct:
+          type: number
+          format: double
+        probeBounds:
+          $ref: '#/components/schemas/CalibrationBoundsTuple'
+    VibrationReading:
+      type: object
+      required: [sensorType, rmsAccelG, peakFreqHz, axisSpectrum]
+      properties:
+        sensorType:
+          const: vibration
+        rmsAccelG:
+          type: number
+          format: double
+        peakFreqHz:
+          type: number
+          format: double
+        axisSpectrum:
+          type: array
+          prefixItems:
+            - type: number
+              format: double
+            - type: number
+              format: double
+            - type: number
+              format: double
+    GpsReading:
+      type: object
+      required: [sensorType, coords, hdop, satellites]
+      properties:
+        sensorType:
+          const: gps
+        coords:
+          $ref: '#/components/schemas/GeoCoordTuple'
+        hdop:
+          type: number
+          format: double
+        satellites:
+          type: integer
+          format: int32
+    PowerMeterReading:
+      type: object
+      required: [sensorType, voltageV, currentA, powerFactor]
+      properties:
+        sensorType:
+          const: power_meter
+        voltageV:
+          type: number
+          format: double
+        currentA:
+          type: number
+          format: double
+        powerFactor:
+          type: number
+          format: double
+    SensorReading:
+      oneOf:
+        - $ref: '#/components/schemas/TemperatureReading'
+        - $ref: '#/components/schemas/VibrationReading'
+        - $ref: '#/components/schemas/GpsReading'
+        - $ref: '#/components/schemas/PowerMeterReading'
+      discriminator:
+        propertyName: sensorType
+        mapping:
+          temperature: '#/components/schemas/TemperatureReading'
+          vibration: '#/components/schemas/VibrationReading'
+          gps: '#/components/schemas/GpsReading'
+          power_meter: '#/components/schemas/PowerMeterReading'
+    TelemetryEnvelope:
+      type: object
+      required: [seq, recordedAt, channel, reading]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        recordedAt:
+          type: string
+          format: date-time
+        channel:
+          type: string
+        reading:
+          $ref: '#/components/schemas/SensorReading'
+        qualityFlags:
+          type: array
+          items:
+            type: string
+            enum: [ok, interpolated, out_of_range, stale]
+    TelemetryBatch:
+      type: object
+      required: [batchId, envelopes]
+      properties:
+        batchId:
+          type: string
+          format: uuid
+        envelopes:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TelemetryEnvelope'
+    IngestAck:
+      type: object
+      required: [batchId, acceptedCount, rejectedCount]
+      properties:
+        batchId:
+          type: string
+          format: uuid
+        acceptedCount:
+          type: integer
+          format: int32
+        rejectedCount:
+          type: integer
+          format: int32
+    TimeSeriesBucket:
+      type: object
+      required: [bucketStart, min, max, avg, sampleCount]
+      properties:
+        bucketStart:
+          type: string
+          format: date-time
+        min:
+          type: number
+          format: double
+        max:
+          type: number
+          format: double
+        avg:
+          type: number
+          format: double
+        sampleCount:
+          type: integer
+          format: int64
+    TimeSeriesSeries:
+      type: object
+      required: [channel, unit, buckets]
+      properties:
+        channel:
+          type: string
+        unit:
+          type: string
+        buckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeSeriesBucket'
+    TimeSeriesResponse:
+      type: object
+      required: [deviceId, from, to, series]
+      properties:
+        deviceId:
+          type: string
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeSeriesSeries'

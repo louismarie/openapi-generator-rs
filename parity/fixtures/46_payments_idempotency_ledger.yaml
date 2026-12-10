@@ -1,0 +1,575 @@
+openapi: 3.0.3
+info:
+  title: Financial Payments & Double-Entry Idempotency Ledger API
+  description: Production payments, nested refunds, and double-entry ledger API with Idempotency-Key enforcement, decimal string money values, and 409/422 error models.
+  version: 2.4.0
+servers:
+  - url: https://ledger.payments.example.com/v2
+security:
+  - bearerAuth: []
+tags:
+  - name: payments
+  - name: refunds
+  - name: ledger
+paths:
+  /payments:
+    get:
+      tags: [payments]
+      operationId: listPayments
+      parameters:
+        - name: accountId
+          in: query
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          explode: true
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/PaymentStatus'
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: Paginated list of payments
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentPage'
+    post:
+      tags: [payments]
+      operationId: createPayment
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePaymentRequest'
+      responses:
+        '201':
+          description: Payment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '409':
+          description: Idempotency conflict (different payload for same Idempotency-Key)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdempotencyConflictError'
+        '422':
+          description: Semantic validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+  /payments/{paymentId}:
+    parameters:
+      - name: paymentId
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+    get:
+      tags: [payments]
+      operationId: getPayment
+      responses:
+        '200':
+          description: Payment details with nested refunds
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '404':
+          description: Payment not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerError'
+  /payments/{paymentId}/capture:
+    post:
+      tags: [payments]
+      operationId: capturePayment
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CapturePaymentRequest'
+      responses:
+        '200':
+          description: Captured payment
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '409':
+          description: Conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdempotencyConflictError'
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+  /payments/{paymentId}/refunds:
+    post:
+      tags: [refunds]
+      operationId: createRefund
+      parameters:
+        - name: paymentId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRefundRequest'
+      responses:
+        '201':
+          description: Refund created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '409':
+          description: Idempotency conflict or over-refund conflict
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdempotencyConflictError'
+        '422':
+          description: Unprocessable refund request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+  /refunds/{refundId}:
+    get:
+      tags: [refunds]
+      operationId: getRefund
+      parameters:
+        - name: refundId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Refund record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Refund'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LedgerError'
+  /ledger/accounts:
+    get:
+      tags: [ledger]
+      operationId: listLedgerAccounts
+      parameters:
+        - name: currency
+          in: query
+          schema:
+            $ref: '#/components/schemas/CurrencyCode'
+      responses:
+        '200':
+          description: Ledger accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LedgerAccount'
+  /ledger/entries:
+    post:
+      tags: [ledger]
+      operationId: postJournalEntry
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateJournalEntryRequest'
+      responses:
+        '201':
+          description: Posted balanced double-entry journal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JournalEntry'
+        '409':
+          description: Duplicate idempotency key mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdempotencyConflictError'
+        '422':
+          description: Unbalanced journal postings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ValidationProblem'
+  /ledger/accounts/{accountId}/balance:
+    get:
+      tags: [ledger]
+      operationId: getAccountBalance
+      parameters:
+        - name: accountId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: asOf
+          in: query
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Account balance snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BalanceSnapshot'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Unique client-generated idempotency key for safe retries
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+  schemas:
+    CurrencyCode:
+      type: string
+      enum: [USD, EUR, GBP, JPY, CHF, CAD]
+    PaymentStatus:
+      type: string
+      enum: [authorized, captured, partially_refunded, refunded, voided, failed]
+    RefundReason:
+      type: string
+      enum: [duplicate, fraudulent, requested_by_customer, settlement_adjustment]
+    PostingDirection:
+      type: string
+      enum: [debit, credit]
+    DecimalMoney:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          format: decimal
+          description: Exact decimal string (e.g. "149.95")
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+    Payment:
+      type: object
+      required: [id, idempotencyKey, sourceAccountId, destinationAccountId, authorizedAmount, capturedAmount, status, refunds, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        idempotencyKey:
+          type: string
+        sourceAccountId:
+          type: string
+          format: uuid
+        destinationAccountId:
+          type: string
+          format: uuid
+        authorizedAmount:
+          $ref: '#/components/schemas/DecimalMoney'
+        capturedAmount:
+          $ref: '#/components/schemas/DecimalMoney'
+        feeAmount:
+          $ref: '#/components/schemas/DecimalMoney'
+          nullable: true
+        status:
+          $ref: '#/components/schemas/PaymentStatus'
+        refunds:
+          type: array
+          items:
+            $ref: '#/components/schemas/Refund'
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+    CreatePaymentRequest:
+      type: object
+      required: [sourceAccountId, destinationAccountId, amount]
+      properties:
+        sourceAccountId:
+          type: string
+          format: uuid
+        destinationAccountId:
+          type: string
+          format: uuid
+        amount:
+          $ref: '#/components/schemas/DecimalMoney'
+        captureImmediately:
+          type: boolean
+        description:
+          type: string
+          nullable: true
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+    CapturePaymentRequest:
+      type: object
+      required: [amount]
+      properties:
+        amount:
+          $ref: '#/components/schemas/DecimalMoney'
+        finalCapture:
+          type: boolean
+    PaymentPage:
+      type: object
+      required: [items, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Payment'
+        nextCursor:
+          type: string
+          nullable: true
+        hasMore:
+          type: boolean
+    RefundLineItem:
+      type: object
+      required: [sku, quantity, unitAmount]
+      properties:
+        sku:
+          type: string
+        quantity:
+          type: integer
+          format: int32
+        unitAmount:
+          $ref: '#/components/schemas/DecimalMoney'
+    Refund:
+      type: object
+      required: [id, paymentId, amount, reason, status, lineItems, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        paymentId:
+          type: string
+          format: uuid
+        amount:
+          $ref: '#/components/schemas/DecimalMoney'
+        reason:
+          $ref: '#/components/schemas/RefundReason'
+        status:
+          type: string
+          enum: [pending, succeeded, failed]
+        lineItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/RefundLineItem'
+        journalEntryId:
+          type: string
+          format: uuid
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+    CreateRefundRequest:
+      type: object
+      required: [amount, reason]
+      properties:
+        amount:
+          $ref: '#/components/schemas/DecimalMoney'
+        reason:
+          $ref: '#/components/schemas/RefundReason'
+        lineItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/RefundLineItem'
+        note:
+          type: string
+          nullable: true
+    LedgerAccount:
+      type: object
+      required: [id, code, name, accountType, currency, active]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        code:
+          type: string
+        name:
+          type: string
+        accountType:
+          type: string
+          enum: [asset, liability, equity, revenue, expense]
+        currency:
+          $ref: '#/components/schemas/CurrencyCode'
+        active:
+          type: boolean
+    LedgerPosting:
+      type: object
+      required: [accountId, direction, amount]
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        direction:
+          $ref: '#/components/schemas/PostingDirection'
+        amount:
+          $ref: '#/components/schemas/DecimalMoney'
+        memo:
+          type: string
+          nullable: true
+    JournalEntry:
+      type: object
+      required: [id, idempotencyKey, postedAt, postings]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        idempotencyKey:
+          type: string
+        referenceId:
+          type: string
+          nullable: true
+        postedAt:
+          type: string
+          format: date-time
+          readOnly: true
+        postings:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerPosting'
+    CreateJournalEntryRequest:
+      type: object
+      required: [postings]
+      properties:
+        referenceId:
+          type: string
+          nullable: true
+        postings:
+          type: array
+          minItems: 2
+          items:
+            $ref: '#/components/schemas/LedgerPosting'
+    BalanceSnapshot:
+      type: object
+      required: [accountId, postedBalance, pendingBalance, asOf]
+      properties:
+        accountId:
+          type: string
+          format: uuid
+        postedBalance:
+          $ref: '#/components/schemas/DecimalMoney'
+        pendingBalance:
+          $ref: '#/components/schemas/DecimalMoney'
+        asOf:
+          type: string
+          format: date-time
+    LedgerError:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+        message:
+          type: string
+        requestId:
+          type: string
+          nullable: true
+    IdempotencyConflictError:
+      allOf:
+        - $ref: '#/components/schemas/LedgerError'
+        - type: object
+          required: [idempotencyKey, existingResourceId]
+          properties:
+            idempotencyKey:
+              type: string
+            existingResourceId:
+              type: string
+              format: uuid
+            originalHash:
+              type: string
+              nullable: true
+    FieldViolation:
+      type: object
+      required: [field, rule, message]
+      properties:
+        field:
+          type: string
+        rule:
+          type: string
+        message:
+          type: string
+    ValidationProblem:
+      allOf:
+        - $ref: '#/components/schemas/LedgerError'
+        - type: object
+          required: [status, violations]
+          properties:
+            status:
+              type: integer
+              format: int32
+            violations:
+              type: array
+              items:
+                $ref: '#/components/schemas/FieldViolation'

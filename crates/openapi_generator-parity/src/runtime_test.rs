@@ -554,13 +554,16 @@ fn generate_fixture_sdk(
 
 /// Run the full end-to-end live mock HTTP runtime execution suite across all generated
 /// client & server targets (`typescript-fetch`, `typescript-axios`, `python` + `python-httpx`,
-/// `go`, `rust`, `rust-axum`, `mock`, `go-server`, and `java-server`).
+/// `go`, `rust`, `rust-axum`, `mock`, `go-server`, `java-server`, `typescript-node-server`,
+/// and `php-server`).
 pub fn run_runtime_contract_suite(
     tsc_bin: Option<&Path>,
     local_go: bool,
     docker_go_img: Option<&str>,
     local_javac: bool,
     docker_java_img: Option<&str>,
+    local_php: bool,
+    docker_php_img: Option<&str>,
 ) -> Vec<RuntimeTestResult> {
     let mut results = Vec::new();
     let server = match MockServer::start() {
@@ -674,6 +677,47 @@ pub fn run_runtime_contract_suite(
             requests_verified: 0,
             elapsed_ms: 0.0,
             detail: "tsc not available for java-server client<->server interop test".to_string(),
+        });
+    }
+
+    // 10. Generated `typescript-node-server` (zero-dependency Node `node:http`) <-> generated
+    //     `python-httpx` (async), `go`, and `rust` clients live wire interop!
+    if let Some(tsc) = tsc_bin {
+        results.push(run_ts_node_server_client_server_interop_live(
+            &tmp_root,
+            tsc,
+            local_go,
+            docker_go_img,
+        ));
+    } else {
+        results.push(RuntimeTestResult {
+            suite: "petstore-ts-node-server<->clients".to_string(),
+            target: "typescript-node-server<->py-httpx+go+rs".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "tsc not available for typescript-node-server client<->server interop test"
+                .to_string(),
+        });
+    }
+
+    // 11. Generated `php-server` (PHP 8.3 `php -S` HTTP server) <-> generated
+    //     `typescript-fetch` and `python-httpx` (async) clients live wire interop!
+    if let Some(tsc) = tsc_bin {
+        results.push(run_php_server_client_server_interop_live(
+            &tmp_root,
+            tsc,
+            local_php,
+            docker_php_img,
+        ));
+    } else {
+        results.push(RuntimeTestResult {
+            suite: "petstore-php-server<->clients".to_string(),
+            target: "php-server<->ts+py-httpx".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "tsc not available for php-server client<->server interop test".to_string(),
         });
     }
 
@@ -5004,5 +5048,1397 @@ func TestGoClientAgainstJavaServer(t *testing.T) {
         detail: format!(
             "{verified_total} live cross-language requests verified: generated JDK 21 java-server (HttpServer + virtual threads) <-> generated typescript-fetch + async python-httpx + go clients (shared state, POST/GET/PATCH/PUT/DELETE/404)"
         ),
+    }
+}
+
+/// Suite 10: Compiles & boots a LIVE generated `typescript-node-server` (zero-dependency Node
+/// `node:http`) server implementing `PetApiHandler` + `StoreApiHandler` on ephemeral
+/// `127.0.0.1:0`, then drives it LIVE over real HTTP from generated `python-httpx` (async),
+/// `go`, and `rust` clients sharing live in-memory server state!
+fn run_ts_node_server_client_server_interop_live(
+    tmp_root: &Path,
+    tsc: &Path,
+    local_go: bool,
+    docker_go_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-ts-node-server<->clients".to_string();
+    let target_label = "typescript-node-server<->py-httpx+go+rs".to_string();
+
+    let base_dir = tmp_root.join("interop-ts-node-server-multi");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let ts_srv_src = base_dir.join("ts-server-src");
+    let ts_srv_dist = base_dir.join("ts-server-dist");
+    let py_httpx_dir = base_dir.join("py-httpx-client");
+    let go_client_dir = base_dir.join("go-client");
+    let rs_base_dir = base_dir.join("rs-workspace");
+    let rs_pet_dir = rs_base_dir.join("rs-pet");
+    let rs_runner_dir = rs_base_dir.join("rs-runner");
+
+    let default_opts = GeneratorOptions::default();
+    let mut go_props = BTreeMap::new();
+    go_props.insert(
+        "moduleName".to_string(),
+        "example.com/tsnodeinterop/petclient".to_string(),
+    );
+    let go_opts = GeneratorOptions {
+        package_name: Some("petclient".to_string()),
+        additional_properties: go_props,
+        ..GeneratorOptions::default()
+    };
+    let rs_opts = GeneratorOptions {
+        package_name: Some("pet_ts_srv_rs".to_string()),
+        ..GeneratorOptions::default()
+    };
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::TypescriptNodeServer,
+        &default_opts,
+        &ts_srv_src,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::PythonHttpx,
+            &default_opts,
+            &py_httpx_dir,
+        )
+    })
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::Go,
+            &go_opts,
+            &go_client_dir.join("petclient"),
+        )
+    })
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::Rust,
+            &rs_opts,
+            &rs_pet_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    let ambient_dts = r#"declare module 'node:http' {
+    export interface IncomingHttpHeaders {
+        [header: string]: string | string[] | undefined;
+    }
+    export interface IncomingMessage {
+        method?: string;
+        url?: string;
+        headers: IncomingHttpHeaders;
+        on(event: 'data', listener: (chunk: Uint8Array | string) => void): this;
+        on(event: 'end', listener: () => void): this;
+        on(event: 'error', listener: (err: Error) => void): this;
+        on(event: string, listener: (...args: any[]) => void): this;
+    }
+    export interface ServerResponse {
+        writeHead(statusCode: number, headers?: Record<string, string | string[] | number>): this;
+        end(chunk?: Uint8Array | string, cb?: () => void): this;
+    }
+    export interface AddressInfo {
+        address: string;
+        family: string;
+        port: number;
+    }
+    export interface Server {
+        listen(port?: number, hostname?: string, listeningListener?: () => void): this;
+        address(): AddressInfo | string | null;
+        close(callback?: (err?: Error) => void): this;
+    }
+    export function createServer(
+        requestListener?: (req: IncomingMessage, res: ServerResponse) => void,
+    ): Server;
+}
+"#;
+
+    let ts_main = r#"import {
+    createServer,
+    created,
+    noContent,
+    ok,
+    HttpError,
+    PetStatus,
+    type CreatePetRequest,
+    type DeletePetRequest,
+    type GetPetByIdRequest,
+    type ListPetsRequest,
+    type Order,
+    type Pet,
+    type PetApiHandler,
+    type PlaceOrderRequest,
+    type ReplacePetRequest,
+    type StoreApiHandler,
+    type UpdatePetStatusRequest,
+} from './index';
+
+class InMemoryPetstore implements PetApiHandler, StoreApiHandler {
+    private nextPetId = 0;
+    private nextOrderId = 0;
+    private readonly pets = new Map<number, Pet>();
+    private readonly orders = new Map<number, Order>();
+
+    listPets(request: ListPetsRequest) {
+        const ids = Array.from(this.pets.keys()).sort((a, b) => a - b);
+        let out: Pet[] = [];
+        for (const id of ids) {
+            const p = this.pets.get(id);
+            if (!p) continue;
+            if (request.status && request.status.length > 0) {
+                if (!p.status || !request.status.includes(p.status)) {
+                    continue;
+                }
+            }
+            out.push(p);
+        }
+        if (request.limit !== undefined && request.limit < out.length) {
+            out = out.slice(0, Math.max(0, request.limit));
+        }
+        return ok(out);
+    }
+
+    createPet(request: CreatePetRequest) {
+        const id = ++this.nextPetId;
+        const np = request.newPet;
+        const pet: Pet = {
+            id,
+            name: np.name,
+            category: np.category,
+            photoUrls: np.photoUrls ?? [],
+            tags: np.tags,
+            status: np.status ?? PetStatus.Available,
+        };
+        this.pets.set(id, pet);
+        return created(pet);
+    }
+
+    getPetById(request: GetPetByIdRequest) {
+        const pet = this.pets.get(request.petId);
+        if (!pet) {
+            throw HttpError.notFound(`pet ${request.petId} not found`);
+        }
+        return ok(pet);
+    }
+
+    replacePet(request: ReplacePetRequest) {
+        if (!this.pets.has(request.petId)) {
+            throw HttpError.notFound(`pet ${request.petId} not found`);
+        }
+        const np = request.newPet;
+        const pet: Pet = {
+            id: request.petId,
+            name: np.name,
+            category: np.category,
+            photoUrls: np.photoUrls ?? [],
+            tags: np.tags,
+            status: np.status ?? PetStatus.Available,
+        };
+        this.pets.set(request.petId, pet);
+        return ok(pet);
+    }
+
+    updatePetStatus(request: UpdatePetStatusRequest) {
+        const existing = this.pets.get(request.petId);
+        if (!existing) {
+            throw HttpError.notFound(`pet ${request.petId} not found`);
+        }
+        const updated: Pet = {
+            ...existing,
+            status: request.petStatusUpdate.status,
+        };
+        this.pets.set(request.petId, updated);
+        return ok(updated);
+    }
+
+    deletePet(request: DeletePetRequest) {
+        if (!this.pets.delete(request.petId)) {
+            throw HttpError.notFound(`pet ${request.petId} not found`);
+        }
+        return noContent();
+    }
+
+    getInventory() {
+        const counts: { [key: string]: number } = {};
+        for (const p of this.pets.values()) {
+            if (p.status) {
+                counts[p.status] = (counts[p.status] || 0) + 1;
+            }
+        }
+        return ok(counts);
+    }
+
+    placeOrder(request: PlaceOrderRequest) {
+        const o = request.order;
+        const id = o.id && o.id !== 0 ? o.id : ++this.nextOrderId;
+        const saved: Order = {
+            ...o,
+            id,
+            complete: o.complete ?? true,
+        };
+        this.orders.set(id, saved);
+        return ok(saved);
+    }
+}
+
+const impl = new InMemoryPetstore();
+const server = createServer({ petApi: impl, storeApi: impl }, { basePath: '' });
+server.listen(0, '127.0.0.1', () => {
+    const addr = server.address();
+    if (addr && typeof addr === 'object') {
+        console.log(`PORT=${addr.port}`);
+    }
+});
+"#;
+
+    if let Err(e) = fs::write(ts_srv_src.join("__ambient_node_http.d.ts"), ambient_dts)
+        .and_then(|_| fs::write(ts_srv_src.join("main.ts"), ts_main))
+        .map_err(|e| e.to_string())
+        .and_then(|_| compile_ts_to_cjs(&ts_srv_src, &ts_srv_dist, tsc))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("typescript-node-server compile failed: {e}"),
+        };
+    }
+
+    let mut child = match Command::new("node")
+        .arg(ts_srv_dist.join("main.js"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn node server: {e}"),
+            };
+        }
+    };
+
+    let stop_server = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+
+    let mut bound_port: Option<u16> = None;
+    if let Some(stdout) = child.stdout.take() {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_ok() {
+            if let Some(p_str) = line.trim().strip_prefix("PORT=") {
+                bound_port = p_str.parse::<u16>().ok();
+            }
+        }
+    }
+
+    let Some(port) = bound_port else {
+        stop_server(&mut child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "typescript-node-server did not emit PORT=<n> on startup".to_string(),
+        };
+    };
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    // Client 1: Generated async `python-httpx` client hitting live Node TS server (6 requests)
+    let py_driver = r#"
+import asyncio
+import sys
+
+base_url = sys.argv[1]
+py_root = sys.argv[2]
+sys.path.insert(0, py_root)
+
+from openapi_client import AsyncApiClient, Configuration, PetApi, StoreApi
+from openapi_client.models.category import Category
+from openapi_client.models.new_pet import NewPet
+from openapi_client.models.order import Order
+from openapi_client.models.pet_status import PetStatus
+from openapi_client.models.pet_status_update import PetStatusUpdate
+
+async def main() -> None:
+    async with AsyncApiClient(Configuration(host=base_url)) as client:
+        pet_api = PetApi(client)
+        store_api = StoreApi(client)
+
+        # 1. POST /pets
+        created = await pet_api.create_pet(
+            new_pet=NewPet(
+                name="NodeRex",
+                photo_urls=["https://img.example.com/noderex.png"],
+                status=PetStatus.AVAILABLE,
+                category=Category(id=7, name="Canines"),
+            )
+        )
+        assert created.id == 1 and created.name == "NodeRex"
+        assert created.status == PetStatus.AVAILABLE
+
+        # 2. GET /pets?limit=10 with X-Request-ID header
+        listed = await pet_api.list_pets(
+            limit=10,
+            x_request_id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        )
+        assert len(listed) == 1 and listed[0].name == "NodeRex"
+
+        # 3. GET /pets/1
+        fetched = await pet_api.get_pet_by_id(pet_id=1)
+        assert fetched.id == 1 and fetched.category is not None and fetched.category.name == "Canines"
+
+        # 4. PATCH /pets/1 with If-Match header
+        patched = await pet_api.update_pet_status(
+            pet_id=1,
+            if_match="etag-node-1",
+            pet_status_update=PetStatusUpdate(status=PetStatus.PENDING, reason="vet-visit"),
+        )
+        assert patched.status == PetStatus.PENDING
+
+        # 5. POST /store/orders
+        order = await store_api.place_order(
+            order=Order(pet_id=1, quantity=2, complete=True)
+        )
+        assert order.id == 1 and order.pet_id == 1 and order.quantity == 2
+
+        # 6. GET /store/inventory
+        inv = await store_api.get_inventory()
+        assert inv.get("pending") == 1
+
+asyncio.run(main())
+"#;
+    let py_driver_path = base_dir.join("py_ts_srv_driver.py");
+    let _ = fs::write(&py_driver_path, py_driver);
+
+    let py_out = Command::new("python3")
+        .arg(&py_driver_path)
+        .arg(&base_url)
+        .arg(&py_httpx_dir)
+        .output();
+
+    if let Err(e) = py_out
+        .map_err(|e| format!("failed to run python-httpx against ts-node-server: {e}"))
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "python-httpx <-> typescript-node-server failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        })
+    {
+        stop_server(&mut child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    let mut verified_total = 6usize;
+
+    // Client 2: Generated Go client hitting the EXACT SAME live Node TS server (5 requests)
+    if local_go || docker_go_img.is_some() {
+        let go_mod = r#"module example.com/tsnodeinterop/runner
+
+go 1.21
+
+require example.com/tsnodeinterop/petclient v0.0.0
+
+replace example.com/tsnodeinterop/petclient => ./petclient
+"#;
+        let go_test = r#"package runner_test
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"example.com/tsnodeinterop/petclient"
+)
+
+func TestGoClientAgainstTsNodeServer(t *testing.T) {
+	baseURL := os.Getenv("TS_NODE_SRV_URL")
+	if baseURL == "" {
+		t.Fatal("TS_NODE_SRV_URL not set")
+	}
+	ctx := context.Background()
+	cfg := petclient.NewConfiguration()
+	cfg.Servers = []petclient.ServerConfiguration{{URL: baseURL}}
+	client := petclient.NewAPIClient(cfg)
+
+	// 7. Read pet #1 created & patched by Python-httpx
+	rex, resp, err := client.PetAPI.GetPetById(ctx, 1).Execute()
+	if err != nil || resp.StatusCode != 200 || rex.Name != "NodeRex" || rex.GetStatus() != petclient.PET_STATUS_PENDING {
+		t.Fatalf("GetPetById(1) failed: status=%v err=%v pet=%+v", resp, err, rex)
+	}
+
+	// 8. Create pet #2 from Go client
+	np := petclient.NewNewPet("Gopher")
+	np.SetPhotoUrls([]string{"https://img.example.com/gopher.png"})
+	np.SetStatus(petclient.PET_STATUS_AVAILABLE)
+	gopher, resp, err := client.PetAPI.CreatePet(ctx).NewPet(*np).Execute()
+	if err != nil || resp.StatusCode != 201 || gopher.GetId() != 2 || gopher.Name != "Gopher" {
+		t.Fatalf("CreatePet failed: status=%v err=%v pet=%+v", resp, err, gopher)
+	}
+
+	// 9. Filter status=available returns only Gopher
+	avail, resp, err := client.PetAPI.ListPets(ctx).Status([]petclient.PetStatus{petclient.PET_STATUS_AVAILABLE}).Execute()
+	if err != nil || resp.StatusCode != 200 || len(avail) != 1 || avail[0].Name != "Gopher" {
+		t.Fatalf("ListPets(available) failed: status=%v err=%v pets=%+v", resp, err, avail)
+	}
+
+	// 10. PUT /pets/2 replace with Gopher Prime (sold)
+	rep := petclient.NewNewPet("Gopher Prime")
+	rep.SetPhotoUrls([]string{"https://img.example.com/gopher2.png"})
+	rep.SetStatus(petclient.PET_STATUS_SOLD)
+	replaced, resp, err := client.PetAPI.ReplacePet(ctx, 2).NewPet(*rep).Execute()
+	if err != nil || resp.StatusCode != 200 || replaced.Name != "Gopher Prime" || replaced.GetStatus() != petclient.PET_STATUS_SOLD {
+		t.Fatalf("ReplacePet(2) failed: status=%v err=%v pet=%+v", resp, err, replaced)
+	}
+
+	// 11. GET /store/inventory shows pending=1, sold=1
+	inv, resp, err := client.StoreAPI.GetInventory(ctx).Execute()
+	if err != nil || resp.StatusCode != 200 || inv["pending"] != 1 || inv["sold"] != 1 {
+		t.Fatalf("GetInventory failed: status=%v err=%v inv=%+v", resp, err, inv)
+	}
+}
+"#;
+        let _ = fs::write(go_client_dir.join("go.mod"), go_mod);
+        let _ = fs::write(go_client_dir.join("interop_test.go"), go_test);
+
+        let go_out = if local_go {
+            Command::new("go")
+                .args(["test", "-v", "-count=1", "."])
+                .current_dir(&go_client_dir)
+                .env("TS_NODE_SRV_URL", &base_url)
+                .output()
+        } else {
+            let img = docker_go_img.unwrap_or("golang:1.26-bookworm");
+            let abs_dir =
+                fs::canonicalize(&go_client_dir).unwrap_or_else(|_| go_client_dir.clone());
+            Command::new("docker")
+                .args([
+                    "run",
+                    "--rm",
+                    "--network",
+                    "host",
+                    "-e",
+                    &format!("TS_NODE_SRV_URL={base_url}"),
+                    "-e",
+                    "GOCACHE=/tmp/go-build",
+                    "-e",
+                    "GOPATH=/tmp/go",
+                    "-v",
+                    &format!("{}:/work:ro", abs_dir.display()),
+                    "-w",
+                    "/work",
+                    img,
+                    "go",
+                    "test",
+                    "-v",
+                    "-count=1",
+                    ".",
+                ])
+                .output()
+        };
+
+        if let Err(e) = go_out
+            .map_err(|e| format!("failed to run go client against ts-node-server: {e}"))
+            .and_then(|o| {
+                if o.status.success() {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "go client <-> typescript-node-server failed: {} {}",
+                        String::from_utf8_lossy(&o.stdout).trim(),
+                        String::from_utf8_lossy(&o.stderr).trim()
+                    ))
+                }
+            })
+        {
+            stop_server(&mut child);
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: verified_total,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: e,
+            };
+        }
+        verified_total += 5;
+    }
+
+    // Client 3: Generated Rust client hitting the EXACT SAME live Node TS server (5 requests)
+    let _ = fs::create_dir_all(rs_runner_dir.join("src"));
+    let _ = fs::create_dir_all(rs_runner_dir.join("tests"));
+    let _ = fs::write(rs_runner_dir.join("src/lib.rs"), "");
+    let runner_toml = r#"[package]
+name = "rs_ts_node_runner"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+pet_ts_srv_rs = { path = "../rs-pet" }
+"#;
+    let _ = fs::write(rs_runner_dir.join("Cargo.toml"), runner_toml);
+    let ws_toml = "[workspace]\nresolver = \"2\"\nmembers = [\"rs-pet\", \"rs-runner\"]\n";
+    let _ = fs::write(rs_base_dir.join("Cargo.toml"), ws_toml);
+    let _ = fs::copy("Cargo.lock", rs_base_dir.join("Cargo.lock"));
+
+    let rs_test = r#"
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+
+struct TcpTransport;
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn send_http(
+    method: &str,
+    url: &str,
+    query: &[(String, String)],
+    headers: &BTreeMap<String, String>,
+    body: Option<&[u8]>,
+) -> Result<(u16, BTreeMap<String, String>, Vec<u8>), String> {
+    let without_scheme = url
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("unsupported URL scheme: {url}"))?;
+    let (host_port, raw_path) = match without_scheme.find('/') {
+        Some(idx) => (&without_scheme[..idx], &without_scheme[idx..]),
+        None => (without_scheme, "/"),
+    };
+    let mut target = raw_path.to_string();
+    if !query.is_empty() {
+        target.push('?');
+        for (i, (k, v)) in query.iter().enumerate() {
+            if i > 0 {
+                target.push('&');
+            }
+            target.push_str(&pct_encode(k));
+            target.push('=');
+            target.push_str(&pct_encode(v));
+        }
+    }
+    let mut stream = TcpStream::connect(host_port).map_err(|e| format!("connect {host_port}: {e}"))?;
+    let mut req_buf = Vec::new();
+    req_buf.extend_from_slice(format!("{method} {target} HTTP/1.1\r\n").as_bytes());
+    req_buf.extend_from_slice(format!("Host: {host_port}\r\n").as_bytes());
+    req_buf.extend_from_slice(b"Connection: close\r\n");
+    for (k, v) in headers {
+        req_buf.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+    }
+    if let Some(bytes) = body {
+        req_buf.extend_from_slice(format!("Content-Length: {}\r\n", bytes.len()).as_bytes());
+    }
+    req_buf.extend_from_slice(b"\r\n");
+    if let Some(bytes) = body {
+        req_buf.extend_from_slice(bytes);
+    }
+    stream.write_all(&req_buf).map_err(|e| format!("write: {e}"))?;
+    stream.flush().map_err(|e| format!("flush: {e}"))?;
+    let mut raw_resp = Vec::new();
+    stream.read_to_end(&mut raw_resp).map_err(|e| format!("read: {e}"))?;
+    let split = raw_resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "malformed HTTP response".to_string())?;
+    let head = String::from_utf8_lossy(&raw_resp[..split]);
+    let resp_body = raw_resp[split + 4..].to_vec();
+    let mut lines = head.lines();
+    let status_line = lines.next().ok_or_else(|| "missing status line".to_string())?;
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .ok_or_else(|| format!("bad status line: {status_line}"))?
+        .parse()
+        .map_err(|e| format!("bad status code: {e}"))?;
+    let mut resp_headers = BTreeMap::new();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            resp_headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+        }
+    }
+    Ok((status, resp_headers, resp_body))
+}
+
+impl pet_ts_srv_rs::apis::HttpTransport for TcpTransport {
+    fn send(
+        &self,
+        request: pet_ts_srv_rs::apis::HttpRequest,
+    ) -> Result<pet_ts_srv_rs::apis::HttpResponse, String> {
+        let (status, headers, body) = send_http(
+            &request.method,
+            &request.url,
+            &request.query,
+            &request.headers,
+            request.body.as_deref(),
+        )?;
+        Ok(pet_ts_srv_rs::apis::HttpResponse { status, headers, body })
+    }
+}
+
+#[test]
+fn rust_client_against_live_ts_node_server() {
+    let base_url = std::env::var("TS_NODE_SRV_URL").expect("TS_NODE_SRV_URL");
+    let transport = TcpTransport;
+    let cfg = pet_ts_srv_rs::apis::Configuration::new(&base_url);
+    let pet_api = pet_ts_srv_rs::apis::PetApi::new(&cfg, &transport);
+
+    // 12. Read pet #1 created by Python-httpx
+    let rex = pet_api.get_pet_by_id(1).expect("get_pet_by_id(1)");
+    assert_eq!(rex.id, 1);
+    assert_eq!(rex.name, "NodeRex");
+    assert_eq!(rex.status, Some(pet_ts_srv_rs::models::PetStatus::Pending));
+
+    // 13. Create pet #3 (Ferris)
+    let created = pet_api
+        .create_pet(pet_ts_srv_rs::models::NewPet {
+            name: "Ferris".to_string(),
+            category: None,
+            photo_urls: Some(vec!["https://img.example.com/ferris.png".to_string()]),
+            tags: None,
+            status: Some(pet_ts_srv_rs::models::PetStatus::Available),
+        })
+        .expect("create_pet(Ferris)");
+    assert_eq!(created.id, 3);
+    assert_eq!(created.name, "Ferris");
+
+    // 14. List pets with status=available -> returns Ferris
+    let avail = pet_api
+        .list_pets(None, Some(vec![pet_ts_srv_rs::models::PetStatus::Available]), None)
+        .expect("list_pets(available)");
+    assert_eq!(avail.len(), 1);
+    assert_eq!(avail[0].name, "Ferris");
+
+    // 15. DELETE /pets/3?hard=true -> 204
+    pet_api.delete_pet(3, Some(true)).expect("delete_pet(3)");
+
+    // 16. GET /pets/3 -> 404 error
+    let err = pet_api.get_pet_by_id(3).expect_err("expected 404 after delete");
+    match err {
+        pet_ts_srv_rs::apis::ApiError::ResponseError(resp) => assert_eq!(resp.status, 404),
+        other => panic!("expected ResponseError(404), got {other:?}"),
+    }
+}
+"#;
+    let _ = fs::write(rs_runner_dir.join("tests/ts_node_interop.rs"), rs_test);
+
+    let target_dir = PathBuf::from("parity/tmp/rust-check-target");
+    let _ = fs::create_dir_all(&target_dir);
+    let abs_target = fs::canonicalize(&target_dir).unwrap_or(target_dir);
+
+    let rs_out = Command::new("cargo")
+        .args(["test", "-p", "rs_ts_node_runner", "--offline"])
+        .current_dir(&rs_base_dir)
+        .env("CARGO_TARGET_DIR", &abs_target)
+        .env("RUSTFLAGS", "-D warnings")
+        .env("TS_NODE_SRV_URL", &base_url)
+        .output();
+
+    stop_server(&mut child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+    match rs_out {
+        Ok(o) if o.status.success() => {
+            verified_total += 5;
+            RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: true,
+                requests_verified: verified_total,
+                elapsed_ms,
+                detail: format!(
+                    "{verified_total} live cross-language requests verified: generated zero-dependency typescript-node-server (node:http) <-> generated async python-httpx + go + rust clients (shared state, POST/GET/PATCH/PUT/DELETE/404)"
+                ),
+            }
+        }
+        Ok(o) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: verified_total,
+            elapsed_ms,
+            detail: format!(
+                "rust client <-> typescript-node-server failed: {}",
+                String::from_utf8_lossy(&o.stderr)
+                    .lines()
+                    .take(12)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: verified_total,
+            elapsed_ms,
+            detail: format!("failed to run cargo test for rust client: {e}"),
+        },
+    }
+}
+
+/// Suite 11: Boots a LIVE generated `php-server` (PHP 8.3 built-in HTTP server `php -S` via
+/// local `php` or Docker `php:8.3-cli-alpine` fallback) implementing `PetApiHandlerInterface` +
+/// `StoreApiHandlerInterface`, then drives it LIVE over real HTTP from generated
+/// `typescript-fetch` (Node) and `python-httpx` (async Python 3) clients sharing live state!
+fn run_php_server_client_server_interop_live(
+    tmp_root: &Path,
+    tsc: &Path,
+    local_php: bool,
+    docker_php_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-php-server<->clients".to_string();
+    let target_label = "php-server<->ts+py-httpx".to_string();
+
+    if !local_php && docker_php_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "neither local `php` nor Docker PHP 8.3 image available".to_string(),
+        };
+    }
+
+    let base_dir = tmp_root.join("interop-php-server-multi");
+    let _ = fs::remove_dir_all(&base_dir);
+    let _ = fs::create_dir_all(&base_dir);
+
+    let php_srv_dir = base_dir.join("php-server");
+    let ts_src = base_dir.join("ts-src");
+    let ts_dist = base_dir.join("ts-dist");
+    let py_httpx_dir = base_dir.join("py-httpx-client");
+    let default_opts = GeneratorOptions::default();
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::PhpServer,
+        &default_opts,
+        &php_srv_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::TypescriptFetch,
+            &default_opts,
+            &ts_src,
+        )
+    })
+    .and_then(|_| compile_ts_to_cjs(&ts_src, &ts_dist, tsc))
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::PythonHttpx,
+            &default_opts,
+            &py_httpx_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen/compile setup failed: {e}"),
+        };
+    }
+
+    let php_entry = r#"<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/lib/autoload.php';
+
+use OpenAPI\Server\Api\PetApiController;
+use OpenAPI\Server\Api\PetApiHandlerInterface;
+use OpenAPI\Server\Api\StoreApiController;
+use OpenAPI\Server\Api\StoreApiHandlerInterface;
+use OpenAPI\Server\ApiServerException;
+use OpenAPI\Server\Model\NewPet;
+use OpenAPI\Server\Model\Order;
+use OpenAPI\Server\Model\Pet;
+use OpenAPI\Server\Model\PetStatus;
+use OpenAPI\Server\Model\PetStatusUpdate;
+use OpenAPI\Server\Router;
+use OpenAPI\Server\ServerRequest;
+use OpenAPI\Server\ServerResponse;
+
+final class FileBackedPetstore implements PetApiHandlerInterface, StoreApiHandlerInterface
+{
+    public function __construct(private readonly string $stateFile) {}
+
+    /** @return array{nextPetId: int, nextOrderId: int, pets: array<string, array<string, mixed>>, orders: array<string, array<string, mixed>>} */
+    private function loadState(): array
+    {
+        if (!is_file($this->stateFile)) {
+            return ['nextPetId' => 0, 'nextOrderId' => 0, 'pets' => [], 'orders' => []];
+        }
+        $raw = file_get_contents($this->stateFile);
+        if (!is_string($raw) || $raw === '') {
+            return ['nextPetId' => 0, 'nextOrderId' => 0, 'pets' => [], 'orders' => []];
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            return ['nextPetId' => 0, 'nextOrderId' => 0, 'pets' => [], 'orders' => []];
+        }
+        return [
+            'nextPetId' => (int) ($decoded['nextPetId'] ?? 0),
+            'nextOrderId' => (int) ($decoded['nextOrderId'] ?? 0),
+            'pets' => is_array($decoded['pets'] ?? null) ? $decoded['pets'] : [],
+            'orders' => is_array($decoded['orders'] ?? null) ? $decoded['orders'] : [],
+        ];
+    }
+
+    /** @param array{nextPetId: int, nextOrderId: int, pets: array<string, array<string, mixed>>, orders: array<string, array<string, mixed>>} $state */
+    private function saveState(array $state): void
+    {
+        file_put_contents($this->stateFile, json_encode($state), LOCK_EX);
+    }
+
+    public function listPets(?int $limit, ?array $status, ?string $x_request_id, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        ksort($state['pets'], SORT_NUMERIC);
+        $allowed = null;
+        if ($status !== null && $status !== []) {
+            $allowed = array_map(
+                static fn (mixed $s): string => $s instanceof PetStatus ? $s->value : (string) $s,
+                $status,
+            );
+        }
+        $out = [];
+        foreach ($state['pets'] as $row) {
+            $pet = Pet::fromArray($row);
+            if ($allowed !== null) {
+                $st = $pet->status?->value;
+                if ($st === null || !in_array($st, $allowed, true)) {
+                    continue;
+                }
+            }
+            $out[] = $pet;
+        }
+        if ($limit !== null && $limit < count($out)) {
+            $out = array_slice($out, 0, max(0, $limit));
+        }
+        return ServerResponse::ok($out);
+    }
+
+    public function createPet(NewPet $new_pet, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $id = ++$state['nextPetId'];
+        $pet = new Pet(
+            id: $id,
+            name: $new_pet->name,
+            photo_urls: $new_pet->photo_urls ?? [],
+            category: $new_pet->category,
+            tags: $new_pet->tags,
+            status: $new_pet->status ?? PetStatus::AVAILABLE,
+        );
+        $state['pets'][(string) $id] = $pet->toArray();
+        $this->saveState($state);
+        return ServerResponse::created($pet);
+    }
+
+    public function getPetById(int $pet_id, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $key = (string) $pet_id;
+        if (!isset($state['pets'][$key])) {
+            throw ApiServerException::notFound("pet {$pet_id} not found");
+        }
+        return ServerResponse::ok(Pet::fromArray($state['pets'][$key]));
+    }
+
+    public function replacePet(int $pet_id, NewPet $new_pet, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $key = (string) $pet_id;
+        if (!isset($state['pets'][$key])) {
+            throw ApiServerException::notFound("pet {$pet_id} not found");
+        }
+        $pet = new Pet(
+            id: $pet_id,
+            name: $new_pet->name,
+            photo_urls: $new_pet->photo_urls ?? [],
+            category: $new_pet->category,
+            tags: $new_pet->tags,
+            status: $new_pet->status ?? PetStatus::AVAILABLE,
+        );
+        $state['pets'][$key] = $pet->toArray();
+        $this->saveState($state);
+        return ServerResponse::ok($pet);
+    }
+
+    public function updatePetStatus(int $pet_id, string $if_match, PetStatusUpdate $pet_status_update, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $key = (string) $pet_id;
+        if (!isset($state['pets'][$key])) {
+            throw ApiServerException::notFound("pet {$pet_id} not found");
+        }
+        $existing = Pet::fromArray($state['pets'][$key]);
+        $updated = new Pet(
+            id: $existing->id,
+            name: $existing->name,
+            photo_urls: $existing->photo_urls,
+            category: $existing->category,
+            tags: $existing->tags,
+            status: $pet_status_update->status,
+            birth_date: $existing->birth_date,
+            weight_kg: $existing->weight_kg,
+        );
+        $state['pets'][$key] = $updated->toArray();
+        $this->saveState($state);
+        return ServerResponse::ok($updated);
+    }
+
+    public function deletePet(int $pet_id, ?bool $hard, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $key = (string) $pet_id;
+        if (!isset($state['pets'][$key])) {
+            throw ApiServerException::notFound("pet {$pet_id} not found");
+        }
+        unset($state['pets'][$key]);
+        $this->saveState($state);
+        return ServerResponse::noContent();
+    }
+
+    public function getInventory(ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $counts = [];
+        foreach ($state['pets'] as $row) {
+            $pet = Pet::fromArray($row);
+            if ($pet->status !== null) {
+                $k = $pet->status->value;
+                $counts[$k] = ($counts[$k] ?? 0) + 1;
+            }
+        }
+        return ServerResponse::ok($counts);
+    }
+
+    public function placeOrder(Order $order, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $id = ($order->id !== null && $order->id !== 0) ? $order->id : ++$state['nextOrderId'];
+        $saved = new Order(
+            pet_id: $order->pet_id,
+            quantity: $order->quantity,
+            id: $id,
+            ship_date: $order->ship_date,
+            status: $order->status,
+            complete: $order->complete ?? true,
+        );
+        $state['orders'][(string) $id] = $saved->toArray();
+        $this->saveState($state);
+        return ServerResponse::ok($saved);
+    }
+}
+
+$stateFile = getenv('PETSTORE_STATE_FILE');
+if (!is_string($stateFile) || $stateFile === '') {
+    $stateFile = sys_get_temp_dir() . '/oapi_php_server_state.json';
+}
+
+$impl = new FileBackedPetstore($stateFile);
+$router = new Router(basePath: '');
+(new PetApiController($impl))->register($router);
+(new StoreApiController($impl))->register($router);
+$router->handleGlobals();
+"#;
+
+    let entry_path = php_srv_dir.join("server_entry.php");
+    if let Err(e) = fs::write(&entry_path, php_entry) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write PHP server entry script: {e}"),
+        };
+    }
+
+    // Reserve an ephemeral loopback port for `php -S 127.0.0.1:<port>`
+    let port = match TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()) {
+        Ok(addr) => addr.port(),
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to pick ephemeral port: {e}"),
+            };
+        }
+    };
+
+    let state_file = format!(
+        "/tmp/oapi_php_srv_state_{}_{}.json",
+        std::process::id(),
+        port
+    );
+    let _ = fs::remove_file(&state_file);
+    let docker_container_name = format!("oapi-php-srv-interop-{}-{}", std::process::id(), port);
+    let bind_addr = format!("127.0.0.1:{port}");
+
+    let mut child = if local_php {
+        match Command::new("php")
+            .args(["-S", &bind_addr])
+            .arg(&entry_path)
+            .env("PETSTORE_STATE_FILE", &state_file)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RuntimeTestResult {
+                    suite,
+                    target: target_label,
+                    passed: false,
+                    requests_verified: 0,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    detail: format!("failed to spawn local php -S server: {e}"),
+                };
+            }
+        }
+    } else {
+        let img = docker_php_img.unwrap_or("php:8.3-cli-alpine");
+        let abs_dir = fs::canonicalize(&php_srv_dir).unwrap_or_else(|_| php_srv_dir.clone());
+        match Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--name",
+                &docker_container_name,
+                "--network",
+                "host",
+                "-e",
+                &format!("PETSTORE_STATE_FILE={state_file}"),
+                "-v",
+                &format!("{}:/work:ro", abs_dir.display()),
+                img,
+                "php",
+                "-S",
+                &bind_addr,
+                "/work/server_entry.php",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RuntimeTestResult {
+                    suite,
+                    target: target_label,
+                    passed: false,
+                    requests_verified: 0,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    detail: format!("failed to spawn docker php -S server: {e}"),
+                };
+            }
+        }
+    };
+
+    let stop_server = |child: &mut std::process::Child| {
+        if !local_php {
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &docker_container_name])
+                .output();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(&state_file);
+    };
+
+    // Wait until PHP built-in HTTP server is accepting TCP connections on 127.0.0.1:<port>
+    let mut ready = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = child.try_wait() {
+            let mut err_buf = String::new();
+            if let Some(mut se) = child.stderr.take() {
+                let _ = se.read_to_string(&mut err_buf);
+            }
+            stop_server(&mut child);
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("php -S exited early ({status}): {}", err_buf.trim()),
+            };
+        }
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+
+    if !ready {
+        stop_server(&mut child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("php -S did not listen on 127.0.0.1:{port} within 10s"),
+        };
+    }
+
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    // Client 1: Generated TypeScript-fetch client hitting LIVE PHP 8.3 server (6 requests)
+    let ts_driver = r#"
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const baseUrl = process.argv[2];
+const tsDist = path.resolve(process.argv[3]);
+const sdk = require(path.join(tsDist, 'index.js'));
+
+(async () => {
+  const cfg = new sdk.Configuration({ basePath: baseUrl });
+  const petApi = new sdk.PetApi(cfg);
+  const storeApi = new sdk.StoreApi(cfg);
+
+  // 1. POST /pets
+  const created = await petApi.createPet({
+    newPet: {
+      name: 'ElePHPant',
+      photoUrls: ['https://img.example.com/elephpant.png'],
+      status: sdk.PetStatus.Available,
+      category: { id: 8, name: 'Pachyderms' },
+    },
+  });
+  assert.equal(created.id, 1);
+  assert.equal(created.name, 'ElePHPant');
+  assert.equal(created.status, sdk.PetStatus.Available);
+
+  // 2. GET /pets?limit=10 + X-Request-ID header
+  const listed = await petApi.listPets({
+    limit: 10,
+    xRequestID: '12345678-1234-1234-1234-1234567890ab',
+  });
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].name, 'ElePHPant');
+
+  // 3. GET /pets/1
+  const fetched = await petApi.getPetById({ petId: 1 });
+  assert.equal(fetched.id, 1);
+  assert.equal(fetched.category.name, 'Pachyderms');
+
+  // 4. PATCH /pets/1 with If-Match header
+  const patched = await petApi.updatePetStatus({
+    petId: 1,
+    ifMatch: 'etag-php-1',
+    petStatusUpdate: { status: sdk.PetStatus.Pending, reason: 'php-check' },
+  });
+  assert.equal(patched.status, sdk.PetStatus.Pending);
+
+  // 5. POST /store/orders
+  const order = await storeApi.placeOrder({
+    order: { petId: 1, quantity: 4, complete: true },
+  });
+  assert.equal(order.id, 1);
+  assert.equal(order.petId, 1);
+  assert.equal(order.quantity, 4);
+
+  // 6. GET /store/inventory
+  const inv = await storeApi.getInventory();
+  assert.equal(inv.pending, 1);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"#;
+    let ts_driver_path = base_dir.join("ts_php_srv_driver.cjs");
+    let _ = fs::write(&ts_driver_path, ts_driver);
+
+    let ts_out = Command::new("node")
+        .arg(&ts_driver_path)
+        .arg(&base_url)
+        .arg(&ts_dist)
+        .output();
+
+    if let Err(e) = ts_out
+        .map_err(|e| format!("failed to run node ts client against php-server: {e}"))
+        .and_then(|o| {
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "ts-fetch <-> php-server failed: {}",
+                    String::from_utf8_lossy(&o.stderr).trim()
+                ))
+            }
+        })
+    {
+        stop_server(&mut child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: e,
+        };
+    }
+
+    // Client 2: Generated async `python-httpx` client hitting the EXACT SAME live PHP 8.3 server (6 requests)
+    let py_driver = r#"
+import asyncio
+import sys
+
+base_url = sys.argv[1]
+py_root = sys.argv[2]
+sys.path.insert(0, py_root)
+
+from openapi_client import AsyncApiClient, ApiException, Configuration, PetApi
+from openapi_client.models.new_pet import NewPet
+from openapi_client.models.pet_status import PetStatus
+
+async def main() -> None:
+    async with AsyncApiClient(Configuration(host=base_url)) as client:
+        pet_api = PetApi(client)
+
+        # 7. Read pet #1 created & patched by TypeScript client
+        ele = await pet_api.get_pet_by_id(pet_id=1)
+        assert ele.id == 1 and ele.name == "ElePHPant"
+        assert ele.status == PetStatus.PENDING
+
+        # 8. Create pet #2 from async python-httpx client
+        duck = await pet_api.create_pet(
+            new_pet=NewPet(
+                name="PyDuck",
+                photo_urls=["https://img.example.com/pyduck.png"],
+                status=PetStatus.AVAILABLE,
+            )
+        )
+        assert duck.id == 2 and duck.name == "PyDuck"
+
+        # 9. Repeated query params ?status=available&status=pending return BOTH pets
+        both = await pet_api.list_pets(
+            status=[PetStatus.AVAILABLE, PetStatus.PENDING],
+            x_request_id="99999999-8888-7777-6666-555555555555",
+        )
+        assert len(both) == 2
+
+        # 10. PUT /pets/2 replace_pet
+        replaced = await pet_api.replace_pet(
+            pet_id=2,
+            new_pet=NewPet(
+                name="PyDuck Prime",
+                photo_urls=["https://img.example.com/pyduck2.png"],
+                status=PetStatus.SOLD,
+            ),
+        )
+        assert replaced.name == "PyDuck Prime" and replaced.status == PetStatus.SOLD
+
+        # 11. DELETE /pets/2?hard=true -> 204
+        await pet_api.delete_pet(pet_id=2, hard=True)
+
+        # 12. GET /pets/2 -> 404 JSON error
+        got_404 = False
+        try:
+            await pet_api.get_pet_by_id(pet_id=2)
+        except ApiException as exc:
+            assert exc.status == 404, f"expected 404, got {exc.status}"
+            got_404 = True
+        assert got_404, "expected 404 after deleting pet #2"
+
+asyncio.run(main())
+"#;
+    let py_driver_path = base_dir.join("py_httpx_php_srv_driver.py");
+    let _ = fs::write(&py_driver_path, py_driver);
+
+    let py_out = Command::new("python3")
+        .arg(&py_driver_path)
+        .arg(&base_url)
+        .arg(&py_httpx_dir)
+        .output();
+
+    stop_server(&mut child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match py_out {
+        Ok(o) if o.status.success() => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: 12,
+            elapsed_ms,
+            detail: "12 live cross-language requests verified: generated PHP 8.3 php-server (`php -S`) <-> generated typescript-fetch + async python-httpx clients (shared state, repeated query params, POST/GET/PATCH/PUT/DELETE/404)".to_string(),
+        },
+        Ok(o) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 6,
+            elapsed_ms,
+            detail: format!(
+                "python-httpx <-> php-server failed: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 6,
+            elapsed_ms,
+            detail: format!("failed to run python-httpx client against php-server: {e}"),
+        },
     }
 }

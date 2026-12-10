@@ -192,31 +192,47 @@ pub(crate) struct Ts<'a> {
     pub(crate) ir: &'a Ir,
     pub(crate) runtime_module: &'static str,
     pub(crate) kebab_filenames: bool,
+    pub(crate) include_read_only_in_to_json: bool,
     pub(crate) names: BTreeMap<String, String>,
     /// inline enum name → (owner TS model name, enum)
     pub(crate) enum_owner: BTreeMap<String, (String, InlineEnum)>,
 }
 
-enum Slot<'a> {
+pub(crate) enum Slot<'a> {
     Param(&'a Parameter),
     Body,
     Form(&'a FormField),
 }
 
-struct TsParam<'a> {
-    name: String,
-    required: bool,
-    ty: TypeRef,
-    slot: Slot<'a>,
-    description: Option<String>,
+pub(crate) struct TsParam<'a> {
+    pub(crate) name: String,
+    pub(crate) required: bool,
+    pub(crate) ty: TypeRef,
+    pub(crate) slot: Slot<'a>,
+    pub(crate) description: Option<String>,
 }
 
 impl<'a> Ts<'a> {
     pub(crate) fn new(ir: &'a Ir, runtime_module: &'static str, kebab_filenames: bool) -> Self {
-        let mut used = BTreeSet::new();
+        Self::new_with_options(ir, runtime_module, kebab_filenames, false, &[])
+    }
+
+    pub(crate) fn new_with_options(
+        ir: &'a Ir,
+        runtime_module: &'static str,
+        kebab_filenames: bool,
+        include_read_only_in_to_json: bool,
+        extra_reserved: &[&str],
+    ) -> Self {
+        let mut used: BTreeSet<String> = extra_reserved.iter().map(|s| (*s).to_string()).collect();
         let mut names = BTreeMap::new();
         for n in ir.models.keys() {
-            let sym = dedupe(&model_symbol(n), &mut used);
+            let base = if extra_reserved.contains(&n.as_str()) {
+                format!("Model{n}")
+            } else {
+                model_symbol(n)
+            };
+            let sym = dedupe(&base, &mut used);
             names.insert(n.clone(), sym);
         }
         let enum_owner = model_inline_enums(ir)
@@ -230,6 +246,7 @@ impl<'a> Ts<'a> {
             ir,
             runtime_module,
             kebab_filenames,
+            include_read_only_in_to_json,
             names,
             enum_owner,
         }
@@ -776,7 +793,7 @@ impl<'a> Ts<'a> {
             c.line("...value,");
         }
         for (name, p) in &props {
-            if p.read_only {
+            if p.read_only && !self.include_read_only_in_to_json {
                 continue;
             }
             let src = format!("value[{}]", ts_string(name));
@@ -1098,7 +1115,7 @@ impl<'a> Ts<'a> {
         out
     }
 
-    fn op_params(&self, op: &'a Operation) -> Vec<TsParam<'a>> {
+    pub(crate) fn op_params(&self, op: &'a Operation) -> Vec<TsParam<'a>> {
         let mut used = BTreeSet::new();
         let mut out = Vec::new();
         for p in &op.params {

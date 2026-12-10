@@ -349,9 +349,49 @@ const AMBIENT_ZOD_DTS: &str = r#"declare module 'zod' {
 }
 "#;
 
+const AMBIENT_NODE_HTTP_DTS: &str = r#"declare module 'node:http' {
+    export interface IncomingHttpHeaders {
+        [header: string]: string | string[] | undefined;
+    }
+    export interface IncomingMessage {
+        method?: string;
+        url?: string;
+        headers: IncomingHttpHeaders;
+        on(event: 'data', listener: (chunk: Uint8Array | string) => void): this;
+        on(event: 'end', listener: () => void): this;
+        on(event: 'error', listener: (err: Error) => void): this;
+        on(event: string, listener: (...args: any[]) => void): this;
+    }
+    export interface ServerResponse {
+        writeHead(statusCode: number, headers?: Record<string, string | string[] | number>): this;
+        end(chunk?: Uint8Array | string, cb?: () => void): this;
+    }
+    export interface AddressInfo {
+        address: string;
+        family: string;
+        port: number;
+    }
+    export interface Server {
+        listen(port?: number, hostname?: string, listeningListener?: () => void): this;
+        address(): AddressInfo | string | null;
+        close(callback?: (err?: Error) => void): this;
+    }
+    export function createServer(
+        requestListener?: (req: IncomingMessage, res: ServerResponse) => void,
+    ): Server;
+}
+"#;
+
 fn check_typescript_zod(dir: &Path, tsc_bin: &Path) -> Result<(), String> {
     // Provide offline ambient `zod` type defs for strict verification without network fetches.
     fs::write(dir.join("__ambient_zod.d.ts"), AMBIENT_ZOD_DTS).map_err(|e| e.to_string())?;
+    check_typescript(dir, tsc_bin)
+}
+
+fn check_typescript_node_server(dir: &Path, tsc_bin: &Path) -> Result<(), String> {
+    // Provide offline ambient `node:http` type defs so strict verification needs zero network/npm.
+    fs::write(dir.join("__ambient_node_http.d.ts"), AMBIENT_NODE_HTTP_DTS)
+        .map_err(|e| e.to_string())?;
     check_typescript(dir, tsc_bin)
 }
 
@@ -987,70 +1027,36 @@ fn check_php_local(dir: &Path) -> Result<(), String> {
 
 fn check_php_batch_docker(
     tmp_root: &Path,
-    case_ids: &[String],
+    entries: &[(String, String)],
     image: &str,
-) -> BTreeMap<String, Result<(), String>> {
+) -> BTreeMap<(String, String), Result<(), String>> {
     let mut results = BTreeMap::new();
     let abs_root = match fs::canonicalize(tmp_root) {
         Ok(p) => p,
         Err(e) => {
-            for id in case_ids {
-                results.insert(id.clone(), Err(format!("canonicalize failed: {e}")));
+            for entry in entries {
+                results.insert(entry.clone(), Err(format!("canonicalize failed: {e}")));
             }
             return results;
         }
     };
     let script = r#"
-php -r '
-foreach (array_slice($argv, 1) as $d) {
-    $dir = "/work/" . $d . "/php/lib";
-    if (!is_dir($dir)) {
-        echo "===FAIL:$d===\nERR:$d: missing lib dir\n";
-        continue;
-    }
-    $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir));
-    $files = [];
-    foreach ($it as $f) {
-        if ($f->isFile() && $f->getExtension() === "php") {
-            $files[] = $f->getPathname();
-        }
-    }
-    sort($files);
-    if (empty($files)) {
-        echo "===FAIL:$d===\nERR:$d: no php files\n";
-        continue;
-    }
-    $ok = true;
-    $err = "";
-    foreach ($files as $path) {
-        try {
-            token_get_all(file_get_contents($path), TOKEN_PARSE);
-        } catch (ParseError $e) {
-            $ok = false;
-            $err = basename($path) . ":" . $e->getLine() . " " . $e->getMessage();
-            break;
-        }
-    }
-    if ($ok) {
-        // Also execute `php -l` on ApiClient.php as a cross-check
-        $sample = $dir . "/ApiClient.php";
-        if (is_file($sample)) {
-            $out = [];
-            $rc = 0;
-            exec("php -l " . escapeshellarg($sample) . " 2>&1", $out, $rc);
-            if ($rc !== 0) {
-                $ok = false;
-                $err = implode(" ", $out);
-            }
-        }
-    }
-    if ($ok) {
-        echo "===OK:$d===\n";
-    } else {
-        echo "===FAIL:$d===\nERR:$d: $err\n";
-    }
-}
-' "$@"
+for key in "$@"; do
+  id="${key%%::*}"
+  tgt="${key#*::}"
+  dir="/work/$id/$tgt"
+  if [ ! -d "$dir" ] || [ -z "$(find "$dir" -name '*.php' -print -quit)" ]; then
+    echo "===FAIL:$key==="
+    echo "ERR:$key: no php files"
+    continue
+  fi
+  if out=$(find "$dir" -name '*.php' | sort | xargs php -l 2>&1); then
+    echo "===OK:$key==="
+  else
+    echo "===FAIL:$key==="
+    printf '%s\n' "$out" | grep -v '^No syntax errors detected' | head -n 12 | sed "s/^/ERR:$key: /"
+  fi
+done
 "#;
     let mut cmd = Command::new("docker");
     cmd.args([
@@ -1066,8 +1072,8 @@ foreach (array_slice($argv, 1) as $d) {
         script,
         "--",
     ]);
-    for id in case_ids {
-        cmd.arg(id);
+    for (id, tgt) in entries {
+        cmd.arg(format!("{id}::{tgt}"));
     }
     match cmd.output() {
         Ok(out) => {
@@ -1075,34 +1081,35 @@ foreach (array_slice($argv, 1) as $d) {
             let mut ok_set = BTreeSet::new();
             let mut errs: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for line in stdout.lines() {
-                if let Some(id) = line
+                if let Some(key) = line
                     .strip_prefix("===OK:")
                     .and_then(|s| s.strip_suffix("==="))
                 {
-                    ok_set.insert(id.to_string());
+                    ok_set.insert(key.to_string());
                 } else if let Some(rest) = line.strip_prefix("ERR:") {
-                    if let Some((id, msg)) = rest.split_once(": ") {
-                        errs.entry(id.to_string())
+                    if let Some((key, msg)) = rest.split_once(": ") {
+                        errs.entry(key.to_string())
                             .or_default()
                             .push(msg.to_string());
                     }
                 }
             }
-            for id in case_ids {
-                if ok_set.contains(id) {
-                    results.insert(id.clone(), Ok(()));
+            for entry in entries {
+                let key = format!("{}::{}", entry.0, entry.1);
+                if ok_set.contains(&key) {
+                    results.insert(entry.clone(), Ok(()));
                 } else {
                     let snippet = errs
-                        .get(id)
+                        .get(&key)
                         .map(|lines| lines.join(" | "))
                         .unwrap_or_else(|| "php -l failed".to_string());
-                    results.insert(id.clone(), Err(snippet));
+                    results.insert(entry.clone(), Err(snippet));
                 }
             }
         }
         Err(e) => {
-            for id in case_ids {
-                results.insert(id.clone(), Err(format!("docker php -l failed: {e}")));
+            for entry in entries {
+                results.insert(entry.clone(), Err(format!("docker php -l failed: {e}")));
             }
         }
     }
@@ -1692,7 +1699,8 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
         Target::TypescriptFetch
         | Target::TypescriptAxios
         | Target::TypescriptTanstackQuery
-        | Target::TypescriptZod => {
+        | Target::TypescriptZod
+        | Target::TypescriptNodeServer => {
             if let Ok(rd) = fs::read_dir(out_dir.join("models")) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -1917,7 +1925,7 @@ fn extract_surface_from_dir(out_dir: &Path, target: Target) -> ExtractedSurface 
                 }
             }
         }
-        Target::Php => {
+        Target::Php | Target::PhpServer => {
             if let Ok(rd) = fs::read_dir(out_dir.join("lib/Model")) {
                 for e in rd.flatten() {
                     if let Some(name) = e.file_name().to_str() {
@@ -2164,7 +2172,7 @@ fn render_parity_md(report: &ParityReport) -> String {
     md.push_str(&format!("# Parity Scoreboard — {}\n\n", report.repo));
     md.push_str(&format!("Upstream target: `{}`\n\n", report.upstream));
     md.push_str(&format!(
-        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-server`, `php`)\n\n",
+        "**Corpus Matrix Score:** `{}/{}` cells ({:.1}%) — `{}/{}` fixtures passing across all {} targets (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-server`, `php`, `php-server`)\n\n",
         report.passed_cells,
         report.total_cells,
         report.pass_rate_pct,
@@ -2174,11 +2182,11 @@ fn render_parity_md(report: &ParityReport) -> String {
     ));
     md.push_str("### Compiler & Runtime Verification Gates\n\n");
     md.push_str(&format!(
-        "- **TypeScript (`typescript-fetch` + `typescript-axios` + `typescript-tanstack-query` + `typescript-zod`, `tsc --noEmit --strict`):** {}\n",
+        "- **TypeScript (`typescript-fetch` + `typescript-axios` + `typescript-tanstack-query` + `typescript-zod` + `typescript-node-server`, `tsc --noEmit --strict`):** {}\n",
         report.tsc_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
-        "- **Node.js (live mock HTTP, client<->server & built-in OpenAPI mock runtime execution):** {}\n",
+        "- **Node.js (live mock HTTP, `typescript-node-server` live HTTP server, client<->server & built-in OpenAPI mock runtime execution):** {}\n",
         report.node_version.as_deref().unwrap_or("unavailable")
     ));
     md.push_str(&format!(
@@ -2193,17 +2201,20 @@ fn render_parity_md(report: &ParityReport) -> String {
         "- **Java 21 (`java` + `java-server`, JDK 21 `HttpClient` + `HttpServer`):** {}\n",
         report.java_check_mode
     ));
-    md.push_str(&format!("- **PHP 8.2+:** {}\n", report.php_check_mode));
+    md.push_str(&format!(
+        "- **PHP 8.3 (`php` + `php-server`, `php -l` + live `php -S` HTTP server):** {}\n",
+        report.php_check_mode
+    ));
     md.push_str(&format!(
         "- **Rust (`rust` + `rust-axum`, `cargo check --workspace --offline`, `RUSTFLAGS=\"-D warnings\"`, `#![forbid(unsafe_code)]`):** {}\n\n",
         report.rustc_version.as_deref().unwrap_or("unavailable")
     ));
 
     md.push_str(
-        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `python` | `python-httpx` | `go` | `go-server` | `rust` | `rust-axum` | `python-fastapi` | `java` | `java-server` | `php` |\n",
+        "| # | Fixture | Category | Models | Ops | `typescript-fetch` | `typescript-axios` | `typescript-tanstack-query` | `typescript-zod` | `typescript-node-server` | `python` | `python-httpx` | `go` | `go-server` | `rust` | `rust-axum` | `python-fastapi` | `java` | `java-server` | `php` | `php-server` |\n",
     );
     md.push_str(
-        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
+        "|---|---|---|---:|---:|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n",
     );
     for (idx, c) in report.cases.iter().enumerate() {
         let cell = |name: &str| -> String {
@@ -2220,7 +2231,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             }
         };
         md.push_str(&format!(
-            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |\n",
             idx + 1,
             c.id,
             c.category,
@@ -2230,6 +2241,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("typescript-axios"),
             cell("typescript-tanstack-query"),
             cell("typescript-zod"),
+            cell("typescript-node-server"),
             cell("python"),
             cell("python-httpx"),
             cell("go"),
@@ -2240,6 +2252,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             cell("java"),
             cell("java-server"),
             cell("php"),
+            cell("php-server"),
         ));
     }
 
@@ -2249,7 +2262,7 @@ fn render_parity_md(report: &ParityReport) -> String {
             report.runtime_tests.iter().filter(|r| r.passed).count(),
             report.runtime_tests.len(),
         ));
-        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `python-httpx` async, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), AND `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`) server binaries are driven end-to-end by generated cross-language clients, **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
+        md.push_str("All primary generated client targets (`typescript-fetch`, `typescript-axios`, `python`, `python-httpx` async, `go`, `rust`) are compiled and executed against an in-process Rust `TcpListener` mock HTTP server, live generated `rust-axum`, `go-server` (Go 1.22+ `net/http`), `java-server` (JDK 21 `com.sun.net.httpserver.HttpServer`), `typescript-node-server` (zero-dependency Node `node:http`), AND `php-server` (PHP 8.3 built-in HTTP server) servers are driven end-to-end by generated cross-language clients, **and** the built-in `openapi-generator-rs mock` server (Petstore + Billing) is driven end-to-end by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs.\n\n");
         md.push_str("| Target | Suite | Verdict | Requests Verified | Elapsed (ms) | Detail |\n");
         md.push_str("|---|---|---|---:|---:|---|\n");
         for rt in &report.runtime_tests {
@@ -2431,7 +2444,7 @@ fn run_verify(
     let mut cases = Vec::new();
     let mut go_entries: Vec<(String, String)> = Vec::new();
     let mut java_entries: Vec<(String, String)> = Vec::new();
-    let mut php_case_ids = Vec::new();
+    let mut php_entries: Vec<(String, String)> = Vec::new();
     let mut rust_crate_entries: Vec<(String, String, String)> = Vec::new();
 
     for c in &manifest.cases {
@@ -2513,6 +2526,17 @@ fn run_verify(
                         "tsc not found (install in oracle/node_modules or PATH)".to_string(),
                     ),
                 },
+                Target::TypescriptNodeServer => match tsc_bin.as_deref() {
+                    Some(bin) => match check_typescript_node_server(&out_dir, bin) {
+                        Ok(()) => (true, "tsc ✓".to_string(), "ok".to_string()),
+                        Err(e) => (false, "tsc ✗".to_string(), e),
+                    },
+                    None => (
+                        false,
+                        "tsc missing".to_string(),
+                        "tsc not found (install in oracle/node_modules or PATH)".to_string(),
+                    ),
+                },
                 Target::Python => match check_python(&out_dir, &ir) {
                     Ok(()) => (
                         true,
@@ -2569,7 +2593,7 @@ fn run_verify(
                         }
                     }
                 }
-                Target::Php => {
+                Target::Php | Target::PhpServer => {
                     if local_php {
                         match check_php_local(&out_dir) {
                             Ok(()) => (true, "php -l ✓".to_string(), "ok".to_string()),
@@ -2578,7 +2602,7 @@ fn run_verify(
                     } else {
                         match check_php_structural(&out_dir) {
                             Ok(()) => {
-                                php_case_ids.push(c.id.clone());
+                                php_entries.push((c.id.clone(), target.name().to_string()));
                                 (true, "php structural ✓".to_string(), "ok".to_string())
                             }
                             Err(e) => (false, "php ✗".to_string(), e),
@@ -2714,27 +2738,31 @@ fn run_verify(
         }
     }
 
-    // Batch Docker PHP 8.3 `php -l` check across all fixtures when local `php` is absent.
+    // Batch Docker PHP 8.3 `php -l` check across all fixtures (both `php` + `php-server`) when local `php` is absent.
     if !local_php {
         if let Some(ref img) = docker_php_img {
-            if !php_case_ids.is_empty() {
+            if !php_entries.is_empty() {
                 println!(
-                    "Running batch `php -l` across {} PHP 8.2+ SDKs via Docker ({img})...",
-                    php_case_ids.len()
+                    "Running batch `php -l` across {} PHP 8.3 packages (php + php-server) via Docker ({img})...",
+                    php_entries.len()
                 );
-                let docker_php = check_php_batch_docker(&tmp_root, &php_case_ids, img);
+                let docker_php = check_php_batch_docker(&tmp_root, &php_entries, img);
                 for case in &mut cases {
-                    if let Some(p_res) = case.targets.iter_mut().find(|t| t.target == "php") {
-                        if let Some(verdict) = docker_php.get(&case.id) {
-                            match verdict {
-                                Ok(()) => {
-                                    p_res.compiler_check = "php -l ✓".to_string();
-                                    p_res.detail = "ok".to_string();
-                                }
-                                Err(e) => {
-                                    p_res.passed = false;
-                                    p_res.compiler_check = "php -l ✗".to_string();
-                                    p_res.detail = e.clone();
+                    for tgt in ["php", "php-server"] {
+                        if let Some(p_res) = case.targets.iter_mut().find(|t| t.target == tgt) {
+                            if let Some(verdict) =
+                                docker_php.get(&(case.id.clone(), tgt.to_string()))
+                            {
+                                match verdict {
+                                    Ok(()) => {
+                                        p_res.compiler_check = "php -l ✓".to_string();
+                                        p_res.detail = "ok".to_string();
+                                    }
+                                    Err(e) => {
+                                        p_res.passed = false;
+                                        p_res.compiler_check = "php -l ✗".to_string();
+                                        p_res.detail = e.clone();
+                                    }
                                 }
                             }
                         }
@@ -2783,13 +2811,15 @@ fn run_verify(
     let runtime_tests = if skip_runtime {
         Vec::new()
     } else {
-        println!("Running live runtime contract & client<->server interop tests (TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go)...");
+        println!("Running live runtime contract & client<->server interop tests (11 suites: TS-fetch, TS-axios, Python+python-httpx, Go, Rust, rust-axum<->TS+Python, mock<->SDKs, go-server<->TS+Python, java-server<->TS+Python-httpx+Go, typescript-node-server<->Python-httpx+Go+Rust, php-server<->TS+Python-httpx)...");
         let res = run_runtime_contract_suite(
             tsc_bin.as_deref(),
             local_go,
             docker_go_img.as_deref(),
             local_javac,
             docker_java_img.as_deref(),
+            local_php,
+            docker_php_img.as_deref(),
         );
         for rt in &res {
             println!(
@@ -2823,14 +2853,17 @@ fn run_verify(
         for (fid, rel) in live_targets {
             for target in Target::ALL {
                 // Native openapi-generator-rs targets (`typescript-tanstack-query`, `typescript-zod`,
-                // `python-httpx`, `go-server`, `java-server`) have no 1:1 upstream JVM generator surface match.
+                // `typescript-node-server`, `python-httpx`, `go-server`, `java-server`, `php-server`)
+                // have no 1:1 upstream JVM generator surface match.
                 if matches!(
                     target,
                     Target::TypescriptTanstackQuery
                         | Target::TypescriptZod
+                        | Target::TypescriptNodeServer
                         | Target::PythonHttpx
                         | Target::GoServer
                         | Target::JavaServer
+                        | Target::PhpServer
                 ) {
                     continue;
                 }
@@ -2986,9 +3019,11 @@ fn run_bench(rust_only: bool) -> Result<(), Box<dyn std::error::Error>> {
                     target,
                     Target::TypescriptTanstackQuery
                         | Target::TypescriptZod
+                        | Target::TypescriptNodeServer
                         | Target::PythonHttpx
                         | Target::GoServer
                         | Target::JavaServer
+                        | Target::PhpServer
                 ) {
                     continue;
                 }

@@ -21,6 +21,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
       - name: Install TypeScript compiler for strict verification
         run: |
           mkdir -p oracle
@@ -37,7 +41,7 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Unit, CLI & property tests
         run: cargo test --workspace
-      - name: Parity harness gate (45 fixtures x 14 targets = 630 cells + tsc + py_compile/AST + go build/vet + javac + php -l + cargo check -D warnings + 9/9 live HTTP & client<->server interop)
+      - name: Parity harness gate (50 fixtures x 16 targets = 800 cells + tsc + py_compile/AST + go build/vet + javac + php -l + cargo check -D warnings + 11/11 live HTTP & client<->server interop)
         run: cargo run --locked -p openapi_generator-parity -- verify --strict
       - name: npm wrapper syntax check
         run: node -c npm/bin/openapi-generator-rs.js

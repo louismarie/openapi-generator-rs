@@ -1,0 +1,443 @@
+openapi: 3.0.3
+info:
+  title: Healthcare FHIR-Style Clinical Document API
+  description: Deeply recursive clinical interoperability API with Patient, Encounter, Observation, CodeableConcept, Reference, recursive extensions/hasMember trees, and nullable arrays.
+  version: 4.0.1
+servers:
+  - url: https://fhir.clinical.example.com/r4
+security:
+  - bearerAuth: []
+tags:
+  - name: patients
+  - name: encounters
+  - name: observations
+paths:
+  /Patient:
+    get:
+      tags: [patients]
+      operationId: searchPatients
+      parameters:
+        - name: family
+          in: query
+          schema:
+            type: string
+        - name: active
+          in: query
+          schema:
+            type: boolean
+        - name: _count
+          in: query
+          schema:
+            type: integer
+            format: int32
+      responses:
+        '200':
+          description: Patient search bundle
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClinicalBundle'
+    post:
+      tags: [patients]
+      operationId: createPatient
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Patient'
+      responses:
+        '201':
+          description: Created patient resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Patient'
+  /Patient/{patientId}:
+    get:
+      tags: [patients]
+      operationId: getPatient
+      parameters:
+        - name: patientId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Patient resource
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Patient'
+  /Encounter:
+    get:
+      tags: [encounters]
+      operationId: listEncounters
+      parameters:
+        - name: subject
+          in: query
+          schema:
+            type: string
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/EncounterStatus'
+      responses:
+        '200':
+          description: Encounter list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Encounter'
+    post:
+      tags: [encounters]
+      operationId: createEncounter
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Encounter'
+      responses:
+        '201':
+          description: Created encounter
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Encounter'
+  /Observation:
+    get:
+      tags: [observations]
+      operationId: listObservations
+      parameters:
+        - name: patient
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: code
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Observations for patient
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Observation'
+    post:
+      tags: [observations]
+      operationId: createObservation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Observation'
+      responses:
+        '201':
+          description: Created observation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Observation'
+  /Observation/{observationId}:
+    get:
+      tags: [observations]
+      operationId: getObservation
+      parameters:
+        - name: observationId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Single observation with recursive member observations
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Observation'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  schemas:
+    EncounterStatus:
+      type: string
+      enum: [planned, arrived, triaged, in-progress, onleave, finished, cancelled]
+    ObservationStatus:
+      type: string
+      enum: [registered, preliminary, final, amended, corrected, cancelled]
+    AdministrativeGender:
+      type: string
+      enum: [male, female, other, unknown]
+    Coding:
+      type: object
+      required: [system, code]
+      properties:
+        system:
+          type: string
+        version:
+          type: string
+          nullable: true
+        code:
+          type: string
+        display:
+          type: string
+          nullable: true
+    CodeableConcept:
+      type: object
+      properties:
+        coding:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/Coding'
+        text:
+          type: string
+          nullable: true
+    Identifier:
+      type: object
+      required: [system, value]
+      properties:
+        use:
+          type: string
+          enum: [usual, official, temp, secondary]
+        system:
+          type: string
+        value:
+          type: string
+        period:
+          $ref: '#/components/schemas/Period'
+    Period:
+      type: object
+      properties:
+        start:
+          type: string
+          format: date-time
+          nullable: true
+        end:
+          type: string
+          format: date-time
+          nullable: true
+    Reference:
+      type: object
+      required: [reference]
+      properties:
+        reference:
+          type: string
+        resourceType:
+          type: string
+          nullable: true
+        display:
+          type: string
+          nullable: true
+    Quantity:
+      type: object
+      required: [value, unit]
+      properties:
+        value:
+          type: number
+          format: double
+        unit:
+          type: string
+        system:
+          type: string
+          nullable: true
+        code:
+          type: string
+          nullable: true
+    HumanName:
+      type: object
+      properties:
+        use:
+          type: string
+          enum: [usual, official, temp, nickname, anonymous, old, maiden]
+        family:
+          type: string
+          nullable: true
+        given:
+          type: array
+          nullable: true
+          items:
+            type: string
+    ClinicalExtension:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+        valueString:
+          type: string
+          nullable: true
+        valueCodeableConcept:
+          $ref: '#/components/schemas/CodeableConcept'
+        extension:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ClinicalExtension'
+    DomainResource:
+      type: object
+      required: [resourceType, id]
+      properties:
+        resourceType:
+          type: string
+        id:
+          type: string
+        lastUpdated:
+          type: string
+          format: date-time
+          nullable: true
+        extension:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/ClinicalExtension'
+    Patient:
+      allOf:
+        - $ref: '#/components/schemas/DomainResource'
+        - type: object
+          required: [active, gender]
+          properties:
+            identifier:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/Identifier'
+            active:
+              type: boolean
+            name:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/HumanName'
+            gender:
+              $ref: '#/components/schemas/AdministrativeGender'
+            birthDate:
+              type: string
+              format: date
+              nullable: true
+            generalPractitioner:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/Reference'
+            relatedPatients:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/Patient'
+    Encounter:
+      allOf:
+        - $ref: '#/components/schemas/DomainResource'
+        - type: object
+          required: [status, classCoding, subject]
+          properties:
+            status:
+              $ref: '#/components/schemas/EncounterStatus'
+            classCoding:
+              $ref: '#/components/schemas/Coding'
+            type:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/CodeableConcept'
+            subject:
+              $ref: '#/components/schemas/Reference'
+            period:
+              $ref: '#/components/schemas/Period'
+            reasonCode:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/CodeableConcept'
+            partOf:
+              $ref: '#/components/schemas/Encounter'
+    ObservationComponent:
+      type: object
+      required: [code]
+      properties:
+        code:
+          $ref: '#/components/schemas/CodeableConcept'
+        valueQuantity:
+          $ref: '#/components/schemas/Quantity'
+        valueString:
+          type: string
+          nullable: true
+        interpretation:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/CodeableConcept'
+    Observation:
+      allOf:
+        - $ref: '#/components/schemas/DomainResource'
+        - type: object
+          required: [status, code, subject]
+          properties:
+            status:
+              $ref: '#/components/schemas/ObservationStatus'
+            category:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/CodeableConcept'
+            code:
+              $ref: '#/components/schemas/CodeableConcept'
+            subject:
+              $ref: '#/components/schemas/Reference'
+            encounter:
+              $ref: '#/components/schemas/Reference'
+            effectiveDateTime:
+              type: string
+              format: date-time
+              nullable: true
+            valueQuantity:
+              $ref: '#/components/schemas/Quantity'
+            valueCodeableConcept:
+              $ref: '#/components/schemas/CodeableConcept'
+            components:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/ObservationComponent'
+            hasMember:
+              type: array
+              nullable: true
+              items:
+                $ref: '#/components/schemas/Observation'
+    BundleEntry:
+      type: object
+      required: [fullUrl]
+      properties:
+        fullUrl:
+          type: string
+        patient:
+          $ref: '#/components/schemas/Patient'
+        encounter:
+          $ref: '#/components/schemas/Encounter'
+        observation:
+          $ref: '#/components/schemas/Observation'
+    ClinicalBundle:
+      type: object
+      required: [resourceType, total, entry]
+      properties:
+        resourceType:
+          type: string
+        total:
+          type: integer
+          format: int32
+        entry:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/BundleEntry'

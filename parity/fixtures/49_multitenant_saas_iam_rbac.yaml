@@ -1,0 +1,492 @@
+openapi: 3.0.3
+info:
+  title: Multi-Tenant SaaS IAM & RBAC API
+  description: Enterprise multi-tenant identity, scoped API tokens, role bindings, bulk patch mutations, and immutable audit event streams.
+  version: 1.9.0
+servers:
+  - url: https://iam.saas.example.com/v1
+security:
+  - bearerAuth: []
+  - oauth2Auth: [iam:read, iam:write]
+tags:
+  - name: tokens
+  - name: rbac
+  - name: audit
+paths:
+  /tenants/{tenantId}/tokens:
+    parameters:
+      - $ref: '#/components/parameters/TenantIdPath'
+      - $ref: '#/components/parameters/CorrelationIdHeader'
+    get:
+      tags: [tokens]
+      operationId: listScopedTokens
+      parameters:
+        - name: includeRevoked
+          in: query
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: Scoped tokens for tenant
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ScopedToken'
+    post:
+      tags: [tokens]
+      operationId: issueScopedToken
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateScopedTokenRequest'
+      responses:
+        '201':
+          description: Issued token with secret plaintext shown once
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IssuedTokenSecret'
+  /tenants/{tenantId}/tokens/{tokenId}:
+    delete:
+      tags: [tokens]
+      operationId: revokeScopedToken
+      parameters:
+        - $ref: '#/components/parameters/TenantIdPath'
+        - name: tokenId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Revoked
+  /tenants/{tenantId}/roles:
+    parameters:
+      - $ref: '#/components/parameters/TenantIdPath'
+    get:
+      tags: [rbac]
+      operationId: listRoles
+      responses:
+        '200':
+          description: Roles defined in tenant
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RoleDefinition'
+    post:
+      tags: [rbac]
+      operationId: createRole
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRoleRequest'
+      responses:
+        '201':
+          description: Created role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RoleDefinition'
+  /tenants/{tenantId}/role-bindings:
+    parameters:
+      - $ref: '#/components/parameters/TenantIdPath'
+    get:
+      tags: [rbac]
+      operationId: listRoleBindings
+      parameters:
+        - name: principalType
+          in: query
+          schema:
+            $ref: '#/components/schemas/PrincipalType'
+        - name: roleId
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Role bindings
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RoleBinding'
+    patch:
+      tags: [rbac]
+      operationId: bulkPatchRoleBindings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkRoleBindingPatchRequest'
+      responses:
+        '200':
+          description: Bulk patch execution summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkPatchResult'
+  /tenants/{tenantId}/audit-events:
+    get:
+      tags: [audit]
+      operationId: queryAuditEvents
+      parameters:
+        - $ref: '#/components/parameters/TenantIdPath'
+        - name: actorId
+          in: query
+          schema:
+            type: string
+        - name: actions
+          in: query
+          style: form
+          explode: false
+          schema:
+            type: array
+            items:
+              type: string
+        - name: since
+          in: query
+          schema:
+            type: string
+            format: date-time
+        - name: cursor
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Audit event page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventPage'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    oauth2Auth:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://iam.saas.example.com/oauth/token
+          scopes:
+            iam:read: Read tenant IAM resources
+            iam:write: Mutate tenant roles and tokens
+    tenantApiKey:
+      type: apiKey
+      in: header
+      name: X-Tenant-Api-Key
+  parameters:
+    TenantIdPath:
+      name: tenantId
+      in: path
+      required: true
+      schema:
+        type: string
+    CorrelationIdHeader:
+      name: X-Correlation-ID
+      in: header
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    PrincipalType:
+      type: string
+      enum: [user, service_account, group, federated_workload]
+    PatchOperation:
+      type: string
+      enum: [grant, revoke, replace_conditions]
+    PermissionEffect:
+      type: string
+      enum: [allow, deny]
+    TokenScope:
+      type: object
+      required: [resource, actions]
+      properties:
+        resource:
+          type: string
+        actions:
+          type: array
+          items:
+            type: string
+        environment:
+          type: string
+          enum: [production, staging, sandbox]
+    ScopedToken:
+      type: object
+      required: [id, tenantId, name, prefix, scopes, createdAt, revoked]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        tenantId:
+          type: string
+        name:
+          type: string
+        prefix:
+          type: string
+          readOnly: true
+        scopes:
+          type: array
+          items:
+            $ref: '#/components/schemas/TokenScope'
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        lastUsedAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+        revoked:
+          type: boolean
+    CreateScopedTokenRequest:
+      type: object
+      required: [name, scopes]
+      properties:
+        name:
+          type: string
+        scopes:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TokenScope'
+        ttlSeconds:
+          type: integer
+          format: int64
+          nullable: true
+    IssuedTokenSecret:
+      allOf:
+        - $ref: '#/components/schemas/ScopedToken'
+        - type: object
+          required: [plaintextToken]
+          properties:
+            plaintextToken:
+              type: string
+              readOnly: true
+    PermissionRule:
+      type: object
+      required: [effect, actionPattern, resourcePattern]
+      properties:
+        effect:
+          $ref: '#/components/schemas/PermissionEffect'
+        actionPattern:
+          type: string
+        resourcePattern:
+          type: string
+        conditions:
+          type: object
+          additionalProperties:
+            type: string
+    RoleDefinition:
+      type: object
+      required: [id, tenantId, slug, displayName, systemManaged, rules]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        tenantId:
+          type: string
+        slug:
+          type: string
+        displayName:
+          type: string
+        description:
+          type: string
+          nullable: true
+        systemManaged:
+          type: boolean
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/PermissionRule'
+    CreateRoleRequest:
+      type: object
+      required: [slug, displayName, rules]
+      properties:
+        slug:
+          type: string
+        displayName:
+          type: string
+        description:
+          type: string
+          nullable: true
+        rules:
+          type: array
+          items:
+            $ref: '#/components/schemas/PermissionRule'
+    PrincipalRef:
+      type: object
+      required: [principalType, principalId]
+      properties:
+        principalType:
+          $ref: '#/components/schemas/PrincipalType'
+        principalId:
+          type: string
+        email:
+          type: string
+          nullable: true
+    RoleBinding:
+      type: object
+      required: [id, tenantId, roleId, principal, scopePath, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        tenantId:
+          type: string
+        roleId:
+          type: string
+          format: uuid
+        principal:
+          $ref: '#/components/schemas/PrincipalRef'
+        scopePath:
+          type: string
+        conditions:
+          type: object
+          additionalProperties:
+            type: string
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+          readOnly: true
+    BulkRoleBindingPatchItem:
+      type: object
+      required: [op, roleId, principal, scopePath]
+      properties:
+        op:
+          $ref: '#/components/schemas/PatchOperation'
+        roleId:
+          type: string
+          format: uuid
+        principal:
+          $ref: '#/components/schemas/PrincipalRef'
+        scopePath:
+          type: string
+        conditions:
+          type: object
+          additionalProperties:
+            type: string
+    BulkRoleBindingPatchRequest:
+      type: object
+      required: [operations]
+      properties:
+        dryRun:
+          type: boolean
+        reason:
+          type: string
+          nullable: true
+        operations:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/BulkRoleBindingPatchItem'
+    BulkPatchItemOutcome:
+      type: object
+      required: [index, applied]
+      properties:
+        index:
+          type: integer
+          format: int32
+        applied:
+          type: boolean
+        bindingId:
+          type: string
+          format: uuid
+          nullable: true
+        error:
+          type: string
+          nullable: true
+    BulkPatchResult:
+      type: object
+      required: [dryRun, appliedCount, failedCount, outcomes]
+      properties:
+        dryRun:
+          type: boolean
+        appliedCount:
+          type: integer
+          format: int32
+        failedCount:
+          type: integer
+          format: int32
+        outcomes:
+          type: array
+          items:
+            $ref: '#/components/schemas/BulkPatchItemOutcome'
+    AuditFieldChange:
+      type: object
+      required: [path]
+      properties:
+        path:
+          type: string
+        before:
+          type: string
+          nullable: true
+        after:
+          type: string
+          nullable: true
+    AuditEvent:
+      type: object
+      required: [id, tenantId, occurredAt, action, actor, targetResource, outcome]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+        tenantId:
+          type: string
+        occurredAt:
+          type: string
+          format: date-time
+        action:
+          type: string
+        actor:
+          $ref: '#/components/schemas/PrincipalRef'
+        targetResource:
+          type: string
+        outcome:
+          type: string
+          enum: [success, denied, error]
+        ipAddress:
+          type: string
+          nullable: true
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditFieldChange'
+    AuditEventPage:
+      type: object
+      required: [events, hasMore]
+      properties:
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        nextCursor:
+          type: string
+          nullable: true
+        hasMore:
+          type: boolean

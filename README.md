@@ -29,30 +29,32 @@ Clone and work on https://github.com/louismarie/openapi-generator-rs.
 
 ## Measured Parity & Performance
 
-- **Corpus Matrix Score:** **630 / 630 cells (100.0%)** — **45 / 45 Swagger 2.0 + OpenAPI 3.0 & 3.1.0 fixtures** (including transparent Swagger 2.0 specs, full OpenAPI 3.1.0 / JSON Schema 2020-12 with `type: ["T", "null"]` & multi-type arrays, `const`, `prefixItems` tuples, `$defs`, numeric `exclusiveMinimum`/`exclusiveMaximum`, `contentMediaType`/`contentEncoding`, `jsonSchemaDialect` & webhooks, cursor/offset pagination + RFC 8288 `Link` headers + RFC 7807 `application/problem+json` error hierarchies, Stripe/GitHub-style deep polymorphic discriminated webhook catalogs, GraphQL-over-HTTP / JSON-RPC 2.0 / `application/x-ndjson` batch endpoints, multi-flow OAuth2 PKCE + `clientCredentials` + header/query/cookie API key matrix + `security: []` opt-out, multipart uploads & `text/event-stream` SSE streaming, multi-file `$ref` bundling, Kubernetes CRDs with `x-kubernetes-preserve-unknown-fields` & merge/json patches, massive 8-domain 58-schema / 43-op microservices mesh, 4-level `allOf` + discriminator polymorphism, `openapitools.json` batch generation, a 200-endpoint / 250-schema enterprise stress spec, and 5 adversarial torture fixtures) passing across all **14 verified targets** (**10 client SDKs + 4 server stub generators**: `typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-server`, `php`).
-- **Real Compiler Verification on Every Fixture (45 / 45 PASS per target):**
-  - `typescript-fetch`: `tsc --noEmit --strict` — **45 / 45 PASS**
-  - `typescript-axios`: `tsc --noEmit --strict` — **45 / 45 PASS**
-  - `typescript-tanstack-query`: `tsc --noEmit --strict` (TanStack Query v5 hooks + query key factories) — **45 / 45 PASS**
-  - `typescript-zod`: `tsc --noEmit --strict` (Zod v3/v4 schemas, `z.infer<typeof ...>`, recursive `z.lazy`, endpoint request/response schemas & auth helpers) — **45 / 45 PASS**
-  - `python`: `python3 -m py_compile` + live `import openapi_client` + `-p library=pydantic-v2` syntax check — **45 / 45 PASS**
-  - `python-httpx`: `python3 -m py_compile` + live `import openapi_client` + `-p library=pydantic-v2` syntax check (Python 3.10+ `async def`, `httpx.AsyncClient` + offline `asyncio` fallback, PEP 484/604 hints, Pydantic-v2-compatible dataclass + `TypedDict` models, auth helpers) — **45 / 45 PASS**
-  - `go`: `go build ./... && go vet ./...` (Go 1.26) — **45 / 45 PASS**
-  - `go-server`: `go build ./... && go vet ./...` (zero-dependency Go 1.22+ `net/http` `http.ServeMux` router, `*APIServicer` interfaces, `*APIController` adapters, `Validate() error` & security extractors) — **45 / 45 PASS**
-  - `rust`: `cargo check --workspace --offline` under `RUSTFLAGS="-D warnings"` (`#![forbid(unsafe_code)]`, zero warnings) — **45 / 45 PASS**
-  - `rust-axum`: `cargo check --workspace --offline` under `RUSTFLAGS="-D warnings"` (`#![forbid(unsafe_code)]`, typed traits + extractors + router) — **45 / 45 PASS**
-  - `python-fastapi`: `python3 -m py_compile` + AST & live import-graph verification (`APIRouter`, `Base<Tag>Api`, Pydantic v2 models) — **45 / 45 PASS**
-  - `java`: `javac` (Java 21) — **45 / 45 PASS**
-  - `java-server`: `javac` (Java 21 — zero-dependency `com.sun.net.httpserver.HttpServer`, JDK 21 virtual threads, `*ApiService` interfaces, `*ApiController` + `ApiRouter` dispatcher & `JsonSupport`) — **45 / 45 PASS**
-  - `php`: `php -l` (PHP 8.3) — **45 / 45 PASS**
+- **Corpus Matrix Score:** **800 / 800 cells (100.0%)** — **50 / 50 Swagger 2.0 + OpenAPI 3.0 & 3.1.0 fixtures** (including transparent Swagger 2.0 specs, full OpenAPI 3.1.0 / JSON Schema 2020-12 with `type: ["T", "null"]` & multi-type arrays, `const`, `prefixItems` tuples, `$defs`, numeric `exclusiveMinimum`/`exclusiveMaximum`, `contentMediaType`/`contentEncoding`, `jsonSchemaDialect` & webhooks, cursor/offset pagination + RFC 8288 `Link` headers + RFC 7807 `application/problem+json` error hierarchies, Stripe/GitHub-style deep polymorphic discriminated webhook catalogs, GraphQL-over-HTTP / JSON-RPC 2.0 / `application/x-ndjson` batch endpoints, multi-flow OAuth2 PKCE + `clientCredentials` + header/query/cookie API key matrix + `security: []` opt-out, multipart uploads & `text/event-stream` SSE streaming, multi-file `$ref` bundling, Kubernetes CRDs with `x-kubernetes-preserve-unknown-fields` & merge/json patches, massive 8-domain 66-schema / 43-op microservices mesh, financial payments & double-entry idempotency ledger, IoT telemetry & device-twin sensor unions, deeply recursive FHIR-style clinical documents, multi-tenant SaaS IAM/RBAC, 58-schema workflow automation DAG platform, 4-level `allOf` + discriminator polymorphism, `openapitools.json` batch generation, a 200-endpoint / 250-schema enterprise stress spec, and 5 adversarial torture fixtures) passing across all **16 verified targets** (**10 client SDKs + 6 server stub generators**: `typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `python`, `python-httpx`, `go`, `go-server`, `rust`, `rust-axum`, `python-fastapi`, `java`, `java-server`, `php`, `php-server`).
+- **Real Compiler Verification on Every Fixture (50 / 50 PASS per target):**
+  - `typescript-fetch`: `tsc --noEmit --strict` — **50 / 50 PASS**
+  - `typescript-axios`: `tsc --noEmit --strict` — **50 / 50 PASS**
+  - `typescript-tanstack-query`: `tsc --noEmit --strict` (TanStack Query v5 hooks + query key factories) — **50 / 50 PASS**
+  - `typescript-zod`: `tsc --noEmit --strict` (Zod v3/v4 schemas, `z.infer<typeof ...>`, recursive `z.lazy`, endpoint request/response schemas & auth helpers) — **50 / 50 PASS**
+  - `typescript-node-server`: `tsc --noEmit --strict` (zero-dependency Node 22/24 `node:http` `ApiRouter`, typed `*ApiHandler` interfaces, `createRouter`/`createServer`, typed param/body extractors & `HttpError`) — **50 / 50 PASS**
+  - `python`: `python3 -m py_compile` + live `import openapi_client` + `-p library=pydantic-v2` syntax check — **50 / 50 PASS**
+  - `python-httpx`: `python3 -m py_compile` + live `import openapi_client` + `-p library=pydantic-v2` syntax check (Python 3.10+ `async def`, `httpx.AsyncClient` + offline `asyncio` fallback, PEP 484/604 hints, Pydantic-v2-compatible dataclass + `TypedDict` models, auth helpers) — **50 / 50 PASS**
+  - `go`: `go build ./... && go vet ./...` (Go 1.26) — **50 / 50 PASS**
+  - `go-server`: `go build ./... && go vet ./...` (zero-dependency Go 1.22+ `net/http` `http.ServeMux` router, `*APIServicer` interfaces, `*APIController` adapters, `Validate() error` & security extractors) — **50 / 50 PASS**
+  - `rust`: `cargo check --workspace --offline` under `RUSTFLAGS="-D warnings"` (`#![forbid(unsafe_code)]`, zero warnings) — **50 / 50 PASS**
+  - `rust-axum`: `cargo check --workspace --offline` under `RUSTFLAGS="-D warnings"` (`#![forbid(unsafe_code)]`, typed traits + extractors + router) — **50 / 50 PASS**
+  - `python-fastapi`: `python3 -m py_compile` + AST & live import-graph verification (`APIRouter`, `Base<Tag>Api`, Pydantic v2 models) — **50 / 50 PASS**
+  - `java`: `javac` (Java 21) — **50 / 50 PASS**
+  - `java-server`: `javac` (Java 21 — zero-dependency `com.sun.net.httpserver.HttpServer`, JDK 21 virtual threads, `*ApiService` interfaces, `*ApiController` + `ApiRouter` dispatcher & `JsonSupport`) — **50 / 50 PASS**
+  - `php`: `php -l` (PHP 8.3) — **50 / 50 PASS**
+  - `php-server`: `php -l` (PHP 8.3 — zero-dependency strict `declare(strict_types=1)` `Router`, `*ApiHandlerInterface` + `*ApiController`, `ServerRequest`/`ServerResponse`, `ApiServerException` & `public/index.php`) — **50 / 50 PASS**
 - **Live Docker Oracle Parity (Models + APIs + Operations + Fields):** Exact parity verified against `openapitools/openapi-generator-cli:latest` (`--network none`) across **all 9 upstream-matched targets (27 / 27 PASS)**:
   - `01_petstore_crud` (OpenAPI 3.0): **7 / 7 models, 2 / 2 APIs, 8 / 8 ops, 25 / 25 fields**
   - `25_swagger2_petstore` (Swagger 2.0 auto-upgraded): **6 / 6 models, 1 / 1 APIs, 4 / 4 ops, 18 / 18 fields**
   - `30_stress_200_endpoints` (200-endpoint enterprise spec): **250 / 250 models, 50 / 50 APIs, 200 / 200 ops, 1,000 / 1,000 fields**
 
-### 9 / 9 Live End-to-End Runtime HTTP, Mock Server & Client↔Server Wire Interoperability Tests
+### 11 / 11 Live End-to-End Runtime HTTP, Mock Server & Client↔Server Wire Interoperability Tests
 
-Every primary generated client target is compiled and executed against an in-process Rust `TcpListener` mock HTTP server, live generated **`rust-axum`**, **`go-server`** (Go 1.22+ `net/http`), AND **`java-server`** (JDK 21 `com.sun.net.httpserver.HttpServer` + virtual threads) servers are compiled, launched, and driven end-to-end by generated cross-language clients (`typescript-fetch`, `python`, async `python-httpx`, and `go`), **and** the built-in `openapi-generator-rs mock` server is driven live by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs (**137 live HTTP requests verified across 9 suites**):
+Every primary generated client target is compiled and executed against an in-process Rust `TcpListener` mock HTTP server, live generated **`rust-axum`**, **`go-server`** (Go 1.22+ `net/http`), **`java-server`** (JDK 21 `com.sun.net.httpserver.HttpServer` + virtual threads), **`typescript-node-server`** (zero-dependency Node `node:http`), AND **`php-server`** (PHP 8.3 built-in HTTP server `php -S`) servers are compiled, launched, and driven end-to-end by generated cross-language clients (`typescript-fetch`, `python`, async `python-httpx`, `go`, and `rust`), **and** the built-in `openapi-generator-rs mock` server is driven live by generated `typescript-fetch`, `typescript-tanstack-query`, `python`, and `rust` SDKs (**165 live HTTP requests verified across 11 suites**):
 
 | Target | Runtime Harness | Suites Verified | Live HTTP Requests | Contract Coverage | Status |
 |---|---|---|---:|---|---|
@@ -65,6 +67,8 @@ Every primary generated client target is compiled and executed against an in-pro
 | `mock <-> ts+py+rs` | Built-in `openapi-generator-rs mock` ↔ `typescript-fetch`, `typescript-tanstack-query`, `python`, `rust` SDKs | Petstore + Billing Auto-Mock | **19** | Auto-synthesized schema responses, RFC 3986 path decoding, required header enforcement, `Prefer: code=404/422`, bounded HTTP parsing (`400`/`413`/`414`/`431`) | **PASS** |
 | `go-server <-> ts+py` | Live generated Go 1.22 `net/http` `go-server` binary ↔ Node `typescript-fetch` + Python 3 `python` clients | Petstore Go Server ↔ Clients | **12** | **End-to-end generated Go 1.22 `http.ServeMux` `{petId}` server ↔ generated clients**: TS `POST`/`GET`/`PATCH`/`StoreApi` → Python reads TS-mutated state, `POST`/`GET` enum filter/`PUT`/`DELETE`/404 | **PASS** |
 | `java-server <-> ts+py-httpx+go` | Live generated JDK 21 `java-server` (`HttpServer` + virtual threads) ↔ Node `typescript-fetch` + async `python-httpx` + Go `go` clients | Petstore Java Server ↔ Clients | **16** | **End-to-end 4-language wire interop**: TS creates & patches Pet #1 → async `python-httpx` reads TS state, creates/filters/replaces/deletes Pet #2 & checks 404 → Go reads Pet #1, creates Pet #3, verifies inventory & deletes | **PASS** |
+| `typescript-node-server <-> py-httpx+go+rs` | Live generated zero-dependency Node `node:http` `typescript-node-server` ↔ async `python-httpx` + Go `go` + Rust `rust` clients | Petstore Node TS Server ↔ Clients | **16** | **End-to-end 4-language wire interop**: async `python-httpx` creates & patches Pet #1 + places order → Go reads Pet #1, creates/filters/replaces Pet #2 & checks inventory → Rust reads Pet #1, creates/filters/deletes Pet #3 & verifies 404 | **PASS** |
+| `php-server <-> ts+py-httpx` | Live generated PHP 8.3 `php-server` (`php -S`) ↔ Node `typescript-fetch` + async `python-httpx` clients | Petstore PHP Server ↔ Clients | **12** | **End-to-end 3-language wire interop**: TS creates & patches Pet #1 + places order → async `python-httpx` reads TS state, creates Pet #2, verifies repeated `?status=` query params, replaces, deletes & verifies 404 | **PASS** |
 
 ### Real JVM vs Rust End-to-End Benchmark (`./scripts/bench.sh`, release build)
 
@@ -72,37 +76,37 @@ End-to-end wall-clock latency & peak memory (spec load + Swagger 2.0 upgrade / p
 
 | Fixture | Spec Size | Target | Rust (`--release`) | Upstream JVM | Speedup | Rust RSS | JVM Peak Mem |
 |---|---|---|---:|---:|---:|---:|---:|
-| `01_petstore_crud` | 7 schemas, 8 ops | `typescript-fetch` | **2.89 ms** | 3,628 ms | **1,257x** | **4.6 MB** | 134 MB |
-| `01_petstore_crud` | 7 schemas, 8 ops | `typescript-axios` | **3.02 ms** | 3,322 ms | **1,098x** | **4.5 MB** | 134 MB |
-| `01_petstore_crud` | 7 schemas, 8 ops | `python` | **2.79 ms** | 2,980 ms | **1,070x** | **4.8 MB** | 144 MB |
-| `01_petstore_crud` | 7 schemas, 8 ops | `go` | **2.60 ms** | 2,693 ms | **1,038x** | **4.4 MB** | 142 MB |
-| `01_petstore_crud` | 7 schemas, 8 ops | `rust` | **2.20 ms** | 2,747 ms | **1,248x** | **4.4 MB** | 134 MB |
-| `01_petstore_crud` | 7 schemas, 8 ops | `rust-axum` | **5.90 ms** | 2,851 ms | **483x** | **4.2 MB** | 194 MB |
-| `01_petstore_crud` | 7 schemas, 8 ops | `python-fastapi` | **2.92 ms** | 2,674 ms | **916x** | **4.6 MB** | 140 MB |
-| `01_petstore_crud` | 7 schemas, 8 ops | `java` | **4.54 ms** | 2,914 ms | **641x** | **4.5 MB** | 158 MB |
-| `01_petstore_crud` | 7 schemas, 8 ops | `php` | **2.69 ms** | 2,772 ms | **1,030x** | **4.4 MB** | 138 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `typescript-fetch` | **2.55 ms** | 2,947 ms | **1,157x** | **4.5 MB** | 141 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `typescript-axios` | **1.82 ms** | 2,584 ms | **1,422x** | **4.6 MB** | 133 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `python` | **2.78 ms** | 3,284 ms | **1,180x** | **4.5 MB** | 142 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `go` | **1.88 ms** | 2,869 ms | **1,526x** | **4.4 MB** | 142 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `rust` | **2.58 ms** | 3,114 ms | **1,208x** | **4.2 MB** | 137 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `rust-axum` | **2.06 ms** | 3,192 ms | **1,549x** | **4.5 MB** | 196 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `python-fastapi` | **3.01 ms** | 3,410 ms | **1,132x** | **4.6 MB** | 139 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `java` | **3.23 ms** | 2,788 ms | **864x** | **4.6 MB** | 154 MB |
-| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `php` | **2.06 ms** | 2,721 ms | **1,320x** | **4.5 MB** | 137 MB |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `typescript-fetch` | **37.93 ms** | 3,814 ms | **101x** | **12.0 MB** | 213 MB |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `typescript-axios` | **53.93 ms** | 3,595 ms | **67x** | **12.0 MB** | 217 MB |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `python` | **33.19 ms** | 4,691 ms | **141x** | **12.0 MB** | 242 MB |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `go` | **35.08 ms** | 4,033 ms | **115x** | **12.0 MB** | 225 MB |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `rust` | **46.73 ms** | 5,004 ms | **107x** | **11.9 MB** | 233 MB |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `rust-axum` | **51.95 ms** | 5,489 ms | **106x** | **12.1 MB** | **923 MB** |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `python-fastapi` | **53.62 ms** | 4,359 ms | **81x** | **12.1 MB** | 253 MB |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `java` | **41.02 ms** | 5,146 ms | **125x** | **12.0 MB** | 335 MB |
-| `30_stress_200_endpoints` | 250 schemas, 200 ops | `php` | **33.67 ms** | 4,489 ms | **133x** | **12.0 MB** | 245 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `typescript-fetch` | **4.39 ms** | 22,506 ms | **5,128x** | **4.6 MB** | 137 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `typescript-axios` | **3.44 ms** | 6,062 ms | **1,761x** | **4.4 MB** | 132 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `python` | **14.74 ms** | 6,256 ms | **424x** | **4.8 MB** | 138 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `go` | **4.48 ms** | 6,772 ms | **1,511x** | **4.4 MB** | 141 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `rust` | **9.10 ms** | 6,553 ms | **720x** | **4.5 MB** | 134 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `rust-axum` | **3.59 ms** | 6,512 ms | **1,811x** | **4.5 MB** | 316 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `python-fastapi` | **5.39 ms** | 6,201 ms | **1,151x** | **4.8 MB** | 142 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `java` | **16.00 ms** | 6,389 ms | **399x** | **4.5 MB** | 154 MB |
+| `01_petstore_crud` | 7 schemas, 8 ops | `php` | **20.50 ms** | 5,830 ms | **284x** | **4.6 MB** | 139 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `typescript-fetch` | **5.22 ms** | 5,869 ms | **1,124x** | **4.9 MB** | 140 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `typescript-axios` | **5.93 ms** | 5,774 ms | **973x** | **4.5 MB** | 133 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `python` | **5.93 ms** | 6,059 ms | **1,021x** | **4.5 MB** | 143 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `go` | **2.82 ms** | 5,333 ms | **1,888x** | **4.5 MB** | 138 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `rust` | **8.35 ms** | 6,333 ms | **759x** | **4.5 MB** | 137 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `rust-axum` | **4.26 ms** | 7,617 ms | **1,787x** | **4.5 MB** | 186 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `python-fastapi` | **3.98 ms** | 7,637 ms | **1,918x** | **4.6 MB** | 138 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `java` | **10.12 ms** | 6,949 ms | **686x** | **4.6 MB** | 153 MB |
+| `25_swagger2_petstore` | 6 schemas, 4 ops (Swagger 2.0) | `php` | **5.55 ms** | 5,407 ms | **975x** | **4.5 MB** | 136 MB |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `typescript-fetch` | **94.92 ms** | 7,847 ms | **83x** | **11.8 MB** | 230 MB |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `typescript-axios` | **69.39 ms** | 8,190 ms | **118x** | **12.1 MB** | 204 MB |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `python` | **100.12 ms** | 10,631 ms | **106x** | **12.0 MB** | 240 MB |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `go` | **150.78 ms** | 7,314 ms | **49x** | **11.7 MB** | 231 MB |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `rust` | **35.09 ms** | 5,693 ms | **162x** | **12.0 MB** | 219 MB |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `rust-axum` | **62.92 ms** | 8,809 ms | **140x** | **11.8 MB** | **1,034 MB** |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `python-fastapi` | **35.92 ms** | 6,318 ms | **176x** | **12.1 MB** | 246 MB |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `java` | **73.41 ms** | 5,182 ms | **71x** | **12.1 MB** | 271 MB |
+| `30_stress_200_endpoints` | 250 schemas, 200 ops | `php` | **48.78 ms** | 4,575 ms | **94x** | **11.9 MB** | 259 MB |
 
-Full corpus throughput: **376.30 ms** to lower and generate all 45 fixtures × 14 targets (**17,848 generated files** per pass; 178,480 files in 3.76 s over 10 iterations).
+Full corpus throughput: **1,250.35 ms** to lower and generate all 50 fixtures × 16 targets (**23,674 generated files** per pass; 236,740 files in 12.50 s over 10 iterations).
 
-See [PARITY.md](./PARITY.md) for the full 45-fixture × 14-target (630-cell) scoreboard, 9/9 live HTTP, mock & client↔server interop report, and 27/27 live Docker oracle diff table.
+See [PARITY.md](./PARITY.md) for the full 50-fixture × 16-target (800-cell) scoreboard, 11/11 live HTTP, mock & client↔server interop report, and 27/27 live Docker oracle diff table.
 
 ---
 
@@ -157,8 +161,14 @@ openapi-generator-rs batch ./openapitools.json --dry-run
 ### 2. Single-Target CLI Flags (Clients & Server Stubs)
 
 ```bash
-# List all 14 available generators (10 clients + 4 servers)
+# List all 16 available generators (10 clients + 6 servers)
 openapi-generator-rs list
+
+# Generate zero-dependency Node.js TypeScript HTTP server stubs (`node:http` + typed handlers + router)
+openapi-generator-rs generate -i openapi.yaml -g typescript-node-server -o ./server-node-ts
+
+# Generate zero-dependency PHP 8.3 strict HTTP server stubs (`Router` + `*ApiHandlerInterface` + `public/index.php`)
+openapi-generator-rs generate -i openapi.yaml -g php-server -o ./server-php
 
 # Generate modern async Python 3.10+ SDK (`httpx.AsyncClient` + offline asyncio adapter)
 openapi-generator-rs generate -i openapi.yaml -g python-httpx -o ./sdk-py-httpx
@@ -217,14 +227,14 @@ Drop any of these optional hook files into `-t ./templates` (supports `{{title}}
 ## Parity Matrix Status
 
 - [x] **Swagger 2.0 + OpenAPI 3.0.x & 3.1.0 (JSON Schema 2020-12)** YAML/JSON parsing, transparent Swagger 2.0 → 3.0 upgrader (`basePath: "/"` normalization, `collectionFormat: multi|csv|pipes|ssv|tsv`, multipart file arrays), full JSON Schema 2020-12 (`type: ["T", "null"]` & multi-type unions, `const`, `prefixItems` tuples, `$defs` root/nested/recursive, numeric `exclusiveMinimum`/`exclusiveMaximum`, `contentMediaType`/`contentEncoding`, `jsonSchemaDialect`), RFC 6901 same-document `$ref` AND multi-file relative `$ref` resolution (`openapi-generator-rs bundle`) with cycle detection and strict path-traversal & output-directory confinement (rejecting `..`, backslash/NUL injection, and symlink escapes)
-- [x] **14 production targets (10 clients + 4 servers):** `typescript-fetch`, `typescript-axios`, **`typescript-tanstack-query`** (TanStack Query v5 hooks + query key factories), **`typescript-zod`** (Zod v3/v4 runtime validation schemas + `z.infer` types + endpoint schemas), `python` (stdlib dataclasses + `-p library=pydantic-v2`), **`python-httpx`** (Python 3.10+ `async def`, `httpx.AsyncClient` + offline `asyncio` fallback, PEP 484/604 hints, Pydantic-v2-compatible dataclass + `TypedDict` models & auth helpers), `go`, **`go-server`** (zero-dependency Go 1.22+ `net/http` `http.ServeMux` router, `*APIServicer`, `*APIController`, `Validate() error` & security extractors), `rust`, **`rust-axum`** (server stubs + typed router/extractors), **`python-fastapi`** (Pydantic v2 + `APIRouter` + abstract service interfaces), **`java`** (Java 21), **`java-server`** (zero-dependency JDK 21 `com.sun.net.httpserver.HttpServer` + virtual threads, `*ApiService` interfaces, `ApiRouter` & `JsonSupport`), **`php`** (PHP 8.2+)
+- [x] **16 production targets (10 clients + 6 servers):** `typescript-fetch`, `typescript-axios`, **`typescript-tanstack-query`** (TanStack Query v5 hooks + query key factories), **`typescript-zod`** (Zod v3/v4 runtime validation schemas + `z.infer` types + endpoint schemas), **`typescript-node-server`** (zero-dependency Node 22/24 `node:http` `ApiRouter`, typed `*ApiHandler` interfaces, `createRouter`/`createServer` & JSON/param extractors), `python` (stdlib dataclasses + `-p library=pydantic-v2`), **`python-httpx`** (Python 3.10+ `async def`, `httpx.AsyncClient` + offline `asyncio` fallback, PEP 484/604 hints, Pydantic-v2-compatible dataclass + `TypedDict` models & auth helpers), `go`, **`go-server`** (zero-dependency Go 1.22+ `net/http` `http.ServeMux` router, `*APIServicer`, `*APIController`, `Validate() error` & security extractors), `rust`, **`rust-axum`** (server stubs + typed router/extractors), **`python-fastapi`** (Pydantic v2 + `APIRouter` + abstract service interfaces), **`java`** (Java 21), **`java-server`** (zero-dependency JDK 21 `com.sun.net.httpserver.HttpServer` + virtual threads, `*ApiService` interfaces, `ApiRouter` & `JsonSupport`), **`php`** (PHP 8.2+), **`php-server`** (zero-dependency strict PHP 8.3 `Router`, `*ApiHandlerInterface` + `*ApiController`, `ServerRequest`/`ServerResponse` & `public/index.php`)
 - [x] Multi-level & diamond `allOf` merging (preserving concrete types & `readOnly`/`writeOnly` metadata), `oneOf`/`anyOf` discriminated union narrowing helpers & inline enums, cyclic `$ref` chains (`Box<T>`/`Vec<T>` in Rust, pointer indirection in Go, `z.lazy` in Zod), Kubernetes CRD `x-kubernetes-preserve-unknown-fields` & merge/json patches, streaming NDJSON/`text/event-stream` SSE responses, OpenAPI 3.1 `webhooks`, `format: date-time | date | uuid | decimal | binary`
-- [x] Adversarial naming & keyword escaping across all 14 targets (leading digits, hyphens, spaces, dots, `$`, language keywords, Go/Python/Java/Rust/TS stdlib & built-in shadowing, cross-tag deduplication), nullable/optional handling (Swagger 2.0 `x-nullable`, 3.0 `nullable: true`, 3.1 type arrays / `oneOf` null), query/path/header/cookie parameter serialization (`collectionFormat`/`style`/`explode`), empty `paths`/`components`, `204`/`304`/`text/plain` responses, multipart & binary bodies
+- [x] Adversarial naming & keyword escaping across all 16 targets (leading digits, hyphens, spaces, dots, `$`, language keywords, Go/Python/Java/Rust/TS/PHP stdlib & built-in shadowing, cross-tag deduplication), nullable/optional handling (Swagger 2.0 `x-nullable`, 3.0 `nullable: true`, 3.1 type arrays / `oneOf` null), query/path/header/cookie parameter serialization (`collectionFormat`/`style`/`explode`), empty `paths`/`components`, `204`/`304`/`text/plain` responses, multipart & binary bodies
 - [x] Auth schemes (Bearer, API Key in header/query/cookie, OAuth2 flows, HTTP Basic, multi-security OR/AND combinations, per-operation `security: []` opt-out) and typed error responses
 - [x] Hardened built-in OpenAPI mock server (`openapi-generator-rs mock`) with bounded HTTP line/header/body parsing (`400`/`413`/`414`/`431`), RFC 3986 path percent-decoding (`%2F`/`%20`/`+`), and header CRLF sanitization
 - [x] Multi-file bundler (`openapi-generator-rs bundle`), strict validator/linter (`openapi-generator-rs validate`), and breaking-change contract diff (`openapi-generator-rs diff <old> <new> [--format json]`) with CI exit code `1` on breaking changes, optional↔required transitions, inline/array/map enum additions vs removals, and query `collectionFormat` changes
 - [x] Drop-in CLI & enterprise config: `openapitools.json` batch mode (`generate` / `batch`), `-c <config.yaml|json>`, `-p k1=v1,k2=v2`, `--global-property models,apis`, `-t <template_dir>` template overrides (symlink-confined), `--skip-validate-spec`, `--dry-run`, `--allow-outside-root`, plus `npm/` wrapper scaffolding
-- [x] Compiler + **9/9 live HTTP, mock & client↔server interop** verification gate: `tsc --noEmit --strict` (180 TS SDKs), `py_compile` + AST/import (135 Python SDKs/servers), `go build && go vet` (90 Go packages), `cargo check -D warnings` (90 Rust crates), `javac` (90 Java 21 packages), `php -l` (45 PHP 8.2+ SDKs), live generated `rust-axum`, `go-server`, AND `java-server` servers ↔ generated `typescript-fetch`, `python`, async `python-httpx`, and `go` clients, built-in `mock` ↔ generated SDKs (**137 total live requests**), and **27/27 live Docker oracle diffs**
+- [x] Compiler + **11/11 live HTTP, mock & client↔server interop** verification gate: `tsc --noEmit --strict` (250 TS SDKs/servers), `py_compile` + AST/import (150 Python SDKs/servers), `go build && go vet` (100 Go packages), `cargo check -D warnings` (100 Rust crates), `javac` (100 Java 21 packages), `php -l` (100 PHP 8.3 packages), live generated `rust-axum`, `go-server`, `java-server`, `typescript-node-server`, AND `php-server` servers ↔ generated `typescript-fetch`, `python`, async `python-httpx`, `go`, and `rust` clients, built-in `mock` ↔ generated SDKs (**165 total live requests**), and **27/27 live Docker oracle diffs**
 
 ---
 
@@ -233,23 +243,23 @@ Drop any of these optional hook files into `-t ./templates` (supports `{{title}}
 ```text
 openapi-generator-rs/
 ├── crates/
-│   ├── openapi_generator-core/     # Pure Rust IR, Swagger 2.0 upgrader, OpenAPI 3.1/2020-12 lowering, bundler, validator, diff engine, mock server, config/templates, 14 generators + proptest
+│   ├── openapi_generator-core/     # Pure Rust IR, Swagger 2.0 upgrader, OpenAPI 3.1/2020-12 lowering, bundler, validator, diff engine, mock server, config/templates, 16 generators + proptest
 │   ├── openapi_generator-cli/      # Drop-in CLI binary (`generate`, `batch`, `bundle`, `validate`, `diff`, `mock`, `list`, `version`)
-│   └── openapi_generator-parity/   # Differential oracle runner, compiler gates, 9/9 live HTTP/mock/client<->server interop tests, PARITY.md & benchmarks
+│   └── openapi_generator-parity/   # Differential oracle runner, compiler gates, 11/11 live HTTP/mock/client<->server interop tests, PARITY.md & benchmarks
 ├── npm/                            # Node.js / npm CLI wrapper scaffolding (`package.json`, `bin/openapi-generator-rs.js`)
 ├── parity/
-│   ├── manifest.json               # 45-fixture × 14-target (630-cell) registry & categories
+│   ├── manifest.json               # 50-fixture × 16-target (800-cell) registry & categories
 │   ├── parity-report.json          # Machine-readable parity scoreboard
-│   └── fixtures/                   # 45 real-world + adversarial Swagger 2.0 & OpenAPI 3.0 / 3.1.0 specs (including 200-endpoint stress spec)
+│   └── fixtures/                   # 50 real-world + adversarial Swagger 2.0 & OpenAPI 3.0 / 3.1.0 specs (including 200-endpoint stress spec)
 ├── scripts/
 │   ├── verify-parity.sh            # Complete verification gate (used by CI & agents)
 │   ├── bench.sh                    # Upstream JVM vs Rust latency & peak RSS benchmark runner
 │   ├── gen-stress-fixture.py       # Deterministic 80-endpoint / 120-schema stress spec generator
 │   └── gen-stress-200-fixture.py   # Deterministic 200-endpoint / 250-schema enterprise stress spec generator
 ├── AGENTS.md                       # Rules & workflow for AI coding agents
-├── PARITY.md                       # Auto-generated 630-cell parity scoreboard
+├── PARITY.md                       # Auto-generated 800-cell parity scoreboard
 └── .github/workflows/
-    ├── ci.yml                      # Automated CI gate (RUSTFLAGS="-D warnings", 630 cells, 9/9 live HTTP/mock/client<->server interop)
+    ├── ci.yml                      # Automated CI gate (RUSTFLAGS="-D warnings", 800 cells, 11/11 live HTTP/mock/client<->server interop)
     └── release.yml                 # Cross-platform release binaries (Linux, macOS, Windows + SHA256SUMS)
 ```
 
