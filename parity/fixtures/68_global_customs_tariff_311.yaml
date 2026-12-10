@@ -1,0 +1,647 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Global Customs & Harmonized Tariff Classification API
+  summary: OpenAPI 3.1.1 HS-10 harmonized tariff schedules, electronic customs declarations, landed duty/VAT calculators, and preferential origin certificates.
+  description: Production international trade & customs compliance API using OpenAPI 3.1.1 with const-discriminated preferential origin certificates (EUR.1, USMCA, RCEP), JSON Schema 2020-12 prefixItems duty weight brackets, Incoterms 2020 enums, nullable type arrays, and clearance webhooks.
+  version: 2.0.0
+servers:
+  - url: https://customs.trade.example.io/v2
+security:
+  - customsBearer: []
+tags:
+  - name: tariffs
+  - name: declarations
+  - name: duties
+  - name: inspections
+paths:
+  /tariffs:
+    get:
+      tags: [tariffs]
+      operationId: searchHarmonizedTariffs
+      summary: Search HS-6 / HS-10 harmonized tariff classifications by keyword or destination market
+      parameters:
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            example: lithium ion battery
+        - name: destinationCountry
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 2
+            example: FR
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            example: 25
+      responses:
+        '200':
+          description: Matching tariff schedule entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TariffSchedule'
+        '400':
+          description: Invalid search query
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '500':
+          description: Tariff catalog error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+  /tariffs/{hsCode}:
+    parameters:
+      - name: hsCode
+        in: path
+        required: true
+        schema:
+          type: string
+          example: "8507600090"
+    get:
+      tags: [tariffs]
+      operationId: getTariffSchedule
+      summary: Retrieve full MFN and preferential duty rates for a 10-digit HS code
+      parameters:
+        - name: destinationCountry
+          in: query
+          required: true
+          schema:
+            type: string
+            example: FR
+      responses:
+        '200':
+          description: Tariff schedule details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TariffSchedule'
+        '404':
+          description: HS code not found in destination schedule
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+  /declarations:
+    get:
+      tags: [declarations]
+      operationId: listCustomsDeclarations
+      summary: List filed import/export customs declarations
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/DeclarationStatus'
+      responses:
+        '200':
+          description: Customs declarations page
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeclarationPage'
+        '400':
+          description: Invalid filter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+    post:
+      tags: [declarations]
+      operationId: submitCustomsDeclaration
+      summary: File a new electronic customs import/export declaration with origin certificates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitDeclarationRequest'
+      responses:
+        '201':
+          description: Customs declaration filed with Movement Reference Number (MRN)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomsDeclaration'
+        '422':
+          description: Tariff or origin certificate validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '503':
+          description: National customs portal unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+  /declarations/{declarationId}:
+    parameters:
+      - name: declarationId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [declarations]
+      operationId: getCustomsDeclaration
+      summary: Fetch declaration clearance status, assessed duties, and inspection flags
+      responses:
+        '200':
+          description: Customs declaration details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomsDeclaration'
+        '404':
+          description: Declaration not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+    patch:
+      tags: [declarations]
+      operationId: amendCustomsDeclaration
+      summary: Submit a pre-release amendment to customs line items or origin proofs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AmendDeclarationRequest'
+      responses:
+        '200':
+          description: Declaration amended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomsDeclaration'
+        '404':
+          description: Declaration not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '409':
+          description: Declaration already released and immutable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+  /duties/calculate:
+    post:
+      tags: [duties]
+      operationId: calculateLandedDuty
+      summary: Compute itemized MFN/preferential duty, excise, VAT, and total landed cost
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DutyCalculationRequest'
+      responses:
+        '200':
+          description: Landed duty and tax breakdown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DutyCalculationResult'
+        '422':
+          description: Invalid HS code or currency
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '500':
+          description: Calculation engine error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+  /inspections/{declarationId}/release:
+    parameters:
+      - name: declarationId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [inspections]
+      operationId: releaseInspectionHold
+      summary: Record customs officer inspection clearance and release shipment hold
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReleaseInspectionRequest'
+      responses:
+        '200':
+          description: Inspection hold released
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CustomsDeclaration'
+        '404':
+          description: Declaration not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/CustomsProblem'
+webhooks:
+  customsClearanceEvent:
+    post:
+      tags: [declarations]
+      operationId: onCustomsClearanceEvent
+      summary: Outbound notification emitted when a declaration is held for inspection or released
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClearanceWebhookEvent'
+      responses:
+        '200':
+          description: Webhook acknowledged
+        '500':
+          description: Webhook receiver error
+components:
+  securitySchemes:
+    customsBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    brokerApiKey:
+      type: apiKey
+      in: header
+      name: X-Broker-Key
+  schemas:
+    Incoterm:
+      type: string
+      enum: [EXW, FCA, FAS, FOB, CFR, CIF, CPT, CIP, DAP, DPU, DDP]
+      example: CIF
+    DeclarationStatus:
+      type: string
+      enum: [draft, submitted, under_inspection, duty_assessed, released, rejected]
+      example: released
+    MonetaryValue:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          format: decimal
+          example: "18450.00"
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          example: EUR
+    Eur1Certificate:
+      type: object
+      required: [agreement, movementCertNumber, issuingAuthority, originCountry]
+      properties:
+        agreement:
+          const: eur1
+        movementCertNumber:
+          type: string
+          example: EUR1-2026-88412
+        issuingAuthority:
+          type: string
+          example: French Customs Directorate
+        originCountry:
+          type: string
+          example: MA
+    UsmcaCertificate:
+      type: object
+      required: [agreement, certifierRole, originCriterion, producerCountry]
+      properties:
+        agreement:
+          const: usmca
+        certifierRole:
+          type: string
+          enum: [importer, exporter, producer]
+          example: exporter
+        originCriterion:
+          type: string
+          enum: [A, B, C, D]
+          example: B
+        producerCountry:
+          type: string
+          enum: [US, CA, MX]
+          example: MX
+    RcepCertificate:
+      type: object
+      required: [agreement, referenceNumber, rvcPercent, originCountry]
+      properties:
+        agreement:
+          const: rcep
+        referenceNumber:
+          type: string
+          example: RCEP-JP-99281
+        rvcPercent:
+          type: number
+          minimum: 0
+          maximum: 100
+          example: 54.5
+        originCountry:
+          type: string
+          example: JP
+    OriginCertificate:
+      oneOf:
+        - $ref: '#/components/schemas/Eur1Certificate'
+        - $ref: '#/components/schemas/UsmcaCertificate'
+        - $ref: '#/components/schemas/RcepCertificate'
+      discriminator:
+        propertyName: agreement
+        mapping:
+          eur1: '#/components/schemas/Eur1Certificate'
+          usmca: '#/components/schemas/UsmcaCertificate'
+          rcep: '#/components/schemas/RcepCertificate'
+    TariffSchedule:
+      type: object
+      required: [hsCode, description, destinationCountry, mfnRatePct, vatRatePct, requiresDualUseLicense]
+      properties:
+        hsCode:
+          type: string
+          example: "8507600090"
+        description:
+          type: string
+          example: Lithium-ion accumulators, industrial storage modules
+        destinationCountry:
+          type: string
+          example: FR
+        mfnRatePct:
+          type: number
+          example: 2.7
+        vatRatePct:
+          type: number
+          example: 20.0
+        weightDutyBrackets:
+          type: array
+          items:
+            type: array
+            prefixItems:
+              - type: number
+              - type: number
+              - type: number
+            minItems: 3
+            maxItems: 3
+        requiresDualUseLicense:
+          type: boolean
+          example: false
+        effectiveUntil:
+          type: [string, "null"]
+          format: date
+          examples: ["2026-12-31", null]
+    DeclarationLineItem:
+      type: object
+      required: [lineNumber, hsCode, description, originCountry, netWeightKg, customsValue]
+      properties:
+        lineNumber:
+          type: integer
+          minimum: 1
+          example: 1
+        hsCode:
+          type: string
+          example: "8507600090"
+        description:
+          type: string
+          example: Rack-mount LiFePO4 battery module
+        originCountry:
+          type: string
+          example: JP
+        netWeightKg:
+          type: number
+          minimum: 0
+          example: 142.5
+        customsValue:
+          $ref: '#/components/schemas/MonetaryValue'
+        originCertificate:
+          $ref: '#/components/schemas/OriginCertificate'
+    SubmitDeclarationRequest:
+      type: object
+      required: [eoriNumber, originCountry, destinationCountry, incoterm, lineItems]
+      properties:
+        eoriNumber:
+          type: string
+          example: FR12345678900012
+        originCountry:
+          type: string
+          example: JP
+        destinationCountry:
+          type: string
+          example: FR
+        incoterm:
+          $ref: '#/components/schemas/Incoterm'
+        freightCost:
+          $ref: '#/components/schemas/MonetaryValue'
+        lineItems:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/DeclarationLineItem'
+    AmendDeclarationRequest:
+      type: object
+      required: [reason, lineItems]
+      properties:
+        reason:
+          type: string
+          example: Updated HS-10 classification per binding tariff ruling
+        lineItems:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/DeclarationLineItem'
+    CustomsDeclaration:
+      type: object
+      required: [declarationId, mrn, status, eoriNumber, originCountry, destinationCountry, incoterm, lineItems, filedAt]
+      properties:
+        declarationId:
+          type: string
+          example: decl_2026_09412
+        mrn:
+          type: string
+          example: 26FR00019283746501
+        status:
+          $ref: '#/components/schemas/DeclarationStatus'
+        eoriNumber:
+          type: string
+          example: FR12345678900012
+        originCountry:
+          type: string
+          example: JP
+        destinationCountry:
+          type: string
+          example: FR
+        incoterm:
+          $ref: '#/components/schemas/Incoterm'
+        lineItems:
+          type: array
+          items:
+            $ref: '#/components/schemas/DeclarationLineItem'
+        totalDuty:
+          $ref: '#/components/schemas/MonetaryValue'
+        totalVat:
+          $ref: '#/components/schemas/MonetaryValue'
+        inspectionHoldReason:
+          type: [string, "null"]
+          examples: ["Random x-ray verification", null]
+        filedAt:
+          type: string
+          format: date-time
+          example: "2026-10-16T08:00:00Z"
+        releasedAt:
+          type: [string, "null"]
+          format: date-time
+          examples: ["2026-10-16T11:30:00Z", null]
+    DeclarationPage:
+      type: object
+      required: [items, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CustomsDeclaration'
+        hasMore:
+          type: boolean
+          example: false
+    DutyCalculationRequest:
+      type: object
+      required: [originCountry, destinationCountry, incoterm, lineItems]
+      properties:
+        originCountry:
+          type: string
+          example: JP
+        destinationCountry:
+          type: string
+          example: FR
+        incoterm:
+          $ref: '#/components/schemas/Incoterm'
+        freightCost:
+          $ref: '#/components/schemas/MonetaryValue'
+        insuranceCost:
+          $ref: '#/components/schemas/MonetaryValue'
+        lineItems:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/DeclarationLineItem'
+    DutyLineBreakdown:
+      type: object
+      required: [lineNumber, hsCode, appliedRatePct, dutyAmount, vatAmount]
+      properties:
+        lineNumber:
+          type: integer
+          example: 1
+        hsCode:
+          type: string
+          example: "8507600090"
+        appliedRatePct:
+          type: number
+          example: 0.0
+        dutyAmount:
+          $ref: '#/components/schemas/MonetaryValue'
+        vatAmount:
+          $ref: '#/components/schemas/MonetaryValue'
+    DutyCalculationResult:
+      type: object
+      required: [totalCustomsValue, totalDuty, totalVat, totalLandedCost, lines]
+      properties:
+        totalCustomsValue:
+          $ref: '#/components/schemas/MonetaryValue'
+        totalDuty:
+          $ref: '#/components/schemas/MonetaryValue'
+        totalVat:
+          $ref: '#/components/schemas/MonetaryValue'
+        totalLandedCost:
+          $ref: '#/components/schemas/MonetaryValue'
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/DutyLineBreakdown'
+    ReleaseInspectionRequest:
+      type: object
+      required: [officerBadgeId, inspectionReportCode]
+      properties:
+        officerBadgeId:
+          type: string
+          example: FR-DOUANE-7741
+        inspectionReportCode:
+          type: string
+          example: INSP-CLEAR-00
+        remarks:
+          type: [string, "null"]
+          examples: ["Seals intact and manifest verified", null]
+    ClearanceWebhookEvent:
+      type: object
+      required: [eventId, declaration, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          example: 44556677-8899-4aaa-bbbb-ccccddddeeee
+        declaration:
+          $ref: '#/components/schemas/CustomsDeclaration'
+        occurredAt:
+          type: string
+          format: date-time
+          example: "2026-10-16T11:30:05Z"
+    CustomsProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          example: https://customs.trade.example.io/problems/invalid-hs-code
+        title:
+          type: string
+          example: Invalid HS-10 classification code
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: [string, "null"]
+          examples: ["HS code 9999999999 is not valid in EU TARIC", null]

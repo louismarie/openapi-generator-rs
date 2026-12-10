@@ -1,0 +1,640 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Cross-Border Payment Rails & SEPA Instant API
+  summary: OpenAPI 3.1.1 ISO 20022 cross-border clearing, SEPA Instant (SCT Inst), SWIFT gpi tracking, and real-time FX locking.
+  description: Production treasury & payment-rail orchestration API featuring OpenAPI 3.1.1 const-discriminated rail instructions, JSON Schema 2020-12 prefixItems settlement windows, nullable type arrays, idempotent transfer submission, sanctions screening, and settlement webhooks.
+  version: 2.3.0
+servers:
+  - url: https://rails.payments.example.io/v2
+security:
+  - paymentsBearer: []
+tags:
+  - name: transfers
+  - name: fx_quotes
+  - name: compliance
+paths:
+  /transfers:
+    get:
+      tags: [transfers]
+      operationId: listPaymentTransfers
+      summary: List cross-border and SEPA Instant payment transfers
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: '#/components/schemas/TransferStatus'
+        - name: rail
+          in: query
+          schema:
+            type: string
+            enum: [sepa_instant, swift_gpi, fednow]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            example: 50
+      responses:
+        '200':
+          description: Paginated payment transfers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TransferPage'
+        '400':
+          description: Invalid query filter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '500':
+          description: Clearing gateway internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+    post:
+      tags: [transfers]
+      operationId: initiatePaymentTransfer
+      summary: Submit an idempotent ISO 20022 payment instruction to SEPA Instant, SWIFT gpi, or FedNow
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+            example: 8f9c2d10-4b72-4a2b-9c31-6e2f8a10b4c2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitiateTransferRequest'
+      responses:
+        '201':
+          description: Transfer accepted for real-time clearing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTransfer'
+        '409':
+          description: Idempotency conflict with mismatched payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '422':
+          description: Rail validation or sanctions block
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '503':
+          description: Upstream clearing scheme temporarily unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+  /transfers/{transferId}:
+    parameters:
+      - name: transferId
+        in: path
+        required: true
+        schema:
+          type: string
+          example: tx_01J9SEPA8821
+    get:
+      tags: [transfers]
+      operationId: getPaymentTransfer
+      summary: Retrieve live settlement state and SWIFT gpi UETR tracking hops
+      responses:
+        '200':
+          description: Payment transfer record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentTransfer'
+        '404':
+          description: Transfer not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+  /transfers/{transferId}/recall:
+    parameters:
+      - name: transferId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [transfers]
+      operationId: recallSepaTransfer
+      summary: Initiate an ISO 20022 camt.056 recall request for a settled SEPA transfer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RecallRequest'
+      responses:
+        '202':
+          description: Recall request queued with beneficiary PSP
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecallReceipt'
+        '404':
+          description: Transfer not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '409':
+          description: Transfer is not eligible for recall
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+  /fx/quotes:
+    post:
+      tags: [fx_quotes]
+      operationId: createFxQuote
+      summary: Lock a guaranteed cross-currency FX conversion rate for settlement
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateFxQuoteRequest'
+      responses:
+        '201':
+          description: Guaranteed FX quote locked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxQuote'
+        '422':
+          description: Unsupported currency pair or expired liquidity window
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '503':
+          description: FX liquidity provider unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+  /fx/quotes/{quoteId}:
+    parameters:
+      - name: quoteId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [fx_quotes]
+      operationId: getFxQuote
+      summary: Fetch an existing FX quote and remaining lock validity
+      responses:
+        '200':
+          description: FX quote details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FxQuote'
+        '404':
+          description: FX quote not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+  /compliance/screenings:
+    post:
+      tags: [compliance]
+      operationId: screenSanctionsCounterparty
+      summary: Run pre-flight AML/sanctions screening on beneficiary IBAN/BIC and legal entity
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SanctionsScreeningRequest'
+      responses:
+        '200':
+          description: Screening decision
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SanctionsScreeningResult'
+        '400':
+          description: Malformed screening request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+        '500':
+          description: Sanctions engine error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PaymentProblem'
+webhooks:
+  paymentSettlementUpdated:
+    post:
+      tags: [transfers]
+      operationId: onPaymentSettlementUpdated
+      summary: Outbound notification emitted when a transfer transitions to settled, returned, or rejected
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SettlementWebhookEvent'
+      responses:
+        '200':
+          description: Webhook acknowledged
+        '500':
+          description: Webhook consumer error
+components:
+  securitySchemes:
+    paymentsBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    mtlsApiKey:
+      type: apiKey
+      in: header
+      name: X-Client-Cert-Thumbprint
+  schemas:
+    TransferStatus:
+      type: string
+      enum:
+        - accepted
+        - pending_screening
+        - clearing
+        - settled
+        - recalled
+        - rejected
+      example: settled
+    CurrencyAmount:
+      type: object
+      required: [amount, currency]
+      properties:
+        amount:
+          type: string
+          format: decimal
+          example: "12500.50"
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          example: EUR
+    PartyAccount:
+      type: object
+      required: [legalName, countryCode]
+      properties:
+        legalName:
+          type: string
+          example: Meridian Logistics GmbH
+        iban:
+          type: [string, "null"]
+          examples: ["DE89370400440532013000", null]
+        bic:
+          type: [string, "null"]
+          examples: ["COBADEFFXXX", null]
+        routingNumber:
+          type: [string, "null"]
+          examples: ["021000021", null]
+        countryCode:
+          type: string
+          minLength: 2
+          maxLength: 2
+          example: DE
+    SepaInstantRail:
+      type: object
+      required: [rail, creditorIban, endToEndId, instantTimeoutMs]
+      properties:
+        rail:
+          const: sepa_instant
+        creditorIban:
+          type: string
+          example: FR7630006000011234567890189
+        endToEndId:
+          type: string
+          maxLength: 35
+          example: E2E-2026-009182
+        instantTimeoutMs:
+          type: integer
+          minimum: 1000
+          maximum: 10000
+          example: 8000
+        purposeCode:
+          type: [string, "null"]
+          examples: ["SUPP", null]
+    SwiftGpiRail:
+      type: object
+      required: [rail, uetr, intermediaryBics, chargeBearer]
+      properties:
+        rail:
+          const: swift_gpi
+        uetr:
+          type: string
+          format: uuid
+          example: 97ed4827-7b6f-4491-a06f-b548d5a7512d
+        intermediaryBics:
+          type: array
+          items:
+            type: string
+          example: ["DEUTDEFFXXX"]
+        chargeBearer:
+          type: string
+          enum: [OUR, SHA, BEN]
+          example: SHA
+    FedNowRail:
+      type: object
+      required: [rail, routingAba, accountNumber, settlementWindow]
+      properties:
+        rail:
+          const: fednow
+        routingAba:
+          type: string
+          example: "021000021"
+        accountNumber:
+          type: string
+          example: "000123456789"
+        settlementWindow:
+          type: array
+          prefixItems:
+            - type: integer
+            - type: integer
+            - type: string
+          minItems: 3
+          maxItems: 3
+    PaymentRailInstruction:
+      oneOf:
+        - $ref: '#/components/schemas/SepaInstantRail'
+        - $ref: '#/components/schemas/SwiftGpiRail'
+        - $ref: '#/components/schemas/FedNowRail'
+      discriminator:
+        propertyName: rail
+        mapping:
+          sepa_instant: '#/components/schemas/SepaInstantRail'
+          swift_gpi: '#/components/schemas/SwiftGpiRail'
+          fednow: '#/components/schemas/FedNowRail'
+    InitiateTransferRequest:
+      type: object
+      required: [debtor, creditor, instructedAmount, railInstruction]
+      properties:
+        debtor:
+          $ref: '#/components/schemas/PartyAccount'
+        creditor:
+          $ref: '#/components/schemas/PartyAccount'
+        instructedAmount:
+          $ref: '#/components/schemas/CurrencyAmount'
+        fxQuoteId:
+          type: [string, "null"]
+          examples: ["fxq_99201", null]
+        railInstruction:
+          $ref: '#/components/schemas/PaymentRailInstruction'
+        remittanceInfo:
+          type: [string, "null"]
+          examples: ["Invoice INV-2026-441", null]
+    GpiTrackingHop:
+      type: object
+      required: [bankBic, status, recordedAt]
+      properties:
+        bankBic:
+          type: string
+          example: BNPAFRPPXXX
+        status:
+          type: string
+          enum: [ACSP, ACCC, RJCT, PDNG]
+          example: ACCC
+        deductedFee:
+          $ref: '#/components/schemas/CurrencyAmount'
+        recordedAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T14:22:10Z"
+    PaymentTransfer:
+      type: object
+      required:
+        - id
+        - status
+        - debtor
+        - creditor
+        - instructedAmount
+        - railInstruction
+        - createdAt
+      properties:
+        id:
+          type: string
+          example: tx_01J9SEPA8821
+        status:
+          $ref: '#/components/schemas/TransferStatus'
+        debtor:
+          $ref: '#/components/schemas/PartyAccount'
+        creditor:
+          $ref: '#/components/schemas/PartyAccount'
+        instructedAmount:
+          $ref: '#/components/schemas/CurrencyAmount'
+        settledAmount:
+          $ref: '#/components/schemas/CurrencyAmount'
+        railInstruction:
+          $ref: '#/components/schemas/PaymentRailInstruction'
+        trackingHops:
+          type: array
+          items:
+            $ref: '#/components/schemas/GpiTrackingHop'
+        settlementCutoff:
+          type: array
+          prefixItems:
+            - type: integer
+            - type: integer
+            - type: string
+          minItems: 3
+          maxItems: 3
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T14:22:01Z"
+        settledAt:
+          type: [string, "null"]
+          format: date-time
+          examples: ["2026-10-15T14:22:05Z", null]
+    TransferPage:
+      type: object
+      required: [items, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PaymentTransfer'
+        nextCursor:
+          type: [string, "null"]
+          examples: ["cur_019283", null]
+        hasMore:
+          type: boolean
+          example: false
+    RecallRequest:
+      type: object
+      required: [reasonCode, narrative]
+      properties:
+        reasonCode:
+          type: string
+          enum: [DUPL, FRAD, TECH, CUST]
+          example: DUPL
+        narrative:
+          type: string
+          example: Duplicate payroll disbursement
+    RecallReceipt:
+      type: object
+      required: [recallId, transferId, status, submittedAt]
+      properties:
+        recallId:
+          type: string
+          example: rcl_44102
+        transferId:
+          type: string
+          example: tx_01J9SEPA8821
+        status:
+          type: string
+          enum: [queued, accepted_by_beneficiary, rejected_by_beneficiary]
+          example: queued
+        submittedAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T14:30:00Z"
+    CreateFxQuoteRequest:
+      type: object
+      required: [sourceCurrency, targetCurrency, sourceAmount]
+      properties:
+        sourceCurrency:
+          type: string
+          example: EUR
+        targetCurrency:
+          type: string
+          example: USD
+        sourceAmount:
+          type: string
+          format: decimal
+          example: "50000.00"
+        lockSeconds:
+          type: integer
+          minimum: 10
+          maximum: 300
+          example: 60
+    FxQuote:
+      type: object
+      required: [quoteId, sourceCurrency, targetCurrency, exchangeRate, targetAmount, expiresAt]
+      properties:
+        quoteId:
+          type: string
+          example: fxq_99201
+        sourceCurrency:
+          type: string
+          example: EUR
+        targetCurrency:
+          type: string
+          example: USD
+        exchangeRate:
+          type: string
+          format: decimal
+          example: "1.08425"
+        targetAmount:
+          type: string
+          format: decimal
+          example: "54212.50"
+        expiresAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T14:25:00Z"
+    SanctionsScreeningRequest:
+      type: object
+      required: [counterparty, amount]
+      properties:
+        counterparty:
+          $ref: '#/components/schemas/PartyAccount'
+        amount:
+          $ref: '#/components/schemas/CurrencyAmount'
+    SanctionsScreeningResult:
+      type: object
+      required: [screeningId, decision, riskScore, matchedLists]
+      properties:
+        screeningId:
+          type: string
+          example: scr_77812
+        decision:
+          type: string
+          enum: [clear, manual_review, blocked]
+          example: clear
+        riskScore:
+          type: number
+          minimum: 0
+          maximum: 100
+          example: 4.5
+        matchedLists:
+          type: array
+          items:
+            type: string
+          example: []
+    SettlementWebhookEvent:
+      type: object
+      required: [eventId, eventType, transfer, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          example: 11223344-5566-4777-8888-99990000aabb
+        eventType:
+          type: string
+          enum: [transfer.settled, transfer.rejected, transfer.recalled]
+          example: transfer.settled
+        transfer:
+          $ref: '#/components/schemas/PaymentTransfer'
+        occurredAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T14:22:06Z"
+    PaymentProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          example: https://rails.payments.example.io/problems/invalid-instruction
+        title:
+          type: string
+          example: Invalid payment instruction
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: [string, "null"]
+          examples: ["Creditor IBAN checksum failed", null]
+        isoReasonCode:
+          type: [string, "null"]
+          examples: ["AC01", null]

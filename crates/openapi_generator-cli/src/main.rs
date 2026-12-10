@@ -2,9 +2,10 @@
 
 use clap::{Parser, Subcommand};
 use openapi_generator_core::{
-    diff_paths, generate, load_generator_config, load_openapitools_config, load_spec_from_path,
-    parse_key_value_list, parse_spec, serve_blocking, validate, validate_arazzo_path,
-    BatchGeneratorEntry, GeneratorOptions, LoadOptions, MockEngine, Target, TemplateOverrides,
+    diff_paths, generate, lint_path, load_generator_config, load_openapitools_config,
+    load_spec_from_path, parse_key_value_list, parse_spec, serve_blocking, validate,
+    validate_arazzo_path, BatchGeneratorEntry, GeneratorOptions, LintSeverity, LoadOptions,
+    MockEngine, Target, TemplateOverrides,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,7 +31,7 @@ enum Command {
         #[arg(short = 'i', long = "input-spec")]
         input: Option<PathBuf>,
 
-        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`, `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`).
+        /// Generator to use (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`, `typescript-node-cli`, `typescript-mcp-server`, `python`, `python-httpx`, `python-stdlib-server`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`, `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`, `php-server`, `php-cli`).
         #[arg(short = 'g', long = "generator-name")]
         generator: Option<String>,
 
@@ -190,11 +191,34 @@ enum Command {
         /// Path to the candidate (new) OpenAPI specification.
         new_spec: PathBuf,
 
-        /// Output format (`text` or `json`).
+        /// Output format (`text`, `json`, or `sarif` for OASIS SARIF 2.1.0).
         #[arg(long, default_value = "text")]
         format: String,
 
         /// Allow relative `$ref` files outside each specification's directory.
+        #[arg(long = "allow-outside-root")]
+        allow_outside_root: bool,
+    },
+
+    /// Spectral-style API governance linter emitting human text, JSON, or OASIS SARIF 2.1.0 (missing operationId, missing 4xx/5xx error responses, unauthenticated mutations, unused components.schemas, invalid example types).
+    Lint {
+        /// Path to the OpenAPI specification file (positional).
+        #[arg(value_name = "SPEC")]
+        spec: Option<PathBuf>,
+
+        /// Path to the OpenAPI specification file (`-i` / `--input-spec`).
+        #[arg(short = 'i', long = "input-spec")]
+        input: Option<PathBuf>,
+
+        /// Output format (`text`, `json`, or `sarif` for OASIS SARIF 2.1.0).
+        #[arg(long, default_value = "text")]
+        format: String,
+
+        /// Minimum finding severity that triggers a non-zero exit code (`error`, `warning`, or `note`).
+        #[arg(long = "fail-severity", default_value = "error")]
+        fail_severity: String,
+
+        /// Allow relative `$ref` files outside the entry specification's directory.
         #[arg(long = "allow-outside-root")]
         allow_outside_root: bool,
     },
@@ -534,16 +558,69 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         .map_err(|e| format!("failed to serialize diff report: {e}"))?;
                     println!("{json}");
                 }
+                "sarif" => {
+                    let sarif = report.to_sarif(&new_spec.to_string_lossy());
+                    let json = serde_json::to_string_pretty(&sarif)
+                        .map_err(|e| format!("failed to serialize SARIF diff report: {e}"))?;
+                    println!("{json}");
+                }
                 "text" => {
                     print!("{}", report.format_text());
                 }
                 other => {
                     return Err(format!(
-                        "unsupported --format `{other}` (expected `text` or `json`)"
+                        "unsupported --format `{other}` (expected `text`, `json`, or `sarif`)"
                     ));
                 }
             }
             if report.has_breaking() {
+                Ok(ExitCode::from(1))
+            } else {
+                Ok(ExitCode::SUCCESS)
+            }
+        }
+        Command::Lint {
+            spec,
+            input,
+            format,
+            fail_severity,
+            allow_outside_root,
+        } => {
+            let entry = input.or(spec).ok_or_else(|| {
+                "missing input specification — pass `lint <spec>` or `lint -i <spec>`".to_string()
+            })?;
+            let threshold = LintSeverity::parse(&fail_severity).ok_or_else(|| {
+                format!(
+                    "unsupported --fail-severity `{fail_severity}` (expected `error`, `warning`, or `note`)"
+                )
+            })?;
+            let load_opts = LoadOptions {
+                allow_outside_root,
+                ..LoadOptions::default()
+            };
+            let report = lint_path(&entry, &load_opts).map_err(|e| e.to_string())?;
+            match format.trim().to_ascii_lowercase().as_str() {
+                "json" => {
+                    let json = serde_json::to_string_pretty(&report)
+                        .map_err(|e| format!("failed to serialize lint report: {e}"))?;
+                    println!("{json}");
+                }
+                "sarif" => {
+                    let sarif = report.to_sarif();
+                    let json = serde_json::to_string_pretty(&sarif)
+                        .map_err(|e| format!("failed to serialize SARIF lint report: {e}"))?;
+                    println!("{json}");
+                }
+                "text" => {
+                    print!("{}", report.format_text());
+                }
+                other => {
+                    return Err(format!(
+                        "unsupported --format `{other}` (expected `text`, `json`, or `sarif`)"
+                    ));
+                }
+            }
+            if report.has_at_least(threshold) {
                 Ok(ExitCode::from(1))
             } else {
                 Ok(ExitCode::SUCCESS)

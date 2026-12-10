@@ -781,6 +781,29 @@ pub fn run_runtime_contract_suite(
         docker_go_img,
     ));
 
+    // 18. Generated `typescript-node-cli` <-> live generated `typescript-node-server` HTTP server!
+    if let Some(tsc) = tsc_bin {
+        results.push(run_ts_node_cli_ts_node_server_live(&tmp_root, tsc));
+    } else {
+        results.push(RuntimeTestResult {
+            suite: "petstore-ts-node-cli<->ts-node-server".to_string(),
+            target: "typescript-node-cli<->typescript-node-server".to_string(),
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail:
+                "tsc not available for typescript-node-cli <-> typescript-node-server live test"
+                    .to_string(),
+        });
+    }
+
+    // 19. Generated `php-cli` (strict PHP 8.3 stream transport) <-> live generated `php-server` (`php -S`)!
+    results.push(run_php_cli_php_server_live(
+        &tmp_root,
+        local_php,
+        docker_php_img,
+    ));
+
     results
 }
 
@@ -10601,6 +10624,1160 @@ func main() {
             requests_verified: 0,
             elapsed_ms,
             detail: format!("go-cli <-> go-server failed: {e}"),
+        },
+    }
+}
+
+/// Suite 18: Generated `typescript-node-cli` (zero-dep strict TypeScript / Node CLI using built-in
+/// `fetch`) <-> live generated `typescript-node-server` (zero-dep Node `node:http` server).
+fn run_ts_node_cli_ts_node_server_live(tmp_root: &Path, tsc: &Path) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-ts-node-cli<->ts-node-server".to_string();
+    let target_label = "typescript-node-cli<->typescript-node-server".to_string();
+
+    let base_dir = tmp_root.join("interop-ts-node-cli-server");
+    let _ = fs::remove_dir_all(&base_dir);
+    if let Err(e) = fs::create_dir_all(&base_dir) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to create working directory: {e}"),
+        };
+    }
+    let abs_base_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&base_dir))
+            .unwrap_or_else(|_| base_dir.clone())
+    });
+
+    let ts_srv_src = abs_base_dir.join("ts-server-src");
+    let ts_srv_dist = abs_base_dir.join("ts-server-dist");
+    let ts_cli_src = abs_base_dir.join("ts-cli-src");
+    let ts_cli_dist = abs_base_dir.join("ts-cli-dist");
+
+    let default_opts = GeneratorOptions::default();
+    let cli_opts = GeneratorOptions {
+        package_name: Some("petcli".to_string()),
+        ..GeneratorOptions::default()
+    };
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::TypescriptNodeServer,
+        &default_opts,
+        &ts_srv_src,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::TypescriptNodeCli,
+            &cli_opts,
+            &ts_cli_src,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    let ambient_dts = r#"declare module 'node:http' {
+    export interface IncomingHttpHeaders {
+        [header: string]: string | string[] | undefined;
+    }
+    export interface IncomingMessage {
+        method?: string;
+        url?: string;
+        headers: IncomingHttpHeaders;
+        on(event: 'data', listener: (chunk: Uint8Array | string) => void): this;
+        on(event: 'end', listener: () => void): this;
+        on(event: 'error', listener: (err: Error) => void): this;
+        on(event: string, listener: (...args: any[]) => void): this;
+    }
+    export interface ServerResponse {
+        writeHead(statusCode: number, headers?: Record<string, string | string[] | number>): this;
+        end(chunk?: Uint8Array | string, cb?: () => void): this;
+    }
+    export interface AddressInfo {
+        address: string;
+        family: string;
+        port: number;
+    }
+    export interface Server {
+        listen(port?: number, hostname?: string, listeningListener?: () => void): this;
+        address(): AddressInfo | string | null;
+        close(callback?: (err?: Error) => void): this;
+    }
+    export function createServer(
+        requestListener?: (req: IncomingMessage, res: ServerResponse) => void,
+    ): Server;
+}
+"#;
+
+    let ts_main = r#"import {
+    createServer,
+    created,
+    noContent,
+    ok,
+    HttpError,
+    PetStatus,
+    type CreatePetRequest,
+    type DeletePetRequest,
+    type GetPetByIdRequest,
+    type ListPetsRequest,
+    type Order,
+    type Pet,
+    type PetApiHandler,
+    type PlaceOrderRequest,
+    type ReplacePetRequest,
+    type StoreApiHandler,
+    type UpdatePetStatusRequest,
+} from './index';
+
+class InMemoryPetstore implements PetApiHandler, StoreApiHandler {
+    private nextPetId = 0;
+    private nextOrderId = 0;
+    private readonly pets = new Map<number, Pet>();
+    private readonly orders = new Map<number, Order>();
+
+    listPets(request: ListPetsRequest) {
+        const ids = Array.from(this.pets.keys()).sort((a, b) => a - b);
+        let out: Pet[] = [];
+        for (const id of ids) {
+            const p = this.pets.get(id);
+            if (!p) continue;
+            if (request.status && request.status.length > 0) {
+                if (!p.status || !request.status.includes(p.status)) {
+                    continue;
+                }
+            }
+            out.push(p);
+        }
+        if (request.limit !== undefined && request.limit < out.length) {
+            out = out.slice(0, Math.max(0, request.limit));
+        }
+        return ok(out);
+    }
+
+    createPet(request: CreatePetRequest) {
+        const id = ++this.nextPetId;
+        const np = request.newPet;
+        const pet: Pet = {
+            id,
+            name: np.name,
+            category: np.category,
+            photoUrls: np.photoUrls ?? [],
+            tags: np.tags,
+            status: np.status ?? PetStatus.Available,
+        };
+        this.pets.set(id, pet);
+        return created(pet);
+    }
+
+    getPetById(request: GetPetByIdRequest) {
+        const pet = this.pets.get(request.petId);
+        if (!pet) {
+            throw HttpError.notFound(`pet ${request.petId} not found`);
+        }
+        return ok(pet);
+    }
+
+    replacePet(request: ReplacePetRequest) {
+        if (!this.pets.has(request.petId)) {
+            throw HttpError.notFound(`pet ${request.petId} not found`);
+        }
+        const np = request.newPet;
+        const pet: Pet = {
+            id: request.petId,
+            name: np.name,
+            category: np.category,
+            photoUrls: np.photoUrls ?? [],
+            tags: np.tags,
+            status: np.status ?? PetStatus.Available,
+        };
+        this.pets.set(request.petId, pet);
+        return ok(pet);
+    }
+
+    updatePetStatus(request: UpdatePetStatusRequest) {
+        const existing = this.pets.get(request.petId);
+        if (!existing) {
+            throw HttpError.notFound(`pet ${request.petId} not found`);
+        }
+        const updated: Pet = {
+            ...existing,
+            status: request.petStatusUpdate.status,
+        };
+        this.pets.set(request.petId, updated);
+        return ok(updated);
+    }
+
+    deletePet(request: DeletePetRequest) {
+        if (!this.pets.delete(request.petId)) {
+            throw HttpError.notFound(`pet ${request.petId} not found`);
+        }
+        return noContent();
+    }
+
+    getInventory() {
+        const counts: { [key: string]: number } = {};
+        for (const p of this.pets.values()) {
+            if (p.status) {
+                counts[p.status] = (counts[p.status] || 0) + 1;
+            }
+        }
+        return ok(counts);
+    }
+
+    placeOrder(request: PlaceOrderRequest) {
+        const o = request.order;
+        const id = o.id && o.id !== 0 ? o.id : ++this.nextOrderId;
+        const saved: Order = {
+            ...o,
+            id,
+            complete: o.complete ?? true,
+        };
+        this.orders.set(id, saved);
+        return ok(saved);
+    }
+}
+
+const impl = new InMemoryPetstore();
+const server = createServer({ petApi: impl, storeApi: impl }, { basePath: '' });
+server.listen(0, '127.0.0.1', () => {
+    const addr = server.address();
+    if (addr && typeof addr === 'object') {
+        console.log(`PORT=${addr.port}`);
+    }
+});
+"#;
+
+    if let Err(e) = fs::write(ts_srv_src.join("__ambient_node_http.d.ts"), ambient_dts)
+        .and_then(|_| fs::write(ts_srv_src.join("main.ts"), ts_main))
+        .map_err(|e| e.to_string())
+        .and_then(|_| compile_ts_to_cjs(&ts_srv_src, &ts_srv_dist, tsc))
+        .and_then(|_| compile_ts_to_cjs(&ts_cli_src, &ts_cli_dist, tsc))
+    {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("TypeScript compile failed: {e}"),
+        };
+    }
+
+    let srv_entry = fs::canonicalize(ts_srv_dist.join("main.js"))
+        .unwrap_or_else(|_| ts_srv_dist.join("main.js"));
+    let cli_entry =
+        fs::canonicalize(ts_cli_dist.join("cli.js")).unwrap_or_else(|_| ts_cli_dist.join("cli.js"));
+
+    if !srv_entry.is_file() || !cli_entry.is_file() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!(
+                "compiled JS entry missing: server={} cli={}",
+                srv_entry.display(),
+                cli_entry.display()
+            ),
+        };
+    }
+
+    let mut srv_child = match Command::new("node")
+        .arg(&srv_entry)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to spawn typescript-node-server: {e}"),
+            };
+        }
+    };
+
+    let stop_srv = |c: &mut std::process::Child| {
+        let _ = c.kill();
+        let _ = c.wait();
+    };
+
+    let port = srv_child.stdout.take().and_then(|stdout| {
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line);
+        line.trim()
+            .strip_prefix("PORT=")
+            .and_then(|p| p.parse::<u16>().ok())
+    });
+    let Some(port) = port else {
+        stop_srv(&mut srv_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: "typescript-node-server did not emit PORT=<n> on startup".to_string(),
+        };
+    };
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    let run_cli = |args: &[&str]| -> Result<(i32, String, String), String> {
+        let out = Command::new("node")
+            .arg(&cli_entry)
+            .args(args)
+            .output()
+            .map_err(|e| {
+                format!(
+                    "failed to invoke typescript-node-cli ({}): {e}",
+                    cli_entry.display()
+                )
+            })?;
+        let code = out.status.code().unwrap_or(-1);
+        Ok((
+            code,
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    };
+
+    let res: Result<usize, String> = (|| {
+        // 0. --help and list-commands
+        let (code, stdout, stderr) = run_cli(&["--help"])?;
+        if code != 0 || !stdout.contains("create-pet") || !stdout.contains("list-pets") {
+            return Err(format!(
+                "--help failed (code={code}): stdout={stdout} stderr={stderr}"
+            ));
+        }
+
+        // 1. create-pet #1 (NodeNova, available) with --bearer-token
+        let (code, stdout, stderr) = run_cli(&[
+            "create-pet",
+            "--base-url",
+            &base_url,
+            "--bearer-token",
+            "ts-cli-bearer-token",
+            "--body-json",
+            r#"{"name":"NodeNova","photoUrls":["https://img.example.com/nova.png"],"status":"available"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #1 failed (code={code}): {stderr}"));
+        }
+        let p1: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #1 non-JSON stdout: {e} ({stdout})"))?;
+        if p1["id"].as_i64() != Some(1)
+            || p1["name"].as_str() != Some("NodeNova")
+            || !stdout.contains('\n')
+        {
+            return Err(format!("create-pet #1 unexpected pretty JSON: {stdout}"));
+        }
+
+        // 2. create-pet #2 (TsComet, pending) with --api-key (global flags before subcommand)
+        let (code, stdout, stderr) = run_cli(&[
+            "--base-url",
+            &base_url,
+            "--api-key",
+            "ts-cli-api-key",
+            "create-pet",
+            "--body-json",
+            r#"{"name":"TsComet","photoUrls":["https://img.example.com/comet.png"],"status":"pending"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #2 failed (code={code}): {stderr}"));
+        }
+        let p2: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #2 non-JSON stdout: {e}"))?;
+        if p2["id"].as_i64() != Some(2) || p2["name"].as_str() != Some("TsComet") {
+            return Err(format!("create-pet #2 unexpected payload: {stdout}"));
+        }
+
+        // 3. list-pets --query-limit 10 -> 2 pets
+        let (code, stdout, stderr) =
+            run_cli(&["list-pets", "--base-url", &base_url, "--query-limit", "10"])?;
+        if code != 0 {
+            return Err(format!("list-pets failed (code={code}): {stderr}"));
+        }
+        let all: Vec<Value> =
+            serde_json::from_str(&stdout).map_err(|e| format!("list-pets non-JSON: {e}"))?;
+        if all.len() != 2 {
+            return Err(format!("expected 2 pets from list-pets, got {}", all.len()));
+        }
+
+        // 4. list-pets --query-status available -> 1 pet (NodeNova)
+        let (code, stdout, stderr) = run_cli(&[
+            "list-pets",
+            "--base-url",
+            &base_url,
+            "--query-status",
+            "available",
+        ])?;
+        if code != 0 {
+            return Err(format!("filtered list-pets failed (code={code}): {stderr}"));
+        }
+        let avail: Vec<Value> = serde_json::from_str(&stdout)
+            .map_err(|e| format!("filtered list-pets non-JSON: {e}"))?;
+        if avail.len() != 1 || avail[0]["name"].as_str() != Some("NodeNova") {
+            return Err(format!("filtered list-pets unexpected: {stdout}"));
+        }
+
+        // 5. get-pet-by-id --path-pet-id 1 -> NodeNova
+        let (code, stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+        ])?;
+        if code != 0 {
+            return Err(format!("get-pet-by-id(1) failed (code={code}): {stderr}"));
+        }
+        let got: Value =
+            serde_json::from_str(&stdout).map_err(|e| format!("get-pet-by-id non-JSON: {e}"))?;
+        if got["name"].as_str() != Some("NodeNova") {
+            return Err(format!("get-pet-by-id(1) unexpected: {stdout}"));
+        }
+
+        // 6. update-pet-status --path-pet-id 1 --header-if-match '"etag-ts-1"' -> sold
+        let (code, stdout, stderr) = run_cli(&[
+            "update-pet-status",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+            "--header-if-match",
+            "\"etag-ts-1\"",
+            "--body-json",
+            r#"{"status":"sold","reason":"adopted via TS CLI"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("update-pet-status failed (code={code}): {stderr}"));
+        }
+        let patched: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("update-pet-status non-JSON: {e}"))?;
+        if patched["status"].as_str() != Some("sold") {
+            return Err(format!("update-pet-status unexpected: {stdout}"));
+        }
+
+        // 7. delete-pet --path-pet-id 2 --query-hard true -> 204 exit 0
+        let (code, _stdout, stderr) = run_cli(&[
+            "delete-pet",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+            "--query-hard",
+            "true",
+        ])?;
+        if code != 0 {
+            return Err(format!("delete-pet(2) failed (code={code}): {stderr}"));
+        }
+
+        // 8. get-pet-by-id --path-pet-id 2 -> 404 non-zero exit code!
+        let (code, _stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+        ])?;
+        if code == 0 || !stderr.contains("404") {
+            return Err(format!(
+                "expected non-zero exit code with HTTP 404 on deleted pet #2, got code={code} stderr={stderr}"
+            ));
+        }
+
+        Ok(8)
+    })();
+
+    stop_srv(&mut srv_child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match res {
+        Ok(reqs) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: reqs,
+            elapsed_ms,
+            detail: format!(
+                "{reqs} live CLI->HTTP requests verified: generated typescript-node-cli via Node fetch (--help, create-pet x2, list-pets, filtered list-pets, get-pet-by-id, update-pet-status, delete-pet, 404 non-zero exit) <-> live generated typescript-node-server (node:http)"
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("typescript-node-cli <-> typescript-node-server failed: {e}"),
+        },
+    }
+}
+
+/// Suite 19: Generated `php-cli` (zero-dep PHP 8.3 strict CLI using `stream_context_create` /
+/// `file_get_contents`) <-> live generated `php-server` (`php -S`).
+fn run_php_cli_php_server_live(
+    tmp_root: &Path,
+    local_php: bool,
+    docker_php_img: Option<&str>,
+) -> RuntimeTestResult {
+    let t0 = Instant::now();
+    let suite = "petstore-php-cli<->php-server".to_string();
+    let target_label = "php-cli<->php-server".to_string();
+
+    if !local_php && docker_php_img.is_none() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: 0.0,
+            detail: "neither local `php` nor Docker PHP 8.3 image available".to_string(),
+        };
+    }
+
+    let base_dir = tmp_root.join("interop-php-cli-server");
+    let _ = fs::remove_dir_all(&base_dir);
+    if let Err(e) = fs::create_dir_all(&base_dir) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to create working directory: {e}"),
+        };
+    }
+    let abs_base_dir = fs::canonicalize(&base_dir).unwrap_or_else(|_| {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(&base_dir))
+            .unwrap_or_else(|_| base_dir.clone())
+    });
+
+    let php_srv_dir = abs_base_dir.join("php-server");
+    let php_cli_dir = abs_base_dir.join("php-cli");
+    let default_opts = GeneratorOptions::default();
+
+    if let Err(e) = generate_fixture_sdk(
+        "fixtures/01_petstore_crud.yaml",
+        Target::PhpServer,
+        &default_opts,
+        &php_srv_dir,
+    )
+    .and_then(|_| {
+        generate_fixture_sdk(
+            "fixtures/01_petstore_crud.yaml",
+            Target::PhpCli,
+            &default_opts,
+            &php_cli_dir,
+        )
+    }) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("codegen setup failed: {e}"),
+        };
+    }
+
+    let php_entry = r#"<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/lib/autoload.php';
+
+use OpenAPI\Server\Api\PetApiController;
+use OpenAPI\Server\Api\PetApiHandlerInterface;
+use OpenAPI\Server\Api\StoreApiController;
+use OpenAPI\Server\Api\StoreApiHandlerInterface;
+use OpenAPI\Server\ApiServerException;
+use OpenAPI\Server\Model\NewPet;
+use OpenAPI\Server\Model\Order;
+use OpenAPI\Server\Model\Pet;
+use OpenAPI\Server\Model\PetStatus;
+use OpenAPI\Server\Model\PetStatusUpdate;
+use OpenAPI\Server\Router;
+use OpenAPI\Server\ServerRequest;
+use OpenAPI\Server\ServerResponse;
+
+final class FileBackedPetstoreCli implements PetApiHandlerInterface, StoreApiHandlerInterface
+{
+    public function __construct(private readonly string $stateFile) {}
+
+    /** @return array{nextPetId: int, nextOrderId: int, pets: array<string, array<string, mixed>>, orders: array<string, array<string, mixed>>} */
+    private function loadState(): array
+    {
+        if (!is_file($this->stateFile)) {
+            return ['nextPetId' => 0, 'nextOrderId' => 0, 'pets' => [], 'orders' => []];
+        }
+        $raw = file_get_contents($this->stateFile);
+        if (!is_string($raw) || $raw === '') {
+            return ['nextPetId' => 0, 'nextOrderId' => 0, 'pets' => [], 'orders' => []];
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            return ['nextPetId' => 0, 'nextOrderId' => 0, 'pets' => [], 'orders' => []];
+        }
+        return [
+            'nextPetId' => (int) ($decoded['nextPetId'] ?? 0),
+            'nextOrderId' => (int) ($decoded['nextOrderId'] ?? 0),
+            'pets' => is_array($decoded['pets'] ?? null) ? $decoded['pets'] : [],
+            'orders' => is_array($decoded['orders'] ?? null) ? $decoded['orders'] : [],
+        ];
+    }
+
+    /** @param array{nextPetId: int, nextOrderId: int, pets: array<string, array<string, mixed>>, orders: array<string, array<string, mixed>>} $state */
+    private function saveState(array $state): void
+    {
+        file_put_contents($this->stateFile, json_encode($state), LOCK_EX);
+    }
+
+    public function listPets(?int $limit, ?array $status, ?string $x_request_id, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        ksort($state['pets'], SORT_NUMERIC);
+        $allowed = null;
+        if ($status !== null && $status !== []) {
+            $allowed = array_map(
+                static fn (mixed $s): string => $s instanceof PetStatus ? $s->value : (string) $s,
+                $status,
+            );
+        }
+        $out = [];
+        foreach ($state['pets'] as $row) {
+            $pet = Pet::fromArray($row);
+            if ($allowed !== null) {
+                $st = $pet->status?->value;
+                if ($st === null || !in_array($st, $allowed, true)) {
+                    continue;
+                }
+            }
+            $out[] = $pet;
+        }
+        if ($limit !== null && $limit < count($out)) {
+            $out = array_slice($out, 0, max(0, $limit));
+        }
+        return ServerResponse::ok($out);
+    }
+
+    public function createPet(NewPet $new_pet, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $id = ++$state['nextPetId'];
+        $pet = new Pet(
+            id: $id,
+            name: $new_pet->name,
+            photo_urls: $new_pet->photo_urls ?? [],
+            category: $new_pet->category,
+            tags: $new_pet->tags,
+            status: $new_pet->status ?? PetStatus::AVAILABLE,
+        );
+        $state['pets'][(string) $id] = $pet->toArray();
+        $this->saveState($state);
+        return ServerResponse::created($pet);
+    }
+
+    public function getPetById(int $pet_id, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $key = (string) $pet_id;
+        if (!isset($state['pets'][$key])) {
+            throw ApiServerException::notFound("pet {$pet_id} not found");
+        }
+        return ServerResponse::ok(Pet::fromArray($state['pets'][$key]));
+    }
+
+    public function replacePet(int $pet_id, NewPet $new_pet, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $key = (string) $pet_id;
+        if (!isset($state['pets'][$key])) {
+            throw ApiServerException::notFound("pet {$pet_id} not found");
+        }
+        $pet = new Pet(
+            id: $pet_id,
+            name: $new_pet->name,
+            photo_urls: $new_pet->photo_urls ?? [],
+            category: $new_pet->category,
+            tags: $new_pet->tags,
+            status: $new_pet->status ?? PetStatus::AVAILABLE,
+        );
+        $state['pets'][$key] = $pet->toArray();
+        $this->saveState($state);
+        return ServerResponse::ok($pet);
+    }
+
+    public function updatePetStatus(int $pet_id, string $if_match, PetStatusUpdate $pet_status_update, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $key = (string) $pet_id;
+        if (!isset($state['pets'][$key])) {
+            throw ApiServerException::notFound("pet {$pet_id} not found");
+        }
+        $existing = Pet::fromArray($state['pets'][$key]);
+        $updated = new Pet(
+            id: $existing->id,
+            name: $existing->name,
+            photo_urls: $existing->photo_urls,
+            category: $existing->category,
+            tags: $existing->tags,
+            status: $pet_status_update->status,
+            birth_date: $existing->birth_date,
+            weight_kg: $existing->weight_kg,
+        );
+        $state['pets'][$key] = $updated->toArray();
+        $this->saveState($state);
+        return ServerResponse::ok($updated);
+    }
+
+    public function deletePet(int $pet_id, ?bool $hard, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $key = (string) $pet_id;
+        if (!isset($state['pets'][$key])) {
+            throw ApiServerException::notFound("pet {$pet_id} not found");
+        }
+        unset($state['pets'][$key]);
+        $this->saveState($state);
+        return ServerResponse::noContent();
+    }
+
+    public function getInventory(ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $counts = [];
+        foreach ($state['pets'] as $row) {
+            $pet = Pet::fromArray($row);
+            if ($pet->status !== null) {
+                $k = $pet->status->value;
+                $counts[$k] = ($counts[$k] ?? 0) + 1;
+            }
+        }
+        return ServerResponse::ok($counts);
+    }
+
+    public function placeOrder(Order $order, ServerRequest $request): ServerResponse
+    {
+        $state = $this->loadState();
+        $id = ($order->id !== null && $order->id !== 0) ? $order->id : ++$state['nextOrderId'];
+        $saved = new Order(
+            pet_id: $order->pet_id,
+            quantity: $order->quantity,
+            id: $id,
+            ship_date: $order->ship_date,
+            status: $order->status,
+            complete: $order->complete ?? true,
+        );
+        $state['orders'][(string) $id] = $saved->toArray();
+        $this->saveState($state);
+        return ServerResponse::ok($saved);
+    }
+}
+
+$stateFile = getenv('PETSTORE_STATE_FILE');
+if (!is_string($stateFile) || $stateFile === '') {
+    $stateFile = sys_get_temp_dir() . '/oapi_php_cli_srv_state.json';
+}
+
+$impl = new FileBackedPetstoreCli($stateFile);
+$router = new Router(basePath: '');
+(new PetApiController($impl))->register($router);
+(new StoreApiController($impl))->register($router);
+$router->handleGlobals();
+"#;
+
+    let entry_path = php_srv_dir.join("server_entry.php");
+    if let Err(e) = fs::write(&entry_path, php_entry) {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("failed to write PHP server entry script: {e}"),
+        };
+    }
+
+    let abs_entry_path = fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+    let abs_cli_entry = fs::canonicalize(php_cli_dir.join("cli.php"))
+        .unwrap_or_else(|_| php_cli_dir.join("cli.php"));
+    let abs_srv_dir = fs::canonicalize(&php_srv_dir).unwrap_or_else(|_| php_srv_dir.clone());
+    let abs_cli_dir = fs::canonicalize(&php_cli_dir).unwrap_or_else(|_| php_cli_dir.clone());
+
+    if !abs_entry_path.is_file() || !abs_cli_entry.is_file() {
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!(
+                "PHP entry script missing: server={} cli={}",
+                abs_entry_path.display(),
+                abs_cli_entry.display()
+            ),
+        };
+    }
+
+    let port = match TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()) {
+        Ok(addr) => addr.port(),
+        Err(e) => {
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("failed to pick ephemeral port: {e}"),
+            };
+        }
+    };
+
+    let state_file = format!(
+        "/tmp/oapi_php_cli_srv_state_{}_{}.json",
+        std::process::id(),
+        port
+    );
+    let _ = fs::remove_file(&state_file);
+    let docker_container_name = format!("oapi-php-cli-srv-{}-{}", std::process::id(), port);
+    let bind_addr = format!("127.0.0.1:{port}");
+    let docker_img = docker_php_img.unwrap_or("php:8.3-cli-alpine");
+
+    let mut srv_child = if local_php {
+        match Command::new("php")
+            .args(["-S", &bind_addr])
+            .arg(&abs_entry_path)
+            .env("PETSTORE_STATE_FILE", &state_file)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RuntimeTestResult {
+                    suite,
+                    target: target_label,
+                    passed: false,
+                    requests_verified: 0,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    detail: format!(
+                        "failed to spawn local php -S server ({}): {e}",
+                        abs_entry_path.display()
+                    ),
+                };
+            }
+        }
+    } else {
+        match Command::new("docker")
+            .args([
+                "run",
+                "--rm",
+                "--name",
+                &docker_container_name,
+                "--network",
+                "host",
+                "-e",
+                &format!("PETSTORE_STATE_FILE={state_file}"),
+                "-v",
+                &format!("{}:/work:ro", abs_srv_dir.display()),
+                docker_img,
+                "php",
+                "-S",
+                &bind_addr,
+                "/work/server_entry.php",
+            ])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => {
+                return RuntimeTestResult {
+                    suite,
+                    target: target_label,
+                    passed: false,
+                    requests_verified: 0,
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    detail: format!("failed to spawn docker php -S server: {e}"),
+                };
+            }
+        }
+    };
+
+    let stop_srv = |child: &mut std::process::Child| {
+        if !local_php {
+            let _ = Command::new("docker")
+                .args(["rm", "-f", &docker_container_name])
+                .output();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_file(&state_file);
+    };
+
+    let mut ready = false;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Ok(Some(status)) = srv_child.try_wait() {
+            let mut err_buf = String::new();
+            if let Some(mut se) = srv_child.stderr.take() {
+                let _ = se.read_to_string(&mut err_buf);
+            }
+            stop_srv(&mut srv_child);
+            return RuntimeTestResult {
+                suite,
+                target: target_label,
+                passed: false,
+                requests_verified: 0,
+                elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                detail: format!("php -S exited early ({status}): {}", err_buf.trim()),
+            };
+        }
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    if !ready {
+        stop_srv(&mut srv_child);
+        return RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            detail: format!("php -S did not start listening on {bind_addr} within 10s"),
+        };
+    }
+
+    let base_url = format!("http://127.0.0.1:{port}");
+
+    let run_cli = |args: &[&str]| -> Result<(i32, String, String), String> {
+        let out = if local_php {
+            Command::new("php")
+                .arg(&abs_cli_entry)
+                .args(args)
+                .output()
+                .map_err(|e| {
+                    format!(
+                        "failed to invoke local php-cli ({}): {e}",
+                        abs_cli_entry.display()
+                    )
+                })?
+        } else {
+            Command::new("docker")
+                .args([
+                    "run",
+                    "--rm",
+                    "--network",
+                    "host",
+                    "-v",
+                    &format!("{}:/cli:ro", abs_cli_dir.display()),
+                    docker_img,
+                    "php",
+                    "/cli/cli.php",
+                ])
+                .args(args)
+                .output()
+                .map_err(|e| format!("failed to invoke docker php-cli: {e}"))?
+        };
+        let code = out.status.code().unwrap_or(-1);
+        Ok((
+            code,
+            String::from_utf8_lossy(&out.stdout).to_string(),
+            String::from_utf8_lossy(&out.stderr).to_string(),
+        ))
+    };
+
+    let res: Result<usize, String> = (|| {
+        // 0. --help lists generated subcommands
+        let (code, stdout, stderr) = run_cli(&["--help"])?;
+        if code != 0 || !stdout.contains("create-pet") || !stdout.contains("list-pets") {
+            return Err(format!(
+                "--help failed (code={code}): stdout={stdout} stderr={stderr}"
+            ));
+        }
+
+        // 1. create-pet #1 (ElePHPant, available) with --bearer-token
+        let (code, stdout, stderr) = run_cli(&[
+            "create-pet",
+            "--base-url",
+            &base_url,
+            "--bearer-token",
+            "php-cli-bearer-token",
+            "--body-json",
+            r#"{"name":"ElePHPant","photoUrls":["https://img.example.com/elephpant.png"],"status":"available"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #1 failed (code={code}): {stderr}"));
+        }
+        let p1: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #1 non-JSON stdout: {e} ({stdout})"))?;
+        if p1["id"].as_i64() != Some(1)
+            || p1["name"].as_str() != Some("ElePHPant")
+            || !stdout.contains('\n')
+        {
+            return Err(format!("create-pet #1 unexpected pretty JSON: {stdout}"));
+        }
+
+        // 2. create-pet #2 (PhpFalcon, pending) with --api-key (global flags before subcommand)
+        let (code, stdout, stderr) = run_cli(&[
+            "--base-url",
+            &base_url,
+            "--api-key",
+            "php-cli-api-key",
+            "create-pet",
+            "--body-json",
+            r#"{"name":"PhpFalcon","photoUrls":["https://img.example.com/falcon.png"],"status":"pending"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("create-pet #2 failed (code={code}): {stderr}"));
+        }
+        let p2: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("create-pet #2 non-JSON stdout: {e}"))?;
+        if p2["id"].as_i64() != Some(2) || p2["name"].as_str() != Some("PhpFalcon") {
+            return Err(format!("create-pet #2 unexpected payload: {stdout}"));
+        }
+
+        // 3. list-pets --query-limit 10 -> 2 pets
+        let (code, stdout, stderr) =
+            run_cli(&["list-pets", "--base-url", &base_url, "--query-limit", "10"])?;
+        if code != 0 {
+            return Err(format!("list-pets failed (code={code}): {stderr}"));
+        }
+        let all: Vec<Value> =
+            serde_json::from_str(&stdout).map_err(|e| format!("list-pets non-JSON: {e}"))?;
+        if all.len() != 2 {
+            return Err(format!("expected 2 pets from list-pets, got {}", all.len()));
+        }
+
+        // 4. list-pets --query-status available -> 1 pet (ElePHPant)
+        let (code, stdout, stderr) = run_cli(&[
+            "list-pets",
+            "--base-url",
+            &base_url,
+            "--query-status",
+            "available",
+        ])?;
+        if code != 0 {
+            return Err(format!("filtered list-pets failed (code={code}): {stderr}"));
+        }
+        let avail: Vec<Value> = serde_json::from_str(&stdout)
+            .map_err(|e| format!("filtered list-pets non-JSON: {e}"))?;
+        if avail.len() != 1 || avail[0]["name"].as_str() != Some("ElePHPant") {
+            return Err(format!("filtered list-pets unexpected: {stdout}"));
+        }
+
+        // 5. get-pet-by-id --path-pet-id 1 -> ElePHPant
+        let (code, stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+        ])?;
+        if code != 0 {
+            return Err(format!("get-pet-by-id(1) failed (code={code}): {stderr}"));
+        }
+        let got: Value =
+            serde_json::from_str(&stdout).map_err(|e| format!("get-pet-by-id non-JSON: {e}"))?;
+        if got["name"].as_str() != Some("ElePHPant") {
+            return Err(format!("get-pet-by-id(1) unexpected: {stdout}"));
+        }
+
+        // 6. update-pet-status --path-pet-id 1 --header-if-match '"etag-php-1"' -> sold
+        let (code, stdout, stderr) = run_cli(&[
+            "update-pet-status",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "1",
+            "--header-if-match",
+            "\"etag-php-1\"",
+            "--body-json",
+            r#"{"status":"sold","reason":"adopted via PHP CLI"}"#,
+        ])?;
+        if code != 0 {
+            return Err(format!("update-pet-status failed (code={code}): {stderr}"));
+        }
+        let patched: Value = serde_json::from_str(&stdout)
+            .map_err(|e| format!("update-pet-status non-JSON: {e}"))?;
+        if patched["status"].as_str() != Some("sold") {
+            return Err(format!("update-pet-status unexpected: {stdout}"));
+        }
+
+        // 7. delete-pet --path-pet-id 2 --query-hard true -> 204 exit 0
+        let (code, _stdout, stderr) = run_cli(&[
+            "delete-pet",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+            "--query-hard",
+            "true",
+        ])?;
+        if code != 0 {
+            return Err(format!("delete-pet(2) failed (code={code}): {stderr}"));
+        }
+
+        // 8. get-pet-by-id --path-pet-id 2 -> 404 non-zero exit code!
+        let (code, _stdout, stderr) = run_cli(&[
+            "get-pet-by-id",
+            "--base-url",
+            &base_url,
+            "--path-pet-id",
+            "2",
+        ])?;
+        if code == 0 || !stderr.contains("404") {
+            return Err(format!(
+                "expected non-zero exit code with HTTP 404 on deleted pet #2, got code={code} stderr={stderr}"
+            ));
+        }
+
+        Ok(8)
+    })();
+
+    stop_srv(&mut srv_child);
+    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    match res {
+        Ok(reqs) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: true,
+            requests_verified: reqs,
+            elapsed_ms,
+            detail: format!(
+                "{reqs} live CLI->HTTP requests verified: generated zero-dep php-cli (stream_context_create/file_get_contents; --help, create-pet x2, list-pets, filtered list-pets, get-pet-by-id, update-pet-status, delete-pet, 404 non-zero exit) <-> live generated php-server (php -S)"
+            ),
+        },
+        Err(e) => RuntimeTestResult {
+            suite,
+            target: target_label,
+            passed: false,
+            requests_verified: 0,
+            elapsed_ms,
+            detail: format!("php-cli <-> php-server failed: {e}"),
         },
     }
 }

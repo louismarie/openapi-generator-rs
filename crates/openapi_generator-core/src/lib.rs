@@ -6,12 +6,13 @@
 //! Pure Rust OpenAPI 3.0 / 3.1.1 / Swagger 2.0 & Arazzo 1.0.0 engine: YAML/JSON loading,
 //! multi-file and JSON-Pointer `$ref` resolution with cycle detection and path-traversal
 //! sandboxing, a language-neutral IR, OpenAPI & Arazzo validation, breaking-change diffing,
-//! built-in OpenAPI mock server, and twenty-two production SDK, CLI, MCP & server generators
-//! (`typescript-fetch`, `typescript-axios`, `typescript-tanstack-query`, `typescript-zod`,
-//! `typescript-node-server`, `typescript-mcp-server`, `python`, `python-httpx`,
+//! built-in OpenAPI mock server, Spectral-style SARIF 2.1.0 governance linting, and twenty-four
+//! production SDK, CLI, MCP & server generators (`typescript-fetch`, `typescript-axios`,
+//! `typescript-tanstack-query`, `typescript-zod`, `typescript-node-server`,
+//! `typescript-node-cli`, `typescript-mcp-server`, `python`, `python-httpx`,
 //! `python-stdlib-server`, `go`, `go-server`, `go-cli`, `rust`, `rust-axum`, `rust-cli`,
 //! `rust-mcp-server`, `python-fastapi`, `java`, `java-httpclient`, `java-server`, `php`,
-//! `php-server`).
+//! `php-server`, `php-cli`).
 //!
 //! Library code never panics on malformed input, contains no `unsafe`, and emits byte-for-byte
 //! deterministic output (all maps are `BTreeMap`/`BTreeSet`).
@@ -22,6 +23,7 @@ pub mod codegen;
 pub mod config;
 pub mod diff;
 pub mod error;
+pub mod governance;
 pub mod ir;
 pub mod loader;
 pub mod lower;
@@ -43,6 +45,10 @@ pub use config::{
 };
 pub use diff::{diff_docs, diff_ir, diff_paths, ApiChange, ChangeSeverity, DiffReport};
 pub use error::{GeneratorError, Result};
+pub use governance::{
+    diff_report_to_sarif, lint_doc, lint_path, lint_report_to_sarif, LintFinding, LintReport,
+    LintSeverity,
+};
 pub use ir::Ir;
 pub use loader::parse_spec;
 pub use lower::build_ir;
@@ -64,6 +70,7 @@ pub enum Target {
     TypescriptTanstackQuery,
     TypescriptZod,
     TypescriptNodeServer,
+    TypescriptNodeCli,
     TypescriptMcpServer,
     Python,
     PythonHttpx,
@@ -81,15 +88,17 @@ pub enum Target {
     JavaServer,
     Php,
     PhpServer,
+    PhpCli,
 }
 
 impl Target {
-    pub const ALL: [Target; 22] = [
+    pub const ALL: [Target; 24] = [
         Target::TypescriptFetch,
         Target::TypescriptAxios,
         Target::TypescriptTanstackQuery,
         Target::TypescriptZod,
         Target::TypescriptNodeServer,
+        Target::TypescriptNodeCli,
         Target::TypescriptMcpServer,
         Target::Python,
         Target::PythonHttpx,
@@ -107,6 +116,7 @@ impl Target {
         Target::JavaServer,
         Target::Php,
         Target::PhpServer,
+        Target::PhpCli,
     ];
 
     pub fn name(self) -> &'static str {
@@ -116,6 +126,7 @@ impl Target {
             Target::TypescriptTanstackQuery => "typescript-tanstack-query",
             Target::TypescriptZod => "typescript-zod",
             Target::TypescriptNodeServer => "typescript-node-server",
+            Target::TypescriptNodeCli => "typescript-node-cli",
             Target::TypescriptMcpServer => "typescript-mcp-server",
             Target::Python => "python",
             Target::PythonHttpx => "python-httpx",
@@ -133,6 +144,7 @@ impl Target {
             Target::JavaServer => "java-server",
             Target::Php => "php",
             Target::PhpServer => "php-server",
+            Target::PhpCli => "php-cli",
         }
     }
 
@@ -152,6 +164,9 @@ impl Target {
             }
             Target::TypescriptNodeServer => {
                 "Zero-dependency Node 22/24 TypeScript HTTP server stub built on node:http (handler interfaces, typed router, param extraction, JSON validation & createServer)"
+            }
+            Target::TypescriptNodeCli => {
+                "Zero-dependency strict TypeScript / Node 22/24 CLI client using built-in fetch (cli.ts + package.json, subcommand per operationId, auth/param/body flags, pretty JSON stdout & non-zero 4xx/5xx exits)"
             }
             Target::TypescriptMcpServer => {
                 "Zero-dependency TypeScript Model Context Protocol (MCP) JSON-RPC 2.0 AI tool server (initialize, tools/list with JSON Schema inputSchema, tools/call via fetch)"
@@ -202,6 +217,9 @@ impl Target {
             Target::PhpServer => {
                 "Zero-dependency strict PHP 8.3 HTTP server router, per-tag handler interfaces, readonly DTOs (fromArray/toArray) and JSON response writer"
             }
+            Target::PhpCli => {
+                "Zero-dependency strict PHP 8.3 CLI client using stream_context_create / file_get_contents (cli.php, subcommand per operationId, auth/param/body flags, JSON stdout & non-zero 4xx/5xx exits)"
+            }
         }
     }
 
@@ -216,6 +234,9 @@ impl Target {
             "typescript-zod" | "ts-zod" | "zod" => Ok(Target::TypescriptZod),
             "typescript-node-server" | "ts-node-server" | "node-server" | "typescript-server" => {
                 Ok(Target::TypescriptNodeServer)
+            }
+            "typescript-node-cli" | "ts-node-cli" | "node-cli" | "ts-cli" | "cli-ts" => {
+                Ok(Target::TypescriptNodeCli)
             }
             "typescript-mcp-server" | "ts-mcp-server" | "mcp-server" | "typescript-mcp" | "mcp" => {
                 Ok(Target::TypescriptMcpServer)
@@ -243,6 +264,7 @@ impl Target {
             "java-server" | "java21-server" | "java-http-server" => Ok(Target::JavaServer),
             "php" | "php8" => Ok(Target::Php),
             "php-server" | "php8-server" | "php-http-server" => Ok(Target::PhpServer),
+            "php-cli" | "php8-cli" | "cli-php" => Ok(Target::PhpCli),
             other => Err(GeneratorError::UnknownGenerator(other.to_string())),
         }
     }
@@ -395,6 +417,7 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::TypescriptTanstackQuery => codegen::typescript_tanstack_query::generate(ir, opts),
         Target::TypescriptZod => codegen::typescript_zod::generate(ir, opts),
         Target::TypescriptNodeServer => codegen::typescript_node_server::generate(ir, opts),
+        Target::TypescriptNodeCli => codegen::typescript_node_cli::generate(ir, opts),
         Target::TypescriptMcpServer => codegen::typescript_mcp_server::generate(ir, opts),
         Target::Python => codegen::python::generate(ir, opts),
         Target::PythonHttpx => codegen::python_httpx::generate(ir, opts),
@@ -412,6 +435,7 @@ pub fn generate_ir(ir: &Ir, target: Target, opts: &GeneratorOptions) -> Result<G
         Target::JavaServer => codegen::java_server::generate(ir, opts),
         Target::Php => codegen::php::generate(ir, opts),
         Target::PhpServer => codegen::php_server::generate(ir, opts),
+        Target::PhpCli => codegen::php_cli::generate(ir, opts),
     }?;
     config::apply_template_overrides(&mut sdk, ir, target, opts)?;
     config::apply_global_properties(&mut sdk, target, opts);

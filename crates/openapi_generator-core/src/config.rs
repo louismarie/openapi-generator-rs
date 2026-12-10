@@ -507,6 +507,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
         | Target::TypescriptNodeServer
+        | Target::TypescriptNodeCli
         | Target::TypescriptMcpServer => {
             if rel == "models/index.ts" {
                 FileKind::ModelIndex
@@ -577,7 +578,7 @@ fn classify_sdk_file(target: Target, rel: &str) -> FileKind {
                 FileKind::Supporting
             }
         }
-        Target::Php | Target::PhpServer => {
+        Target::Php | Target::PhpServer | Target::PhpCli => {
             if rel.starts_with("lib/Model/") && rel.ends_with(".php") {
                 FileKind::Model
             } else if rel.starts_with("lib/Api/") && rel.ends_with(".php") {
@@ -653,6 +654,7 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
         | Target::TypescriptNodeServer
+        | Target::TypescriptNodeCli
         | Target::TypescriptMcpServer
         | Target::Go
         | Target::GoServer
@@ -661,7 +663,8 @@ fn format_header_comment(raw: &str, target: Target) -> String {
         | Target::JavaHttpClient
         | Target::JavaServer
         | Target::Php
-        | Target::PhpServer => {
+        | Target::PhpServer
+        | Target::PhpCli => {
             let mut out = String::from("/*\n");
             for line in trimmed.lines() {
                 if line.is_empty() {
@@ -753,6 +756,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         | Target::TypescriptTanstackQuery
         | Target::TypescriptZod
         | Target::TypescriptNodeServer
+        | Target::TypescriptNodeCli
         | Target::TypescriptMcpServer
         | Target::Rust
         | Target::RustAxum
@@ -763,7 +767,7 @@ fn inject_preamble(content: &str, preamble: &str, target: Target) -> String {
         | Target::JavaServer => {
             format!("{block}\n{content}")
         }
-        Target::Php | Target::PhpServer => {
+        Target::Php | Target::PhpServer | Target::PhpCli => {
             const STRICT_TAG: &str = "<?php\ndeclare(strict_types=1);\n";
             if let Some(rest) = content.strip_prefix(STRICT_TAG) {
                 format!("{STRICT_TAG}\n{block}\n{rest}")
@@ -832,10 +836,16 @@ pub(crate) fn apply_template_overrides(
         }
         if let Some(ref hdr) = rendered_header {
             if !hdr.is_empty() {
-                if matches!(target, Target::Php | Target::PhpServer) {
+                if matches!(target, Target::Php | Target::PhpServer | Target::PhpCli) {
                     const PHP_PREFIX: &str = "<?php\ndeclare(strict_types=1);\n";
                     if let Some(rest) = content.strip_prefix(PHP_PREFIX) {
                         *content = format!("{PHP_PREFIX}\n{hdr}{rest}");
+                    } else {
+                        *content = format!("{hdr}{content}");
+                    }
+                } else if content.starts_with("#!") {
+                    if let Some((shebang, rest)) = content.split_once('\n') {
+                        *content = format!("{shebang}\n{hdr}{rest}");
                     } else {
                         *content = format!("{hdr}{content}");
                     }

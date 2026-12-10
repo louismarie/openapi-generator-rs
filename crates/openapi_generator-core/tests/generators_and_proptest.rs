@@ -1082,7 +1082,7 @@ fn pass5_openapi31_typescript_zod_and_go_server_targets() {
     );
     assert_eq!(Target::from_name("zod").unwrap(), Target::TypescriptZod);
     assert_eq!(Target::from_name("go-server").unwrap(), Target::GoServer);
-    assert_eq!(Target::ALL.len(), 22);
+    assert_eq!(Target::ALL.len(), 24);
 
     // Fixture 36: OpenAPI 3.1.0 JSON Schema 2020-12 full feature coverage
     let f36 = load_fixture("36_openapi31_json_schema_2020_12.yaml");
@@ -1188,7 +1188,7 @@ fn pass6_python_httpx_java_server_and_fixtures_41_to_45() {
         Target::from_name("java21-server").unwrap(),
         Target::JavaServer
     );
-    assert_eq!(Target::ALL.len(), 22);
+    assert_eq!(Target::ALL.len(), 24);
 
     // Verify all 14 targets generate deterministically for fixtures 41..=45
     for rel in [
@@ -1310,7 +1310,7 @@ fn pass7_typescript_node_server_php_server_and_fixtures_46_to_50() {
     );
     assert_eq!(Target::from_name("php-server").unwrap(), Target::PhpServer);
     assert_eq!(Target::from_name("php8-server").unwrap(), Target::PhpServer);
-    assert_eq!(Target::ALL.len(), 22);
+    assert_eq!(Target::ALL.len(), 24);
 
     // Verify all 16 targets generate deterministically for fixtures 46..=50
     for rel in [
@@ -1414,7 +1414,7 @@ fn pass8_typescript_mcp_server_java_httpclient_and_fixtures_51_to_56() {
         Target::from_name("java-native").unwrap(),
         Target::JavaHttpClient
     );
-    assert_eq!(Target::ALL.len(), 22);
+    assert_eq!(Target::ALL.len(), 24);
 
     // Verify all 18 targets generate deterministically for fixtures 51..=56
     for rel in [
@@ -1504,7 +1504,7 @@ fn pass9_python_stdlib_server_rust_cli_and_fixtures_57_to_60() {
     );
     assert_eq!(Target::from_name("rust-cli").unwrap(), Target::RustCli);
     assert_eq!(Target::from_name("rs-cli").unwrap(), Target::RustCli);
-    assert_eq!(Target::ALL.len(), 22);
+    assert_eq!(Target::ALL.len(), 24);
 
     // Verify all 20 targets generate deterministically for fixtures 57..=60
     for rel in [
@@ -1593,7 +1593,7 @@ fn pass10_rust_mcp_server_go_cli_arazzo_and_fixtures_61_to_64() {
     );
     assert_eq!(Target::from_name("go-cli").unwrap(), Target::GoCli);
     assert_eq!(Target::from_name("golang-cli").unwrap(), Target::GoCli);
-    assert_eq!(Target::ALL.len(), 22);
+    assert_eq!(Target::ALL.len(), 24);
 
     // Verify all 22 targets generate deterministically for fixtures 61..=64 (including OpenAPI 3.1.1!)
     for rel in [
@@ -1689,4 +1689,273 @@ proptest! {
             let _ = validate_arazzo_with_sources(&val, &BTreeMap::new());
         }
     }
+
+    #[test]
+    fn governance_lint_and_diff_never_panic_on_arbitrary_json(
+        raw_a in ".{0,256}",
+        raw_b in ".{0,256}",
+    ) {
+        use openapi_generator_core::{diff_docs, lint_doc};
+        if let Ok(va) = serde_json::from_str::<serde_json::Value>(&raw_a) {
+            let report = lint_doc(&va, "fuzz.yaml");
+            let _ = report.to_sarif();
+            if let Ok(vb) = serde_json::from_str::<serde_json::Value>(&raw_b) {
+                if let Ok(dr) = diff_docs(&va, &vb) {
+                    let _ = dr.to_sarif("fuzz_b.yaml");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pass11_ts_node_cli_php_cli_governance_sarif_and_fixtures_65_to_68() {
+    use openapi_generator_core::{diff_docs, lint_doc, LintSeverity};
+    use std::collections::BTreeSet;
+
+    let opts = GeneratorOptions::default();
+
+    // Target parsing + aliases + count
+    assert_eq!(
+        Target::from_name("typescript-node-cli").unwrap(),
+        Target::TypescriptNodeCli
+    );
+    assert_eq!(
+        Target::from_name("ts-node-cli").unwrap(),
+        Target::TypescriptNodeCli
+    );
+    assert_eq!(
+        Target::from_name("node-cli").unwrap(),
+        Target::TypescriptNodeCli
+    );
+    assert_eq!(Target::from_name("php-cli").unwrap(), Target::PhpCli);
+    assert_eq!(Target::from_name("php8-cli").unwrap(), Target::PhpCli);
+    assert_eq!(Target::ALL.len(), 24);
+
+    // All 4 new OpenAPI 3.1.1 specs validate cleanly, pass governance lint with 0 findings,
+    // and generate deterministically across all 24 targets!
+    for rel in [
+        "65_cross_border_payments_sepa_311.yaml",
+        "66_iiot_digital_twin_telemetry_311.yaml",
+        "67_genomic_sequencing_provenance_311.yaml",
+        "68_global_customs_tariff_311.yaml",
+    ] {
+        let doc = load_fixture(rel);
+        let vreport = validate(&doc);
+        assert!(vreport.is_valid(), "{rel}: {:?}", vreport.errors);
+        let ir = build_ir(&doc).unwrap();
+        assert_eq!(ir.openapi, "3.1.1", "{rel} should preserve OpenAPI 3.1.1");
+
+        let lreport = lint_doc(&doc, rel);
+        assert!(
+            lreport.findings.is_empty(),
+            "{rel} should pass governance lint cleanly, got: {:?}",
+            lreport.findings
+        );
+        let sarif = lreport.to_sarif();
+        assert_eq!(sarif["version"], "2.1.0");
+        assert_eq!(sarif["runs"][0]["results"].as_array().unwrap().len(), 0);
+
+        for target in Target::ALL {
+            let a = generate(&doc, target, &opts).unwrap();
+            let b = generate(&doc, target, &opts).unwrap();
+            assert_eq!(a, b, "non-deterministic output for {rel} / {target}");
+            assert!(!a.files.is_empty());
+        }
+    }
+
+    // Verify typescript-node-cli emits zero-dep strict TS CLI using built-in fetch
+    let f01 = load_fixture("01_petstore_crud.yaml");
+    let ts_cli = generate(&f01, Target::TypescriptNodeCli, &opts).unwrap();
+    let pkg_json = ts_cli.files.get("package.json").unwrap();
+    let pkg: Value = serde_json::from_str(pkg_json).unwrap();
+    assert_eq!(pkg["dependencies"].as_object().unwrap().len(), 0);
+    assert!(ts_cli.files.contains_key("cli.ts"));
+    let rt_ts = ts_cli.files.get("runtime.ts").unwrap();
+    assert!(rt_ts.contains("fetch("));
+    assert!(rt_ts.contains("--base-url"));
+    assert!(rt_ts.contains("--bearer-token"));
+    assert!(rt_ts.contains("--api-key"));
+    assert!(rt_ts.contains("--body-json"));
+    assert!(rt_ts.contains("JSON.stringify(parsed, null, 2)"));
+    let pet_ts = ts_cli.files.get("apis/PetApiCommands.ts").unwrap();
+    assert!(pet_ts.contains("'create-pet'"));
+    assert!(pet_ts.contains("'list-pets'"));
+    assert!(pet_ts.contains("'get-pet-by-id'"));
+    assert!(pet_ts.contains("'--path-pet-id'"));
+
+    // Verify php-cli emits zero-dep strict PHP 8.3 CLI using stream_context_create / file_get_contents
+    let php_cli = generate(&f01, Target::PhpCli, &opts).unwrap();
+    let composer = php_cli.files.get("composer.json").unwrap();
+    assert!(!composer.contains("ext-curl"));
+    let cli_php = php_cli.files.get("cli.php").unwrap();
+    assert!(cli_php.starts_with("<?php\ndeclare(strict_types=1);"));
+    let rt_php = php_cli.files.get("lib/CliRuntime.php").unwrap();
+    assert!(rt_php.starts_with("<?php\ndeclare(strict_types=1);"));
+    assert!(rt_php.contains("stream_context_create"));
+    assert!(rt_php.contains("file_get_contents"));
+    assert!(!rt_php.contains("curl_init"));
+    assert!(rt_php.contains("--base-url"));
+    assert!(rt_php.contains("--bearer-token"));
+    assert!(rt_php.contains("--api-key"));
+    assert!(rt_php.contains("--body-json"));
+    let pet_php = php_cli.files.get("lib/Api/PetApiCommands.php").unwrap();
+    assert!(pet_php.contains("'create-pet'"));
+    assert!(pet_php.contains("'list-pets'"));
+    assert!(pet_php.contains("'--path-pet-id'"));
+
+    // Governance diff: verify all breaking categories + non-breaking additions + SARIF 2.1.0
+    let old_spec = json!({
+        "openapi": "3.1.1",
+        "info": { "title": "Orders", "version": "1.0.0" },
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": { "type": "http", "scheme": "bearer" },
+                "apiKeyAuth": { "type": "apiKey", "in": "header", "name": "X-API-Key" }
+            },
+            "schemas": {
+                "Order": {
+                    "type": "object",
+                    "required": ["id", "status"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "status": { "type": "string", "enum": ["pending", "paid", "shipped"] },
+                        "totalCents": { "type": "integer", "format": "int64" }
+                    }
+                }
+            }
+        },
+        "paths": {
+            "/orders": {
+                "get": {
+                    "operationId": "listOrders",
+                    "security": [{ "bearerAuth": [] }, { "apiKeyAuth": [] }],
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Order" } } }
+                        }
+                    }
+                }
+            },
+            "/orders/{id}": {
+                "delete": {
+                    "operationId": "deleteOrder",
+                    "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+                    "responses": { "204": { "description": "deleted" } }
+                }
+            }
+        }
+    });
+
+    let new_spec = json!({
+        "openapi": "3.1.1",
+        "info": { "title": "Orders", "version": "2.0.0" },
+        "components": {
+            "securitySchemes": {
+                "bearerAuth": { "type": "http", "scheme": "bearer" },
+                "apiKeyAuth": { "type": "apiKey", "in": "header", "name": "X-API-Key" }
+            },
+            "schemas": {
+                "Order": {
+                    "type": "object",
+                    "required": ["id", "status", "tenantId"],
+                    "properties": {
+                        "id": { "type": "string" },
+                        "status": { "type": "string", "enum": ["pending", "paid"] },
+                        "tenantId": { "type": "string" },
+                        "memo": { "type": "string" }
+                    }
+                }
+            }
+        },
+        "paths": {
+            "/orders": {
+                "get": {
+                    "operationId": "listOrders",
+                    "security": [{ "bearerAuth": [] }],
+                    "parameters": [
+                        { "name": "region", "in": "query", "required": true, "schema": { "type": "string" } }
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "ok",
+                            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Order" } } }
+                        }
+                    }
+                }
+            },
+            "/health": {
+                "get": {
+                    "operationId": "health",
+                    "responses": { "200": { "description": "ok" } }
+                }
+            }
+        }
+    });
+
+    let dreport = diff_docs(&old_spec, &new_spec).unwrap();
+    let breaking_codes: BTreeSet<&str> = dreport.breaking.iter().map(|c| c.code.as_str()).collect();
+    let non_breaking_codes: BTreeSet<&str> = dreport
+        .non_breaking
+        .iter()
+        .map(|c| c.code.as_str())
+        .collect();
+    assert!(breaking_codes.contains("endpoint-removed"));
+    assert!(breaking_codes.contains("param-required-added"));
+    assert!(breaking_codes.contains("required-field-added"));
+    assert!(breaking_codes.contains("enum-value-removed"));
+    assert!(breaking_codes.contains("field-removed"));
+    assert!(breaking_codes.contains("security-requirement-tightened"));
+    assert!(non_breaking_codes.contains("endpoint-added"));
+    assert!(non_breaking_codes.contains("optional-field-added"));
+
+    let diff_sarif = dreport.to_sarif("orders-v2.yaml");
+    assert_eq!(diff_sarif["version"], "2.1.0");
+    assert!(diff_sarif["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["ruleId"] == "security-requirement-tightened" && r["level"] == "error"));
+
+    // Governance lint detects all 5 rules with proper severities
+    let flawed = json!({
+        "openapi": "3.1.1",
+        "info": { "title": "Lint Test", "version": "1.0.0" },
+        "components": {
+            "schemas": {
+                "Payload": {
+                    "type": "object",
+                    "properties": {
+                        "qty": { "type": "integer", "example": "ten" }
+                    }
+                },
+                "UnusedDto": {
+                    "type": "object",
+                    "properties": { "x": { "type": "string" } }
+                }
+            }
+        },
+        "paths": {
+            "/orders": {
+                "post": {
+                    "requestBody": {
+                        "required": true,
+                        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Payload" } } }
+                    },
+                    "responses": { "201": { "description": "created" } }
+                }
+            }
+        }
+    });
+    let lr = lint_doc(&flawed, "flawed.yaml");
+    assert!(lr.has_errors());
+    assert!(lr.has_warnings());
+    assert!(lr.has_at_least(LintSeverity::Error));
+    let lrules: BTreeSet<&str> = lr.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(lrules.contains("operation-operation-id"));
+    assert!(lrules.contains("operation-error-responses"));
+    assert!(lrules.contains("operation-unauthenticated-mutation"));
+    assert!(lrules.contains("oas3-unused-component"));
+    assert!(lrules.contains("schema-example-type"));
 }

@@ -12,7 +12,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn cli_list_outputs_all_twenty_two_targets() {
+fn cli_list_outputs_all_twenty_four_targets() {
     let out = Command::new(bin())
         .args(["list", "--short"])
         .output()
@@ -20,12 +20,13 @@ fn cli_list_outputs_all_twenty_two_targets() {
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(lines.len(), 22);
+    assert_eq!(lines.len(), 24);
     assert!(text.contains("typescript-fetch"));
     assert!(text.contains("typescript-axios"));
     assert!(text.contains("typescript-tanstack-query"));
     assert!(text.contains("typescript-zod"));
     assert!(text.contains("typescript-node-server"));
+    assert!(text.contains("typescript-node-cli"));
     assert!(text.contains("typescript-mcp-server"));
     assert!(text.contains("python"));
     assert!(text.contains("python-httpx"));
@@ -43,6 +44,7 @@ fn cli_list_outputs_all_twenty_two_targets() {
     assert!(text.contains("java-server"));
     assert!(text.contains("php"));
     assert!(text.contains("php-server"));
+    assert!(text.contains("php-cli"));
 }
 
 #[test]
@@ -130,6 +132,7 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
         ("typescript-tanstack-query", "hooks/queryKeys.ts"),
         ("typescript-zod", "auth.ts"),
         ("typescript-node-server", "server.ts"),
+        ("typescript-node-cli", "cli.ts"),
         ("typescript-mcp-server", "schemas.ts"),
         ("python", "openapi_client/__init__.py"),
         ("python-httpx", "openapi_client/py.typed"),
@@ -153,6 +156,7 @@ fn cli_generate_writes_all_five_target_sdks_and_multifile() {
         ),
         ("php", "composer.json"),
         ("php-server", "lib/Router.php"),
+        ("php-cli", "cli.php"),
     ] {
         let out_dir = base.join(target);
         let res = Command::new(bin())
@@ -450,6 +454,114 @@ fn cli_diff_detects_breaking_vs_non_breaking_exit_codes() {
     let parsed: serde_json::Value =
         serde_json::from_slice(&res_break.stdout).expect("valid json diff output");
     assert_eq!(parsed["breaking"][0]["code"], "enum-value-removed");
+
+    // Verify SARIF 2.1.0 output mode on diff
+    let res_sarif = Command::new(bin())
+        .args([
+            "diff",
+            v1.to_str().unwrap(),
+            v2_break.to_str().unwrap(),
+            "--format",
+            "sarif",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(res_sarif.status.code(), Some(1));
+    let sarif: serde_json::Value =
+        serde_json::from_slice(&res_sarif.stdout).expect("valid SARIF 2.1.0 diff output");
+    assert_eq!(sarif["version"], "2.1.0");
+    assert_eq!(
+        sarif["runs"][0]["results"][0]["ruleId"],
+        "enum-value-removed"
+    );
+    assert_eq!(sarif["runs"][0]["results"][0]["level"], "error");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn cli_lint_emits_sarif_210_and_catches_governance_rules() {
+    // Clean OpenAPI 3.1.1 production spec exits 0 with 0 SARIF results
+    let ok = Command::new(bin())
+        .args([
+            "lint",
+            fixture("65_cross_border_payments_sepa_311.yaml")
+                .to_str()
+                .unwrap(),
+            "--format",
+            "sarif",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ok.status.success(),
+        "clean spec should pass lint: {}",
+        String::from_utf8_lossy(&ok.stdout)
+    );
+    let ok_sarif: serde_json::Value =
+        serde_json::from_slice(&ok.stdout).expect("valid SARIF 2.1.0 JSON");
+    assert_eq!(ok_sarif["version"], "2.1.0");
+    assert_eq!(ok_sarif["runs"][0]["results"].as_array().unwrap().len(), 0);
+
+    // Flawed spec triggers all 5 governance rules and exits 1
+    let base = std::env::temp_dir().join("openapi-generator-rs-cli-lint-test");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let bad = base.join("flawed.yaml");
+    std::fs::write(
+        &bad,
+        r#"openapi: 3.1.1
+info:
+  title: Flawed Governance Spec
+  version: 1.0.0
+components:
+  schemas:
+    Item:
+      type: object
+      properties:
+        price:
+          type: integer
+          example: "free"
+    UnusedSchema:
+      type: object
+      properties:
+        id:
+          type: string
+paths:
+  /items:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Item'
+      responses:
+        '201':
+          description: created
+"#,
+    )
+    .unwrap();
+
+    let fail_sarif = Command::new(bin())
+        .args(["lint", bad.to_str().unwrap(), "--format", "sarif"])
+        .output()
+        .unwrap();
+    assert_eq!(fail_sarif.status.code(), Some(1));
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&fail_sarif.stdout).expect("valid SARIF 2.1.0 output");
+    assert_eq!(parsed["version"], "2.1.0");
+    let rule_ids: std::collections::BTreeSet<String> = parsed["runs"][0]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["ruleId"].as_str().map(str::to_string))
+        .collect();
+    assert!(rule_ids.contains("operation-operation-id"));
+    assert!(rule_ids.contains("operation-error-responses"));
+    assert!(rule_ids.contains("operation-unauthenticated-mutation"));
+    assert!(rule_ids.contains("oas3-unused-component"));
+    assert!(rule_ids.contains("schema-example-type"));
 
     let _ = std::fs::remove_dir_all(&base);
 }

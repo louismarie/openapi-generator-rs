@@ -66,6 +66,10 @@ impl DiffReport {
         });
     }
 
+    pub fn to_sarif(&self, artifact_uri: &str) -> Value {
+        crate::governance::diff_report_to_sarif(self, artifact_uri)
+    }
+
     pub fn format_text(&self) -> String {
         let mut out = String::new();
         if self.breaking.is_empty() && self.non_breaking.is_empty() {
@@ -111,7 +115,9 @@ pub fn diff_paths(old_path: &Path, new_path: &Path, load_opts: &LoadOptions) -> 
 pub fn diff_docs(old_doc: &Value, new_doc: &Value) -> Result<DiffReport> {
     let old_ir = build_ir(old_doc)?;
     let new_ir = build_ir(new_doc)?;
-    Ok(diff_ir(&old_ir, &new_ir))
+    let mut report = diff_ir(&old_ir, &new_ir);
+    crate::governance::diff_raw_security_requirements(old_doc, new_doc, &mut report);
+    Ok(report)
 }
 
 /// Compare two lowered IRs and return all breaking and non-breaking contract changes.
@@ -746,7 +752,33 @@ fn diff_type_ref(
                     ),
                 );
             }
+            diff_constraints(
+                loc,
+                label,
+                old_ty.constraints_ref(),
+                new_ty.constraints_ref(),
+                report,
+            );
             diff_type_ref(loc, label, oi, ni, type_code, null_code, report);
+        }
+        (ok, nk) if ok == nk => {
+            if old_ty.nullable != new_ty.nullable {
+                report.push_breaking(
+                    null_code,
+                    loc,
+                    format!(
+                        "{label} nullability changed from `{}` to `{}`",
+                        old_ty.nullable, new_ty.nullable
+                    ),
+                );
+            }
+            diff_constraints(
+                loc,
+                label,
+                old_ty.constraints_ref(),
+                new_ty.constraints_ref(),
+                report,
+            );
         }
         _ => {
             report.push_breaking(
@@ -759,6 +791,250 @@ fn diff_type_ref(
                 ),
             );
         }
+    }
+}
+
+fn diff_constraints(
+    loc: &str,
+    label: &str,
+    old_c: Option<&SchemaConstraints>,
+    new_c: Option<&SchemaConstraints>,
+    report: &mut DiffReport,
+) {
+    let default_c = SchemaConstraints::default();
+    let o = old_c.unwrap_or(&default_c);
+    let n = new_c.unwrap_or(&default_c);
+    if o == n {
+        return;
+    }
+
+    // Lower bounds (minLength, minItems): increasing or adding is breaking; decreasing/removing is widening.
+    diff_lower_u64(loc, label, "minLength", o.min_length, n.min_length, report);
+    diff_lower_u64(loc, label, "minItems", o.min_items, n.min_items, report);
+
+    // Upper bounds (maxLength, maxItems): decreasing or adding is breaking; increasing/removing is widening.
+    diff_upper_u64(loc, label, "maxLength", o.max_length, n.max_length, report);
+    diff_upper_u64(loc, label, "maxItems", o.max_items, n.max_items, report);
+
+    // Numeric bounds
+    diff_lower_num(
+        loc,
+        label,
+        "minimum",
+        o.minimum.as_deref(),
+        n.minimum.as_deref(),
+        report,
+    );
+    diff_lower_num(
+        loc,
+        label,
+        "exclusiveMinimum",
+        o.exclusive_minimum.as_deref(),
+        n.exclusive_minimum.as_deref(),
+        report,
+    );
+    diff_upper_num(
+        loc,
+        label,
+        "maximum",
+        o.maximum.as_deref(),
+        n.maximum.as_deref(),
+        report,
+    );
+    diff_upper_num(
+        loc,
+        label,
+        "exclusiveMaximum",
+        o.exclusive_maximum.as_deref(),
+        n.exclusive_maximum.as_deref(),
+        report,
+    );
+
+    if o.pattern != n.pattern {
+        match (&o.pattern, &n.pattern) {
+            (Some(old_p), None) => report.push_non_breaking(
+                "constraint-widened",
+                loc,
+                format!("{label} removed pattern constraint `{old_p}`"),
+            ),
+            (None, Some(new_p)) => report.push_breaking(
+                "constraint-narrowed",
+                loc,
+                format!("{label} added pattern constraint `{new_p}`"),
+            ),
+            (Some(old_p), Some(new_p)) => report.push_breaking(
+                "constraint-narrowed",
+                loc,
+                format!("{label} pattern changed from `{old_p}` to `{new_p}`"),
+            ),
+            (None, None) => {}
+        }
+    }
+
+    if o.unique_items != n.unique_items {
+        if n.unique_items {
+            report.push_breaking(
+                "constraint-narrowed",
+                loc,
+                format!("{label} added `uniqueItems: true` constraint"),
+            );
+        } else {
+            report.push_non_breaking(
+                "constraint-widened",
+                loc,
+                format!("{label} relaxed `uniqueItems` constraint"),
+            );
+        }
+    }
+}
+
+fn diff_lower_u64(
+    loc: &str,
+    label: &str,
+    name: &str,
+    old_v: Option<u64>,
+    new_v: Option<u64>,
+    report: &mut DiffReport,
+) {
+    match (old_v, new_v) {
+        (None, Some(n)) => report.push_breaking(
+            "constraint-narrowed",
+            loc,
+            format!("{label} added `{name}: {n}` constraint"),
+        ),
+        (Some(o), None) => report.push_non_breaking(
+            "constraint-widened",
+            loc,
+            format!("{label} removed `{name}: {o}` constraint"),
+        ),
+        (Some(o), Some(n)) if n > o => report.push_breaking(
+            "constraint-narrowed",
+            loc,
+            format!("{label} tightened `{name}` from {o} to {n}"),
+        ),
+        (Some(o), Some(n)) if n < o => report.push_non_breaking(
+            "constraint-widened",
+            loc,
+            format!("{label} relaxed `{name}` from {o} to {n}"),
+        ),
+        _ => {}
+    }
+}
+
+fn diff_upper_u64(
+    loc: &str,
+    label: &str,
+    name: &str,
+    old_v: Option<u64>,
+    new_v: Option<u64>,
+    report: &mut DiffReport,
+) {
+    match (old_v, new_v) {
+        (None, Some(n)) => report.push_breaking(
+            "constraint-narrowed",
+            loc,
+            format!("{label} added `{name}: {n}` constraint"),
+        ),
+        (Some(o), None) => report.push_non_breaking(
+            "constraint-widened",
+            loc,
+            format!("{label} removed `{name}: {o}` constraint"),
+        ),
+        (Some(o), Some(n)) if n < o => report.push_breaking(
+            "constraint-narrowed",
+            loc,
+            format!("{label} tightened `{name}` from {o} to {n}"),
+        ),
+        (Some(o), Some(n)) if n > o => report.push_non_breaking(
+            "constraint-widened",
+            loc,
+            format!("{label} relaxed `{name}` from {o} to {n}"),
+        ),
+        _ => {}
+    }
+}
+
+fn diff_lower_num(
+    loc: &str,
+    label: &str,
+    name: &str,
+    old_v: Option<&str>,
+    new_v: Option<&str>,
+    report: &mut DiffReport,
+) {
+    match (old_v, new_v) {
+        (None, Some(n)) => report.push_breaking(
+            "constraint-narrowed",
+            loc,
+            format!("{label} added `{name}: {n}` constraint"),
+        ),
+        (Some(o), None) => report.push_non_breaking(
+            "constraint-widened",
+            loc,
+            format!("{label} removed `{name}: {o}` constraint"),
+        ),
+        (Some(o), Some(n)) if o != n => {
+            let narrowed = match (o.parse::<f64>(), n.parse::<f64>()) {
+                (Ok(ov), Ok(nv)) => nv > ov,
+                _ => true,
+            };
+            if narrowed {
+                report.push_breaking(
+                    "constraint-narrowed",
+                    loc,
+                    format!("{label} tightened `{name}` from {o} to {n}"),
+                );
+            } else {
+                report.push_non_breaking(
+                    "constraint-widened",
+                    loc,
+                    format!("{label} relaxed `{name}` from {o} to {n}"),
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn diff_upper_num(
+    loc: &str,
+    label: &str,
+    name: &str,
+    old_v: Option<&str>,
+    new_v: Option<&str>,
+    report: &mut DiffReport,
+) {
+    match (old_v, new_v) {
+        (None, Some(n)) => report.push_breaking(
+            "constraint-narrowed",
+            loc,
+            format!("{label} added `{name}: {n}` constraint"),
+        ),
+        (Some(o), None) => report.push_non_breaking(
+            "constraint-widened",
+            loc,
+            format!("{label} removed `{name}: {o}` constraint"),
+        ),
+        (Some(o), Some(n)) if o != n => {
+            let narrowed = match (o.parse::<f64>(), n.parse::<f64>()) {
+                (Ok(ov), Ok(nv)) => nv < ov,
+                _ => true,
+            };
+            if narrowed {
+                report.push_breaking(
+                    "constraint-narrowed",
+                    loc,
+                    format!("{label} tightened `{name}` from {o} to {n}"),
+                );
+            } else {
+                report.push_non_breaking(
+                    "constraint-widened",
+                    loc,
+                    format!("{label} relaxed `{name}` from {o} to {n}"),
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -802,6 +1078,15 @@ fn diff_security_schemes(old: &Ir, new: &Ir, report: &mut DiffReport) {
                 format!("security scheme `{name}` changed definition"),
             ),
             Some(_) => {}
+        }
+    }
+    for name in new.security_schemes.keys() {
+        if !old.security_schemes.contains_key(name) {
+            report.push_non_breaking(
+                "security-scheme-added",
+                format!("securityScheme {name}"),
+                format!("new security scheme `{name}` added"),
+            );
         }
     }
 }

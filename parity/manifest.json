@@ -8,6 +8,7 @@
     "typescript-tanstack-query",
     "typescript-zod",
     "typescript-node-server",
+    "typescript-node-cli",
     "typescript-mcp-server",
     "python",
     "python-httpx",
@@ -24,7 +25,8 @@
     "java-httpclient",
     "java-server",
     "php",
-    "php-server"
+    "php-server",
+    "php-cli"
   ],
   "cases": [
     {
@@ -410,6 +412,30 @@
       "category": "Multi-Tenant Event Bus 3.1.1",
       "description": "OpenAPI 3.1.1 multi-tenant event bus & HMAC webhook delivery API with discriminated retry policies, signing secret rotation, dead-letter queue replay, and outbound webhooks",
       "fixture": "fixtures/64_multitenant_eventbus_webhooks_311.yaml"
+    },
+    {
+      "id": "65_cross_border_payments_sepa_311",
+      "category": "Cross-Border SEPA & SWIFT 3.1.1",
+      "description": "OpenAPI 3.1.1 cross-border payment rails & SEPA Instant API with const-discriminated rail instructions (SEPA Instant/SWIFT gpi/FedNow), prefixItems cutoff windows, FX quotes, sanctions screening & webhooks",
+      "fixture": "fixtures/65_cross_border_payments_sepa_311.yaml"
+    },
+    {
+      "id": "66_iiot_digital_twin_telemetry_311",
+      "category": "IIoT Digital-Twin Telemetry 3.1.1",
+      "description": "OpenAPI 3.1.1 industrial IoT digital-twin & ISA-18.2 alarms API with recursive asset hierarchies, prefixItems 3D floor coordinates & bands, const-discriminated alarm rules, telemetry rollups & actuator commands",
+      "fixture": "fixtures/66_iiot_digital_twin_telemetry_311.yaml"
+    },
+    {
+      "id": "67_genomic_sequencing_provenance_311",
+      "category": "Genomic Sequencing & PROV 3.1.1",
+      "description": "OpenAPI 3.1.1 genomic sequencing & W3C PROV lineage API with prefixItems genomic locus intervals, const-discriminated SNV/Indel/SV variant calls, recursive provenance DAGs, multipart FASTQ upload & webhooks",
+      "fixture": "fixtures/67_genomic_sequencing_provenance_311.yaml"
+    },
+    {
+      "id": "68_global_customs_tariff_311",
+      "category": "Global Customs & HS Tariffs 3.1.1",
+      "description": "OpenAPI 3.1.1 global customs & HS-10 harmonized tariff classification API with const-discriminated EUR.1/USMCA/RCEP origin certificates, prefixItems weight duty brackets, Incoterms & clearance webhooks",
+      "fixture": "fixtures/68_global_customs_tariff_311.yaml"
     }
   ]
 }

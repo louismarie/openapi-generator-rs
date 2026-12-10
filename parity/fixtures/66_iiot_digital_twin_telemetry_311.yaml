@@ -1,0 +1,713 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Industrial IoT Digital-Twin Telemetry & Alarms API
+  summary: OpenAPI 3.1.1 factory-floor digital twin hierarchy, high-frequency telemetry ingestion, predictive alarm rules, and actuator command dispatch.
+  description: Production Industrial IoT platform using OpenAPI 3.1.1 with recursive asset twin hierarchies, JSON Schema 2020-12 prefixItems 3D coordinates & operating bands, const-discriminated alarm trigger rules, nullable type arrays, and real-time alarm webhooks.
+  version: 3.0.0
+servers:
+  - url: https://iiot.factory.example.io/v3
+security:
+  - factoryBearer: []
+tags:
+  - name: twins
+  - name: telemetry
+  - name: alarms
+  - name: commands
+paths:
+  /plants/{plantId}/twins:
+    parameters:
+      - name: plantId
+        in: path
+        required: true
+        schema:
+          type: string
+          example: plant-lyon-01
+    get:
+      tags: [twins]
+      operationId: listDigitalTwins
+      summary: List digital twins registered within a manufacturing plant
+      parameters:
+        - name: assetClass
+          in: query
+          schema:
+            $ref: '#/components/schemas/AssetClass'
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            example: 100
+      responses:
+        '200':
+          description: List of plant digital twins
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TwinPage'
+        '400':
+          description: Invalid filter parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '500':
+          description: Digital twin store error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+    post:
+      tags: [twins]
+      operationId: createDigitalTwin
+      summary: Provision a new industrial asset digital twin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTwinRequest'
+      responses:
+        '201':
+          description: Twin created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DigitalTwin'
+        '422':
+          description: Invalid twin schema or duplicate OPC-UA node URI
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+  /plants/{plantId}/twins/{twinId}:
+    parameters:
+      - name: plantId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: twinId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [twins]
+      operationId: getDigitalTwin
+      summary: Retrieve digital twin reported/desired shadow state and child asset tree
+      responses:
+        '200':
+          description: Digital twin state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DigitalTwin'
+        '404':
+          description: Digital twin not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+    patch:
+      tags: [twins]
+      operationId: patchTwinDesiredState
+      summary: Update desired PLC setpoints and alarm rule bindings on a digital twin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchTwinDesiredRequest'
+      responses:
+        '200':
+          description: Updated digital twin
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DigitalTwin'
+        '404':
+          description: Digital twin not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '409':
+          description: Optimistic shadow version conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+  /plants/{plantId}/twins/{twinId}/telemetry:
+    parameters:
+      - name: plantId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: twinId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [telemetry]
+      operationId: ingestTelemetryBatch
+      summary: Ingest high-frequency PLC sensor samples into the time-series store
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TelemetryBatchRequest'
+      responses:
+        '202':
+          description: Telemetry batch accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TelemetryIngestAck'
+        '400':
+          description: Malformed telemetry payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '503':
+          description: Time-series ingestion backpressure
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+    get:
+      tags: [telemetry]
+      operationId: queryTelemetryRollups
+      summary: Query aggregated min/max/avg telemetry rollups over a time window
+      parameters:
+        - name: metric
+          in: query
+          required: true
+          schema:
+            type: string
+            example: spindle_temp_c
+        - name: windowSeconds
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 86400
+            example: 60
+      responses:
+        '200':
+          description: Aggregated rollup points
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/TelemetryRollupPoint'
+        '404':
+          description: Twin or metric not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '500':
+          description: Query engine error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+  /plants/{plantId}/alarms:
+    parameters:
+      - name: plantId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [alarms]
+      operationId: listActiveAlarms
+      summary: List active ISA-18.2 plant alarms filtered by severity
+      parameters:
+        - name: severity
+          in: query
+          schema:
+            $ref: '#/components/schemas/AlarmSeverity'
+      responses:
+        '200':
+          description: Active alarm list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PlantAlarm'
+        '400':
+          description: Invalid severity filter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '500':
+          description: Alarm service error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+  /plants/{plantId}/alarms/{alarmId}/acknowledge:
+    parameters:
+      - name: plantId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: alarmId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [alarms]
+      operationId: acknowledgeAlarm
+      summary: Acknowledge an active ISA-18.2 alarm with operator sign-off
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AcknowledgeAlarmRequest'
+      responses:
+        '200':
+          description: Alarm acknowledged
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlantAlarm'
+        '404':
+          description: Alarm not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+  /plants/{plantId}/twins/{twinId}/commands:
+    parameters:
+      - name: plantId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: twinId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [commands]
+      operationId: dispatchActuatorCommand
+      summary: Dispatch a safety-interlocked command to an edge PLC actuator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActuatorCommandRequest'
+      responses:
+        '202':
+          description: Command dispatched to edge gateway
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ActuatorCommandReceipt'
+        '404':
+          description: Twin not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '422':
+          description: Safety interlock rejected command parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+        '503':
+          description: Edge gateway offline
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/PlantProblem'
+webhooks:
+  alarmThresholdBreached:
+    post:
+      tags: [alarms]
+      operationId: onAlarmThresholdBreached
+      summary: Outbound event emitted when an industrial asset breaches a configured alarm rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AlarmWebhookEvent'
+      responses:
+        '200':
+          description: Webhook acknowledged
+        '500':
+          description: Webhook receiver error
+components:
+  securitySchemes:
+    factoryBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    gatewayApiKey:
+      type: apiKey
+      in: header
+      name: X-Gateway-Key
+  schemas:
+    AssetClass:
+      type: string
+      enum: [cnc_mill, robot_arm, compressor, boiler, conveyor, plc_gateway]
+      example: cnc_mill
+    AlarmSeverity:
+      type: string
+      enum: [diagnostic, advisory, warning, critical, emergency]
+      example: critical
+    ThresholdRule:
+      type: object
+      required: [ruleType, metric, operatingBand]
+      properties:
+        ruleType:
+          const: threshold
+        metric:
+          type: string
+          example: spindle_temp_c
+        operatingBand:
+          type: array
+          prefixItems:
+            - type: number
+            - type: number
+          minItems: 2
+          maxItems: 2
+        hysteresis:
+          type: number
+          example: 1.5
+    RateOfChangeRule:
+      type: object
+      required: [ruleType, metric, maxDeltaPerMinute]
+      properties:
+        ruleType:
+          const: rate_of_change
+        metric:
+          type: string
+          example: vibration_mm_s
+        maxDeltaPerMinute:
+          type: number
+          example: 4.2
+    HeartbeatTimeoutRule:
+      type: object
+      required: [ruleType, timeoutSeconds]
+      properties:
+        ruleType:
+          const: heartbeat_timeout
+        timeoutSeconds:
+          type: integer
+          minimum: 5
+          example: 30
+    AlarmTriggerRule:
+      oneOf:
+        - $ref: '#/components/schemas/ThresholdRule'
+        - $ref: '#/components/schemas/RateOfChangeRule'
+        - $ref: '#/components/schemas/HeartbeatTimeoutRule'
+      discriminator:
+        propertyName: ruleType
+        mapping:
+          threshold: '#/components/schemas/ThresholdRule'
+          rate_of_change: '#/components/schemas/RateOfChangeRule'
+          heartbeat_timeout: '#/components/schemas/HeartbeatTimeoutRule'
+    AssetHierarchyNode:
+      type: object
+      required: [nodeId, displayName]
+      properties:
+        nodeId:
+          type: string
+          example: cell-04-spindle
+        displayName:
+          type: string
+          example: Spindle Assembly A
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetHierarchyNode'
+    DigitalTwin:
+      type: object
+      required: [twinId, plantId, assetClass, opcUaEndpoint, shadowVersion, floorCoordinates, reportedState, desiredState]
+      properties:
+        twinId:
+          type: string
+          example: twin-cnc-402
+        plantId:
+          type: string
+          example: plant-lyon-01
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        opcUaEndpoint:
+          type: string
+          example: opc.tcp://10.20.4.12:4840
+        shadowVersion:
+          type: integer
+          format: int64
+          example: 18
+        floorCoordinates:
+          type: array
+          prefixItems:
+            - type: number
+            - type: number
+            - type: number
+          minItems: 3
+          maxItems: 3
+        reportedState:
+          type: object
+          additionalProperties:
+            type: number
+        desiredState:
+          type: object
+          additionalProperties:
+            type: number
+        alarmRules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlarmTriggerRule'
+        hierarchy:
+          $ref: '#/components/schemas/AssetHierarchyNode'
+        firmwareVersion:
+          type: [string, "null"]
+          examples: ["v4.12.3-rt", null]
+    TwinPage:
+      type: object
+      required: [items, totalCount]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DigitalTwin'
+        totalCount:
+          type: integer
+          example: 42
+    CreateTwinRequest:
+      type: object
+      required: [assetClass, opcUaEndpoint, floorCoordinates]
+      properties:
+        assetClass:
+          $ref: '#/components/schemas/AssetClass'
+        opcUaEndpoint:
+          type: string
+          example: opc.tcp://10.20.4.12:4840
+        floorCoordinates:
+          type: array
+          prefixItems:
+            - type: number
+            - type: number
+            - type: number
+          minItems: 3
+          maxItems: 3
+        alarmRules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlarmTriggerRule'
+    PatchTwinDesiredRequest:
+      type: object
+      required: [expectedVersion, desiredState]
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          example: 18
+        desiredState:
+          type: object
+          additionalProperties:
+            type: number
+        alarmRules:
+          type: array
+          items:
+            $ref: '#/components/schemas/AlarmTriggerRule'
+    TelemetrySample:
+      type: object
+      required: [metric, value, quality, sampledAt]
+      properties:
+        metric:
+          type: string
+          example: spindle_temp_c
+        value:
+          type: number
+          example: 78.4
+        quality:
+          type: string
+          enum: [good, uncertain, bad]
+          example: good
+        sampledAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T10:00:00Z"
+    TelemetryBatchRequest:
+      type: object
+      required: [samples]
+      properties:
+        samples:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/TelemetrySample'
+    TelemetryIngestAck:
+      type: object
+      required: [acceptedCount, triggeredAlarmIds]
+      properties:
+        acceptedCount:
+          type: integer
+          example: 25
+        triggeredAlarmIds:
+          type: array
+          items:
+            type: string
+          example: ["alm_9012"]
+    TelemetryRollupPoint:
+      type: object
+      required: [bucketStart, min, max, avg, sampleCount]
+      properties:
+        bucketStart:
+          type: string
+          format: date-time
+          example: "2026-10-15T10:00:00Z"
+        min:
+          type: number
+          example: 71.2
+        max:
+          type: number
+          example: 79.8
+        avg:
+          type: number
+          example: 75.4
+        sampleCount:
+          type: integer
+          example: 120
+    PlantAlarm:
+      type: object
+      required: [alarmId, twinId, severity, rule, active, raisedAt]
+      properties:
+        alarmId:
+          type: string
+          example: alm_9012
+        twinId:
+          type: string
+          example: twin-cnc-402
+        severity:
+          $ref: '#/components/schemas/AlarmSeverity'
+        rule:
+          $ref: '#/components/schemas/AlarmTriggerRule'
+        active:
+          type: boolean
+          example: true
+        acknowledgedBy:
+          type: [string, "null"]
+          examples: ["operator.dupont", null]
+        raisedAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T10:04:12Z"
+    AcknowledgeAlarmRequest:
+      type: object
+      required: [operatorId, note]
+      properties:
+        operatorId:
+          type: string
+          example: operator.dupont
+        note:
+          type: string
+          example: Coolant valve inspected and cleared
+    ActuatorCommandRequest:
+      type: object
+      required: [commandName, safetyToken, parameters]
+      properties:
+        commandName:
+          type: string
+          example: reduce_spindle_rpm
+        safetyToken:
+          type: string
+          example: interlock-verified-991
+        parameters:
+          type: object
+          additionalProperties:
+            type: number
+    ActuatorCommandReceipt:
+      type: object
+      required: [commandId, status, dispatchedAt]
+      properties:
+        commandId:
+          type: string
+          example: cmd_30019
+        status:
+          type: string
+          enum: [queued, executing, completed, rejected]
+          example: queued
+        dispatchedAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T10:05:00Z"
+    AlarmWebhookEvent:
+      type: object
+      required: [eventId, alarm, observedValue, occurredAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          example: 22334455-6677-4888-9999-aaaabbbbcccc
+        alarm:
+          $ref: '#/components/schemas/PlantAlarm'
+        observedValue:
+          type: number
+          example: 96.2
+        occurredAt:
+          type: string
+          format: date-time
+          example: "2026-10-15T10:04:12Z"
+    PlantProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          example: https://iiot.factory.example.io/problems/interlock-violation
+        title:
+          type: string
+          example: Safety interlock violation
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: [string, "null"]
+          examples: ["Spindle RPM exceeds thermal envelope", null]

@@ -1,0 +1,614 @@
+openapi: 3.1.1
+jsonSchemaDialect: https://json-schema.org/draft/2020-12/schema
+info:
+  title: Genomic Sequencing Job & Provenance API
+  summary: OpenAPI 3.1.1 bioinformatics sequencing pipeline orchestration, variant calling, multipart FASTQ ingestion, and W3C PROV lineage graphs.
+  description: Production genomics platform using OpenAPI 3.1.1 with JSON Schema 2020-12 prefixItems genomic locus intervals, const-discriminated variant calls (SNV/Indel/SV), recursive W3C PROV provenance DAGs, nullable type arrays, multipart FASTQ upload, and job completion webhooks.
+  version: 1.4.0
+servers:
+  - url: https://genomics.bio.example.org/v1
+security:
+  - genomicsBearer: []
+tags:
+  - name: biosamples
+  - name: jobs
+  - name: variants
+  - name: provenance
+paths:
+  /biosamples:
+    get:
+      tags: [biosamples]
+      operationId: listBiosamples
+      summary: List registered biological samples and reference genome builds
+      parameters:
+        - name: cohortId
+          in: query
+          schema:
+            type: string
+            example: cohort-onc-2026
+        - name: assayType
+          in: query
+          schema:
+            $ref: '#/components/schemas/AssayType'
+      responses:
+        '200':
+          description: Biosample collection
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Biosample'
+        '400':
+          description: Invalid filter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '500':
+          description: Registry error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+    post:
+      tags: [biosamples]
+      operationId: registerBiosample
+      summary: Register a de-identified biosample with consent and specimen metadata
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterBiosampleRequest'
+      responses:
+        '201':
+          description: Biosample registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Biosample'
+        '422':
+          description: Invalid specimen metadata
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+  /biosamples/{sampleId}:
+    parameters:
+      - name: sampleId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [biosamples]
+      operationId: getBiosample
+      summary: Retrieve biosample QC metrics and linked sequencing runs
+      responses:
+        '200':
+          description: Biosample record
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Biosample'
+        '404':
+          description: Biosample not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+  /biosamples/{sampleId}/fastq:
+    parameters:
+      - name: sampleId
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      tags: [biosamples]
+      operationId: uploadFastqReadGroup
+      summary: Upload a paired-end FASTQ read group archive with SHA-256 integrity digest
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [readGroupId, sha256, fastqFile]
+              properties:
+                readGroupId:
+                  type: string
+                  example: RG-LANE-01
+                sha256:
+                  type: string
+                  example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+                fastqFile:
+                  type: string
+                  format: binary
+      responses:
+        '201':
+          description: Read group stored
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadGroupArtifact'
+        '404':
+          description: Biosample not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '422':
+          description: Checksum mismatch
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '500':
+          description: Object storage error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+  /jobs:
+    post:
+      tags: [jobs]
+      operationId: submitSequencingJob
+      summary: Submit an alignment and variant-calling bioinformatics workflow job
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitJobRequest'
+      responses:
+        '202':
+          description: Sequencing job queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SequencingJob'
+        '422':
+          description: Invalid pipeline parameters or incompatible reference assembly
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '503':
+          description: Compute cluster queue full
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+  /jobs/{jobId}:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [jobs]
+      operationId: getSequencingJob
+      summary: Inspect sequencing job stage progress, QC pass rate, and output VCF URI
+      responses:
+        '200':
+          description: Sequencing job details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SequencingJob'
+        '404':
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+    delete:
+      tags: [jobs]
+      operationId: cancelSequencingJob
+      summary: Cancel an in-flight sequencing pipeline job
+      responses:
+        '204':
+          description: Job cancelled
+        '404':
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '409':
+          description: Job already completed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '500':
+          description: Internal error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+  /jobs/{jobId}/variants:
+    parameters:
+      - name: jobId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [variants]
+      operationId: queryVariantCalls
+      summary: Query filtered SNV, Indel, and Structural Variant calls for a completed job
+      parameters:
+        - name: chromosome
+          in: query
+          schema:
+            type: string
+            example: chr17
+        - name: minQuality
+          in: query
+          schema:
+            type: number
+            minimum: 0
+            example: 30.0
+      responses:
+        '200':
+          description: Variant call set
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/VariantCall'
+        '404':
+          description: Job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '500':
+          description: Variant index error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+  /provenance/{artifactId}:
+    parameters:
+      - name: artifactId
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      tags: [provenance]
+      operationId: getProvenanceGraph
+      summary: Retrieve the immutable W3C PROV lineage graph for a VCF, BAM, or FASTQ artifact
+      responses:
+        '200':
+          description: W3C PROV provenance DAG
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProvenanceNode'
+        '404':
+          description: Artifact not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+        '500':
+          description: Lineage store error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/GenomicsProblem'
+webhooks:
+  sequencingJobCompleted:
+    post:
+      tags: [jobs]
+      operationId: onSequencingJobCompleted
+      summary: Outbound webhook emitted when a sequencing workflow succeeds or fails
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JobCompletedWebhook'
+      responses:
+        '200':
+          description: Acknowledged
+        '500':
+          description: Receiver failure
+components:
+  securitySchemes:
+    genomicsBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    AssayType:
+      type: string
+      enum: [wgs, wes, rna_seq, targeted_panel, long_read]
+      example: wgs
+    ReferenceAssembly:
+      type: string
+      enum: [GRCh38, GRCh37, T2T_CHM13v2]
+      example: GRCh38
+    JobStatus:
+      type: string
+      enum: [queued, aligning, calling_variants, qc_review, completed, failed, cancelled]
+      example: completed
+    Biosample:
+      type: object
+      required: [sampleId, cohortId, assayType, organism, collectedAt]
+      properties:
+        sampleId:
+          type: string
+          example: bio_004819
+        cohortId:
+          type: string
+          example: cohort-onc-2026
+        assayType:
+          $ref: '#/components/schemas/AssayType'
+        organism:
+          type: string
+          example: Homo sapiens
+        tissueSource:
+          type: [string, "null"]
+          examples: ["whole_blood", null]
+        collectedAt:
+          type: string
+          format: date-time
+          example: "2026-09-20T09:15:00Z"
+    RegisterBiosampleRequest:
+      type: object
+      required: [cohortId, assayType, organism]
+      properties:
+        cohortId:
+          type: string
+          example: cohort-onc-2026
+        assayType:
+          $ref: '#/components/schemas/AssayType'
+        organism:
+          type: string
+          example: Homo sapiens
+        tissueSource:
+          type: [string, "null"]
+          examples: ["whole_blood", null]
+    ReadGroupArtifact:
+      type: object
+      required: [artifactId, sampleId, readGroupId, sha256, byteSize]
+      properties:
+        artifactId:
+          type: string
+          example: art_fastq_991
+        sampleId:
+          type: string
+          example: bio_004819
+        readGroupId:
+          type: string
+          example: RG-LANE-01
+        sha256:
+          type: string
+          example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+        byteSize:
+          type: integer
+          format: int64
+          example: 4294967296
+    SubmitJobRequest:
+      type: object
+      required: [sampleId, referenceAssembly, pipelineImage, inputArtifactIds]
+      properties:
+        sampleId:
+          type: string
+          example: bio_004819
+        referenceAssembly:
+          $ref: '#/components/schemas/ReferenceAssembly'
+        pipelineImage:
+          type: string
+          example: ghcr.io/bio-pipelines/gatk-bundle:4.6.0
+        inputArtifactIds:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          example: ["art_fastq_991"]
+    SequencingJob:
+      type: object
+      required: [jobId, sampleId, status, referenceAssembly, pipelineImage, submittedAt]
+      properties:
+        jobId:
+          type: string
+          example: seq_job_2041
+        sampleId:
+          type: string
+          example: bio_004819
+        status:
+          $ref: '#/components/schemas/JobStatus'
+        referenceAssembly:
+          $ref: '#/components/schemas/ReferenceAssembly'
+        pipelineImage:
+          type: string
+          example: ghcr.io/bio-pipelines/gatk-bundle:4.6.0
+        meanCoverageX:
+          type: [number, "null"]
+          examples: [38.4, null]
+        outputVcfArtifactId:
+          type: [string, "null"]
+          examples: ["art_vcf_7721", null]
+        submittedAt:
+          type: string
+          format: date-time
+          example: "2026-09-20T10:00:00Z"
+        completedAt:
+          type: [string, "null"]
+          format: date-time
+          examples: ["2026-09-20T12:45:00Z", null]
+    SnvVariant:
+      type: object
+      required: [variantKind, locus, refAllele, altAllele, phredQuality, alleleFrequency]
+      properties:
+        variantKind:
+          const: snv
+        locus:
+          type: array
+          prefixItems:
+            - type: string
+            - type: integer
+            - type: integer
+          minItems: 3
+          maxItems: 3
+        refAllele:
+          type: string
+          example: G
+        altAllele:
+          type: string
+          example: A
+        phredQuality:
+          type: number
+          example: 99.4
+        alleleFrequency:
+          type: number
+          minimum: 0
+          maximum: 1
+          example: 0.48
+    IndelVariant:
+      type: object
+      required: [variantKind, locus, refAllele, altAllele, lengthDelta, phredQuality]
+      properties:
+        variantKind:
+          const: indel
+        locus:
+          type: array
+          prefixItems:
+            - type: string
+            - type: integer
+            - type: integer
+          minItems: 3
+          maxItems: 3
+        refAllele:
+          type: string
+          example: ATGC
+        altAllele:
+          type: string
+          example: A
+        lengthDelta:
+          type: integer
+          example: -3
+        phredQuality:
+          type: number
+          example: 84.2
+    StructuralVariant:
+      type: object
+      required: [variantKind, locus, svClass, spanBp, phredQuality]
+      properties:
+        variantKind:
+          const: structural_variant
+        locus:
+          type: array
+          prefixItems:
+            - type: string
+            - type: integer
+            - type: integer
+          minItems: 3
+          maxItems: 3
+        svClass:
+          type: string
+          enum: [DEL, DUP, INV, BND, INS]
+          example: DEL
+        spanBp:
+          type: integer
+          format: int64
+          example: 14500
+        phredQuality:
+          type: number
+          example: 72.1
+    VariantCall:
+      oneOf:
+        - $ref: '#/components/schemas/SnvVariant'
+        - $ref: '#/components/schemas/IndelVariant'
+        - $ref: '#/components/schemas/StructuralVariant'
+      discriminator:
+        propertyName: variantKind
+        mapping:
+          snv: '#/components/schemas/SnvVariant'
+          indel: '#/components/schemas/IndelVariant'
+          structural_variant: '#/components/schemas/StructuralVariant'
+    ProvenanceNode:
+      type: object
+      required: [artifactId, artifactKind, sha256, toolName, toolVersion, createdAt]
+      properties:
+        artifactId:
+          type: string
+          example: art_vcf_7721
+        artifactKind:
+          type: string
+          enum: [fastq, bam, cram, vcf, gvcf, qc_report]
+          example: vcf
+        sha256:
+          type: string
+          example: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+        toolName:
+          type: string
+          example: gatk-haplotypecaller
+        toolVersion:
+          type: string
+          example: 4.6.0
+        derivedFrom:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProvenanceNode'
+        createdAt:
+          type: string
+          format: date-time
+          example: "2026-09-20T12:40:00Z"
+    JobCompletedWebhook:
+      type: object
+      required: [eventId, job, emittedAt]
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          example: 33445566-7788-4999-aaaa-bbbbccccdddd
+        job:
+          $ref: '#/components/schemas/SequencingJob'
+        emittedAt:
+          type: string
+          format: date-time
+          example: "2026-09-20T12:45:02Z"
+    GenomicsProblem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          example: https://genomics.bio.example.org/problems/checksum-mismatch
+        title:
+          type: string
+          example: FASTQ SHA-256 checksum mismatch
+        status:
+          type: integer
+          example: 422
+        detail:
+          type: [string, "null"]
+          examples: ["Uploaded archive digest did not match declared sha256", null]
