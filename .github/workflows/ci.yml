@@ -47,3 +47,7 @@ jobs:
         run: node -c npm/bin/openapi-generator-rs.js
       - name: Release build check
         run: cargo build --release --workspace
+      - name: Verify the README example
+        run: |
+          ./target/release/openapi-generator-rs generate -i parity/fixtures/01_petstore_crud.yaml -g typescript-fetch -o target/petstore
+          grep -r --include='*.ts' -F '/pet' target/petstore

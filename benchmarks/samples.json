@@ -1,0 +1,85 @@
+{
+  "program": "openapi-generator-rs",
+  "workload": "OpenAPI to TypeScript Fetch",
+  "unit": "endpoints",
+  "utc": "2026-12-12T16:53:32+00:00",
+  "source": "b86f744f497bbfd50d8d06a1abfd75adea278302",
+  "rustc": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "system": "Linux",
+  "cpu": "Intel(R) Xeon(R) 6975P-C",
+  "arch": "x86_64",
+  "kernel": "7.0.0-1018-aws",
+  "runs": 9,
+  "warmups": 1,
+  "results": [
+    {
+      "size": 10,
+      "args": [
+        "generate",
+        "-i",
+        "api.json",
+        "-g",
+        "typescript-fetch",
+        "-o",
+        "sdk"
+      ],
+      "wall_ns": [
+        1042442,
+        971889,
+        967744,
+        933254,
+        926163,
+        907309,
+        1402527,
+        1063674,
+        991068
+      ]
+    },
+    {
+      "size": 100,
+      "args": [
+        "generate",
+        "-i",
+        "api.json",
+        "-g",
+        "typescript-fetch",
+        "-o",
+        "sdk"
+      ],
+      "wall_ns": [
+        1713340,
+        1665992,
+        1665955,
+        1651770,
+        1599255,
+        1585789,
+        1598776,
+        1633786,
+        1593870
+      ]
+    },
+    {
+      "size": 1000,
+      "args": [
+        "generate",
+        "-i",
+        "api.json",
+        "-g",
+        "typescript-fetch",
+        "-o",
+        "sdk"
+      ],
+      "wall_ns": [
+        9009379,
+        8735464,
+        8673538,
+        8670007,
+        8641841,
+        8728575,
+        8631848,
+        8586848,
+        8639412
+      ]
+    }
+  ]
+}
